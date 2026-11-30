@@ -12,7 +12,7 @@ bun run check
 bun run build
 ```
 
-The check runs Ultracite with the custom Oxlint rules, TypeScript with Effect diagnostics, and Vitest. The build emits JavaScript and declarations in `packages/core/dist`. Use `bun run dev` to watch the package or `bun run format` to format and apply lint fixes.
+The check runs Ultracite with the shared Oxlint rules, TypeScript with Effect diagnostics, and Vitest. The build emits JavaScript and declarations in `packages/core/dist`. Use `bun run dev` to watch the package or `bun run format` to format and apply lint fixes. [Shared Oxlint rules](https://github.com/RyanCallahan312/oxlint-rules)
 
 ## Starting a project
 

@@ -8,7 +8,7 @@
         "@changesets/cli": "^3.0.3",
         "@effect/platform-node": "4.1.7",
         "@effect/tsgo": "0.67.5",
-        "@oxlint/plugins": "1.88.0",
+        "@rc312/oxlint-rules": "0.1.2",
         "@types/node": "^26.6.5",
         "effect": "^4.1.7",
         "oxfmt": "^0.73.0",
@@ -217,6 +217,8 @@
     "@oxlint/plugins": ["@oxlint/plugins@1.88.0", "", {}, "sha512-G2xbfWTrbqYRhR/vfeKNMQf/sS3/ti0iKJAAkRxHuXWZH/hne/dyIb9QKk5LuR6cJLARxsL6FMoAYmfspd74MQ=="],
 
     "@pnpm/deps.graph-sequencer": ["@pnpm/deps.graph-sequencer@1100.0.1", "", {}, "sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A=="],
+
+    "@rc312/oxlint-rules": ["@rc312/oxlint-rules@0.1.2", "", { "dependencies": { "@oxlint/plugins": "1.88.0" }, "peerDependencies": { "oxlint": "1.88.0" } }, "sha512-UjaUUbgG4Zr5o4vDjIWuc0S3DC5jxzyNpVQDbtWBcBsYT1m+3LirJgDmbgxugiOnsZSzzypki5XHM7hQ0Ki3vw=="],
 
     "@redis/bloom": ["@redis/bloom@6.4.0", "", { "peerDependencies": { "@redis/client": "^6.4.0" } }, "sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ=="],
 

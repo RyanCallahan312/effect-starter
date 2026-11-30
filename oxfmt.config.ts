@@ -3,9 +3,5 @@ import ultracite from "ultracite/oxfmt";
 
 export default defineConfig({
   ...ultracite,
-  ignorePatterns: [
-    ...ultracite.ignorePatterns,
-    "tools/oxlint/anti-slop/**",
-    ".agents/**",
-  ],
+  ignorePatterns: [...ultracite.ignorePatterns, ".agents/**"],
 });
