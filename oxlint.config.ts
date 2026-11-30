@@ -15,6 +15,7 @@ export default defineConfig({
       name: "anti-slop-effect",
       specifier: "./tools/oxlint/anti-slop/effect/index.ts",
     },
+    { name: "effect-starter", specifier: "./tools/oxlint/effect-starter.ts" },
   ],
   rules: {
     "anti-slop-effect/no-manual-effect-error-tag": "error",
@@ -40,6 +41,7 @@ export default defineConfig({
     "anti-slop/no-widen-then-assert": "error",
     "anti-slop/require-readable-spacing": "error",
     "anti-slop/require-safety-comment-for-type-assertion": "error",
+    "effect-starter/no-global-this-or-declare-module": "error",
     "oxc/no-accumulating-spread": "error",
   },
 });
