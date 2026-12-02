@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { extname, join, relative, resolve } from "node:path";
+import { basename, extname, join, relative, resolve } from "node:path";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { Config, Console, Effect, FileSystem, Stream } from "effect";
@@ -15,7 +15,11 @@ const compiler = join(
   repoRoot,
   process.platform === "win32" ? "node_modules/.bin/tsc.exe" : "node_modules/.bin/tsc"
 );
-const fence = /^\s*(`{3,}|~{3,})(ts|tsx|typescript|mts)(?:\s+.*)?$/i;
+const vitest = join(
+  packageRoot,
+  process.platform === "win32" ? "node_modules/.bin/vitest.exe" : "node_modules/.bin/vitest"
+);
+const fence = /^\s*(`{3,}|~{3,})(ts|tsx|typescript|mts)(?:\s+(.*))?$/i;
 const suppression = /@ts-(?:ignore|nocheck|expect-error)|@effect-diagnostics/;
 
 const containsSuppressionComment = (code: string) => {
@@ -49,7 +53,8 @@ const checkExamples = Effect.gen(function* checkExamples() {
     readonly source: string;
     readonly line: number;
     readonly code: string;
-    readonly extension: ".ts" | ".tsx";
+    readonly filename: string;
+    readonly allowedUnstableApis: string[];
   }> = [];
   const extractionFailures: string[] = [];
 
@@ -81,11 +86,20 @@ const checkExamples = Effect.gen(function* checkExamples() {
           `${source}:${start} suppression directive in TypeScript example`
         );
       }
+      const options = opening[3]?.split(/\s+/) ?? [];
+      const test = options.includes("test");
+      const extension = opening[2]?.toLowerCase() === "tsx" ? ".tsx" : ".ts";
+      const name = test
+        ? `${basename(source, ".md")}-L${start}-${examples.length}.test`
+        : `example-${examples.length}`;
+      const allowedUnstableApis =
+        options.find((option) => option.startsWith("unstable="))?.slice("unstable=".length).split(",") ?? [];
       examples.push({
         source,
         line: start,
         code,
-        extension: opening[2]?.toLowerCase() === "tsx" ? ".tsx" : ".ts",
+        filename: name + extension,
+        allowedUnstableApis: test ? ["@effect/vitest", ...allowedUnstableApis] : allowedUnstableApis,
       });
     }
   };
@@ -136,18 +150,26 @@ const checkExamples = Effect.gen(function* checkExamples() {
     prefix: "effect-skill-examples-",
   });
   yield* fs.writeFileString(join(directory, "package.json"), '{"type":"module"}\n');
-  for (const [index, example] of examples.entries()) {
+  for (const example of examples) {
     yield* fs.writeFileString(
-      join(directory, `example-${index}${example.extension}`),
+      join(directory, example.filename),
       `// ${example.source}:${example.line}\nexport {}\n${example.code}\n`
     );
   }
-  const writeTsconfig = (path: string, files: string[]) =>
+  const baseConfigPath = join(repoRoot, "tsconfig.base.json");
+  const baseConfig = yield* fs.readFileString(baseConfigPath);
+  const basePlugins: Array<{ name: string; allowedUnstableApis?: string[] }> =
+    (yield* Effect.try(() => Bun.JSONC.parse(baseConfig))).compilerOptions.plugins;
+  const writeTsconfig = (
+    path: string,
+    files: string[],
+    allowedUnstableApis: string[] = []
+  ) =>
     fs.writeFileString(
       path,
       JSON.stringify(
         {
-          extends: join(repoRoot, "tsconfig.base.json"),
+          extends: baseConfigPath,
           compilerOptions: {
             composite: false,
             incremental: false,
@@ -157,6 +179,19 @@ const checkExamples = Effect.gen(function* checkExamples() {
             noUnusedParameters: false,
             jsx: "preserve",
             types: [],
+            ...(allowedUnstableApis.length > 0 && {
+              plugins: basePlugins.map((plugin) =>
+                plugin.name === "@effect/language-service"
+                  ? {
+                      ...plugin,
+                      allowedUnstableApis: [
+                        ...(plugin.allowedUnstableApis ?? []),
+                        ...allowedUnstableApis,
+                      ],
+                    }
+                  : plugin
+              ),
+            }),
           },
           files,
         },
@@ -189,10 +224,9 @@ const checkExamples = Effect.gen(function* checkExamples() {
   const results = yield* Effect.forEach(
     examples,
     (example, index) => {
-      const source = `example-${index}${example.extension}`;
       const config = join(directory, `tsconfig-${index}.json`);
       return Effect.andThen(
-        writeTsconfig(config, [source]),
+        writeTsconfig(config, [example.filename], example.allowedUnstableApis),
         spawner.exitCode(
           ChildProcess.make(compiler, ["--project", config], {
             cwd: repoRoot,
@@ -205,12 +239,16 @@ const checkExamples = Effect.gen(function* checkExamples() {
     { concurrency: 4 }
   );
   const exitCode = results.findLast((code) => code !== 0) ?? 0;
-  if (exitCode === 0) {
-    yield* Console.log(
-      `typecheck-examples: ${examples.length} isolated TypeScript example(s) compile`
-    );
-  }
-  return exitCode;
+  if (exitCode !== 0) return exitCode;
+  yield* Console.log(`typecheck-examples: ${examples.length} isolated TypeScript example(s) compile`);
+  if (!process.argv.slice(2).includes("--test")) return 0;
+
+  // Keep discovery inside this run's temporary directory, including on Windows.
+  const vitestConfig = join(directory, "vitest.config.mjs");
+  yield* fs.writeFileString(vitestConfig, 'export default { test: { include: ["*.test.{ts,tsx}"] } }\n');
+  return yield* spawner.exitCode(ChildProcess.make(vitest, [
+    "run", "--root", directory, "--config", vitestConfig
+  ], { cwd: directory, stdout: "inherit", stderr: "inherit" }));
 });
 
 NodeRuntime.runMain(

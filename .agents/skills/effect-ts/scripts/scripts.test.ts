@@ -8,7 +8,8 @@ import { ChildProcess } from "effect/process";
 const repoRoot = join(import.meta.dir, "../../../../");
 const runScript = Effect.fnUntraced(function* runScript(
   name: string,
-  files: Record<string, string>
+  files: Record<string, string>,
+  args: string[] = []
 ) {
   const fs = yield* FileSystem.FileSystem;
   const directory = yield* fs.makeTempDirectoryScoped({
@@ -22,7 +23,7 @@ const runScript = Effect.fnUntraced(function* runScript(
 
   const child = yield* ChildProcess.make(
     process.execPath,
-    [join(import.meta.dir, name)],
+    [join(import.meta.dir, name), ...args],
     {
       cwd: repoRoot,
       env: { EFFECT_SKILL_ROOT: directory },
@@ -54,6 +55,28 @@ const testScript = (
   );
 
 describe("effect skill validators", () => {
+  it("executes only test fences on request and reports failed assertions", async () => {
+    const files = {
+      "sample.md": [
+        "```ts",
+        'throw new Error("unmarked fence executed")',
+        "```",
+        "```ts test",
+        'import { expect, test } from "vitest"',
+        'test("observable output", () => expect("private").toBe("public"))',
+        "```",
+      ].join("\n"),
+    };
+    const run = (args: string[]) => Effect.runPromise(
+      runScript("typecheck-examples.ts", files, args).pipe(Effect.provide(NodeServices.layer))
+    );
+    expect((await run([])).exitCode).toBe(0);
+    const checked = await run(["--test"]);
+    expect(checked.exitCode).not.toBe(0);
+    expect(checked.output).toContain("observable output");
+    expect(checked.output).not.toContain("unmarked fence executed");
+  }, 30_000);
+
   testScript(
     "typechecks each markdown example as an isolated module",
     "typecheck-examples.ts",
@@ -71,6 +94,30 @@ describe("effect skill validators", () => {
     (result) => {
       expect(result.exitCode).not.toBe(0);
       expect(result.output).toContain("declarationFromAnotherExample");
+    }
+  );
+
+  testScript(
+    "permits a named unstable API only in the example that declares it",
+    "typecheck-examples.ts",
+    {
+      "examples.md": [
+        "```ts unstable=effect/schema/VariantSchema#make",
+        'import { VariantSchema } from "effect/schema"',
+        "export const make = VariantSchema.make",
+        "```",
+        "",
+        "```ts",
+        'import { VariantSchema } from "effect/schema"',
+        "export const make = VariantSchema.make",
+        "```",
+      ].join("\n"),
+    },
+    (result) => {
+      expect(result.exitCode).not.toBe(0);
+      expect(result.output).toContain("example-1.ts");
+      expect(result.output).not.toContain("example-0.ts");
+      expect(result.output).toContain("unstableApiUsage");
     }
   );
 

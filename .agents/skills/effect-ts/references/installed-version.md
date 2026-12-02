@@ -25,7 +25,7 @@ as if it described the installed release.
 
 ## Replace Beta-Era Names
 
-| Earlier skill guidance | Installed 4.1.7 guidance |
+| Beta-era API | Installed 4.1.7 guidance |
 | --- | --- |
 | Schema.TaggedErrorClass | `Schema.TaggedError<Self>()("Tag", fields)` |
 | SchemaTransformation.transformOrFail | `SchemaTransformation.transformEffect` |
