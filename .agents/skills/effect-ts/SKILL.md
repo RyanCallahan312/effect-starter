@@ -33,6 +33,7 @@ change crosses concerns.
 | Version checks, beta-to-stable API names, package exports | [Installed Version](./references/installed-version.md) |
 | Schemas, brands, variants, errors, codecs, recursion, evolution | [Schema](./references/schema-advanced.md) |
 | Services, Layers, module surfaces, `Effect.fn`, scoped workers | [Services and Layers](./references/services-layers.md) |
+| Second module for a capability, growing or flat slices, subdomain folders, shared models across features/clients, multi-writer records, upward/sideways imports, package layout | [Architecture](./references/architecture.md) |
 | Environment or runtime configuration, `ConfigProvider` | [Config](./references/config.md) |
 | Retry, repeat, polling, backoff, jitter, timeout policy | [Scheduling](./references/scheduling.md) |
 | TTL caches, memoization, concurrent dedupe, request batching | [Caching](./references/caching.md) |
@@ -169,6 +170,10 @@ depends on a browser or a particular filesystem, identify where it was tested.
 
 - Do not silence Effect typing with `as any`, non-null assertions, or unchecked
   casts.
+- Do not split capabilities into horizontal kind folders (`schemas/`,
+  `services/`, `layers/`, `types.ts`, `utils.ts`, `globals.ts`) or add nested
+  `<subdomain>/<subdomain>.ts` pseudo-entries or pass-through facades inside a
+  slice; see [Architecture](./references/architecture.md).
 - Do not use `Schema.Class` as the default record model.
 - Do not use cause-level recovery when typed-error recovery is sufficient.
 - Do not convert interruption into an ordinary success or failure.
