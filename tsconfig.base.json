@@ -22,6 +22,8 @@
     "strict": true,
     "exactOptionalPropertyTypes": true,
     "noUncheckedIndexedAccess": true,
+    "noPropertyAccessFromIndexSignature": true,
+    "noUncheckedSideEffectImports": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noImplicitOverride": true,
@@ -34,7 +36,53 @@
     "plugins": [
       {
         "name": "@effect/language-service",
-        "namespaceImportPackages": ["effect", "@effect/*"]
+        "ignoreEffectSuggestionsInTscExitCode": false,
+        "namespaceImportPackages": ["effect", "@effect/*"],
+        "diagnosticSeverity": {
+          "globalErrorInEffectCatch": "error",
+          "globalErrorInEffectFailure": "error",
+          "layerMergeAllWithDependencies": "error",
+          "leakingRequirements": "error",
+          "promiseAllInEffect": "error",
+          "promiseInEffectSuccess": "error",
+          "promiseRaceInEffect": "error",
+          "schemaClassMissingBrand": "error",
+          "schemaNumber": "error",
+          "unknownInEffectCatch": "error",
+          "unsafeEffectTypeAssertion": "error"
+        },
+        "overrides": [
+          {
+            "include": [
+              "src/**/*.ts",
+              "src/**/*.tsx",
+              "src/**/*.mts",
+              "src/**/*.cts",
+              "**/src/**/*.ts",
+              "**/src/**/*.tsx",
+              "**/src/**/*.mts",
+              "**/src/**/*.cts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "abortControllerInEffect": "error",
+                "anyUnknownInErrorContext": "error",
+                "cryptoRandomUUIDInEffect": "error",
+                "effectTryWithoutCatch": "error",
+                "extendsNativeError": "error",
+                "globalDateInEffect": "error",
+                "globalFetchInEffect": "error",
+                "globalJsonInEffect": "error",
+                "globalRandomInEffect": "error",
+                "globalTimersInEffect": "error",
+                "missingConcurrencyOption": "error",
+                "newPromise": "error",
+                "processEnvInEffect": "error",
+                "serviceNotAsClass": "error"
+              }
+            }
+          }
+        ]
       }
     ]
   }

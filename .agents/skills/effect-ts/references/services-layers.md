@@ -16,7 +16,7 @@ import { Context, Effect, Layer } from "effect"
 
 class UserRepository extends Context.Service<UserRepository, {
   readonly find: (id: string) => Effect.Effect<{ readonly id: string }>
-}>()("tss-effect-serverfn/example/UserRepository") {
+}>()("app/UserRepository") {
   static readonly layer = Layer.succeed(
     UserRepository,
     UserRepository.of({
@@ -68,7 +68,7 @@ import { Context, Effect, Layer } from "effect"
 
 class Database extends Context.Service<Database, {
   readonly query: (sql: string) => Effect.Effect<ReadonlyArray<unknown>>
-}>()("tss-effect-serverfn/example/Database") {}
+}>()("app/Database") {}
 
 declare const openDatabase: Effect.Effect<Database["Service"]>
 declare const closeDatabase: (

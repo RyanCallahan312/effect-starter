@@ -8,6 +8,10 @@
     "//#fix": {
       "cache": false
     },
+    "//#test:tools": {
+      "dependsOn": ["@starter/core#build"],
+      "outputs": []
+    },
     "build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**", ".cache/build.tsbuildinfo"]

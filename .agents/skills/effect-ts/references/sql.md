@@ -7,7 +7,7 @@ or Drizzle package is currently installed in this repository.
 ## Choose
 
 - Put driver and pool wiring behind an application-owned service, not inside
-  this server-function integration library.
+  reusable domain libraries.
 - Use yieldable Effect-native Drizzle builders only if a compatible integration
   is installed; do not assume ordinary Drizzle builders are Effect-native.
 - Use `SqlClient.SqlClient` for driver-agnostic raw SQL. Tagged-template values

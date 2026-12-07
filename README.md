@@ -12,7 +12,14 @@ bun run check
 bun run build
 ```
 
-The check runs Ultracite with the shared Oxlint rules, TypeScript with Effect diagnostics, and Vitest. The build emits JavaScript and declarations in `packages/core/dist`. Use `bun run dev` to watch the package or `bun run format` to format and apply lint fixes. [Shared Oxlint rules](https://github.com/RyanCallahan312/oxlint-rules)
+`bun run check` runs:
+
+- `bun run lint`: Ultracite formatting and [shared Oxlint rules](https://github.com/RyanCallahan312/oxlint-rules) with `--max-warnings 0`.
+- `bun run typecheck`: TypeScript with `@effect/tsgo` diagnostics (including `ignoreEffectSuggestionsInTscExitCode: false` and `bun run check:tools` for `tools/` and root configs).
+- `bun run test`: Vitest package suites (including reusable Effect test helpers in `packages/core/test/support/` and resolved module-graph checks) plus `bun run test:tools` (Effect compiler witnesses, Oxlint CLI sentinels, doc contracts, and packed artifact checks).
+- `bun run check:effect-skill`: validates links, installed Effect APIs, isolated TypeScript examples, and executable test fences in `.agents/skills/effect-ts/`.
+
+The build emits JavaScript and declarations in `packages/core/dist`. Use `bun run dev` to watch the package or `bun run format` to format and apply lint fixes.
 
 ## Starting a project
 

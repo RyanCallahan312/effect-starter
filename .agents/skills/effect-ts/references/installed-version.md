@@ -11,7 +11,7 @@ below from the repository root, not from this reference directory.
 - Source root: `node_modules/effect/src/`.
 - Documentation index: installed `effect/AGENTS.md`; examples: `effect/ai-docs/src/`.
 - Public exports: installed `effect/package.json`; declarations: `effect/dist/`.
-- Toolchain: TypeScript 7.0.2 and `@effect/tsgo@0.67.5`; run the installed `tsc`.
+- Toolchain: TypeScript 7.0.2 and `@effect/tsgo@0.74.4`; run the installed `tsc`.
   The root `typescript` import no longer provides the TypeScript 5 compiler API.
 
 ```sh

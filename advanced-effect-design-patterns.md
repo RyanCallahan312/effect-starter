@@ -4,7 +4,7 @@
 
 [Watch the recording](https://www.youtube.com/watch?v=_tSGby_q890) · [Read the slides](https://github.com/harrysolovay/effect-miami/blob/main/slides.md)
 
-Solovay’s argument is that a plugin system, a branching conversation and an embedded wallet can all be built by composing a few Effect primitives. A *service* names something a program needs, a *layer* supplies its implementation, and a *scope* determines when resources are released. His examples turn on who supplies a dependency, who shares it and how long it should live. [Opening example](https://www.youtube.com/watch?v=_tSGby_q890) · [Carrying context](https://github.com/harrysolovay/effect-miami/blob/main/slides.md#carrying-context)
+Solovay’s argument is that a plugin system, a branching conversation and an embedded wallet can all be built by composing a few Effect primitives. A _service_ names something a program needs, a _layer_ supplies its implementation, and a _scope_ determines when resources are released. His examples turn on who supplies a dependency, who shares it and how long it should live. [Opening example](https://www.youtube.com/watch?v=_tSGby_q890) · [Carrying context](https://github.com/harrysolovay/effect-miami/blob/main/slides.md#carrying-context)
 
 ## How do you extend a program?
 
@@ -43,6 +43,6 @@ These solve different design problems. Use a provider layer when the caller has 
 
 Crosshatch puts the signing code and keys in an iframe served from the wallet’s own origin. The browser isolates its storage from the merchant page. The merchant can still propose a payment and receive the signed result because both sides share one typed remote procedure call (RPC) contract, including errors and streamed state. [43:30](https://www.youtube.com/watch?v=_tSGby_q890&t=2610s) · [Iframe architecture](https://github.com/harrysolovay/effect-miami/blob/main/slides.md#an-iframe-as-an-rpc-server)
 
-One ordering detail makes the demo work. The merchant page starts listening *before* it mounts the iframe, since the frame can announce that it is ready within milliseconds. The host then transfers one end of a `MessageChannel` to the frame and uses Effect’s worker RPC protocol over the two ports. Closing the layer removes the iframe. [Handshake, 45:56](https://www.youtube.com/watch?v=_tSGby_q890&t=2756s)
+One ordering detail makes the demo work. The merchant page starts listening _before_ it mounts the iframe, since the frame can announce that it is ready within milliseconds. The host then transfers one end of a `MessageChannel` to the frame and uses Effect’s worker RPC protocol over the two ports. Closing the layer removes the iframe. [Handshake, 45:56](https://www.youtube.com/watch?v=_tSGby_q890&t=2756s)
 
-**My takeaway.** The most revealing question in the talk is *what should travel with this operation?* The payment request carries acceptable schemes, the reviewer inherits a snapshot of the conversation, and the delayed hook needs a database while its file needs a fresh lifetime. Deciding those boundaries explicitly lets the code that pays, reviews or writes stay small.
+**My takeaway.** The most revealing question in the talk is _what should travel with this operation?_ The payment request carries acceptable schemes, the reviewer inherits a snapshot of the conversation, and the delayed hook needs a database while its file needs a fresh lifetime. Deciding those boundaries explicitly lets the code that pays, reviews or writes stay small.

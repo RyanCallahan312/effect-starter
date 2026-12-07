@@ -40,6 +40,7 @@ change crosses concerns.
 | Scope, resources, fibers, synchronization, bounded concurrency | [Resources and Concurrency](./references/resources-concurrency.md) |
 | Streams, event sources, pagination, backpressure, consumers | [Streams](./references/streams.md) |
 | Promises, callbacks, events, async iterables, native streams | [Foreign APIs](./references/foreign-apis.md) |
+| `FileSystem`, `Path`, child processes, encoding, platform Layers | [Platform I/O](./references/platform.md) |
 | Effect tests, virtual time, service doubles, synchronization | [Testing](./references/testing.md) |
 | Effect SQL, Postgres, or Effect-native Drizzle | [SQL](./references/sql.md) |
 | Outgoing HTTP and provider adapters | [HTTP](./references/http.md) |
@@ -184,6 +185,17 @@ depends on a browser or a particular filesystem, identify where it was tested.
   `TestClock` can synchronize deterministically.
 - Do not hand-roll TTL/in-flight caches when `Cache` fits.
 
+## Error Recovery
+
+| Failure | Fix |
+|---|---|
+| Missing or renamed Effect API (v3/beta name) | Read [Installed Version](./references/installed-version.md) and check `node_modules/effect/src/` before retrying. |
+| `Schema.make` type/runtime mismatch | Module-level `Schema.make` builds a schema from an AST; construct values with `MySchema.make(...)`, `new MyClass(...)`, or `.makeEffect(...)`. |
+| Scoped resource closes before service use | Remove inner `Effect.scoped` inside `Layer.effect`; the layer already owns the `Scope`. |
+| `TestClock` test hangs on sleep or retry | Fork the waiting effect (`Effect.forkChild`) before calling `TestClock.adjust`. |
+| Effect language-service suggestion (`schemaNumber`, `schemaClassMissingBrand`, `floatingEffect`) | Read the typecheck output and fix the cause: use `Schema.Finite`, add the schema brand, or compose/yield the Effect. `ignoreEffectSuggestionsInTscExitCode: false` makes suggestions fail typecheck in this workspace. |
+| Unstable API diagnostic | Check installed package exports and declarations. Use the current public subpath when an API graduated; if a capability is only exposed through an unstable API, confine `allowedUnstableApis` via a path-scoped `tsconfig.json` override instead of silencing diagnostics inline. |
+
 ## Validate Skill Changes
 
 Each TypeScript fence compiles in isolation. For an example that teaches an
@@ -196,7 +208,7 @@ the implementation it exercises. The `--test` command typechecks every
 example, then runs those marked cases. Use deterministic providers and
 resource signals so the tests can run without network credentials or sleeps.
 
-Run these from the repository root after editing this skill:
+Run `bun run check:effect-skill` (or the individual commands below) from the repository root after editing this skill:
 
 ```sh
 bun .agents/skills/effect-ts/scripts/check-links.ts

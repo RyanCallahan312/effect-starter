@@ -56,12 +56,12 @@ import { Context, Effect, Layer, Ref } from "effect"
 
 class Notifier extends Context.Service<Notifier, {
   readonly send: (message: string) => Effect.Effect<void>
-}>()("tss-effect-serverfn/example/Notifier") {}
+}>()("app/Notifier") {}
 
 class TestNotifier extends Context.Service<TestNotifier, {
   readonly send: (message: string) => Effect.Effect<void>
   readonly sentMessages: Effect.Effect<ReadonlyArray<string>>
-}>()("tss-effect-serverfn/example/Notifier/Test") {}
+}>()("app/Notifier/Test") {}
 
 export const NotifierTestLayer = Layer.effectContext(
   Effect.gen(function* () {
