@@ -5,10 +5,12 @@ telemetry. Effects run at boundaries, never from domain logic or services.
 
 ## Choose
 
-- Use `BunRuntime.runMain(program)` for a Bun process program only when a
-  compatible `@effect/platform-bun` package is installed (it is not currently).
-- Use `BunRuntime.runMain(Layer.launch(AppLive))` for a long-running Layer
-  application whose scope should live for the process.
+- Use `BunRuntime.runMain(program)` (`@effect/platform-bun`) or
+  `NodeRuntime.runMain(program)` (`@effect/platform-node`) for a process
+  entrypoint. This workspace has `@effect/platform-node`; check for a
+  compatible `@effect/platform-bun` before using the Bun runner.
+- Use `BunRuntime.runMain(Layer.launch(AppLive))` (or `NodeRuntime.runMain`)
+  for a long-running Layer application whose scope should live for the process.
 - Use one `ManagedRuntime.make(AppLive)` for repeated framework callbacks;
   execute requests through it and dispose it during framework shutdown.
 - Use a matching runtime runner only at a small Promise, callback, test, script,

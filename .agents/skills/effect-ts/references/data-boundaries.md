@@ -1,5 +1,7 @@
 # Data boundaries
 
+Contents: [Atomic file publication](#publish-a-file-atomically) · [Storage and public schemas](#derive-database-and-public-schemas) · [Shared configuration](#share-validated-configuration) · [HTTP errors](#give-a-repeated-failure-one-http-representation)
+
 ## Publish a file atomically
 
 Use this when concurrent readers must see a complete file, or when concurrent
@@ -68,7 +70,9 @@ interrupt it, and assert that the previous contents survive and staging is gone.
 
 Use field variants when several representations of one record share validation
 but have different field visibility. Keep private fields on an explicit list of
-allowed variants so a new public variant cannot include them by default.
+allowed variants so a new public variant cannot include them by default. These
+schemas describe storage and wire shapes; keep the branded domain model in its
+owning slice.
 
 ```ts test unstable=effect/schema/VariantSchema#make
 import { it } from "@effect/vitest"
@@ -123,15 +127,15 @@ const shared = {
   telemetryEndpoint: Config.URL("OTEL_ENDPOINT")
 }
 export const sharedSettings = Config.all(shared)
-export const paymentSettings = Config.all({
+const make = Config.all({
   ...shared,
   apiKey: Config.schema(Schema.Redacted(Schema.NonEmptyString), "PAYMENT_API_KEY")
 })
 
-export class PaymentSettings extends Context.Service<PaymentSettings>()(
-  "app/payments/PaymentSettings", { make: paymentSettings }
+export class PaymentSettings extends Context.Service<PaymentSettings, Effect.Success<typeof make>>()(
+  "app/payments/PaymentSettings"
 ) {
-  static readonly layer = Layer.effect(this, this.make)
+  static readonly layer = Layer.effect(PaymentSettings, make)
 }
 
 it.effect("validates service-specific configuration before startup", () =>

@@ -4,7 +4,8 @@ Read this when changing Effect-native tests.
 
 ## Default shape
 
-- Use ordinary Bun/Vitest tests for pure functions.
+- Use the package's existing test runner (`bun test`, Vitest, or `node --test`)
+  for pure functions.
 - Where the package has `@effect/vitest`, use `it.effect` for Effect-returning
   tests; use `it.live` only when live runtime services are the behavior under
   test.

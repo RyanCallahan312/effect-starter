@@ -2,6 +2,8 @@
 
 The examples target Effect 4.1.7. Its AI and RPC modules mark these APIs unstable. Check their signatures when upgrading. Provider and browser integrations belong in the package that runs them.
 
+Contents: [Chat isolation](#branch-a-chat-from-one-snapshot) · [Model comparison](#compare-implementations-of-a-model) · [Typed decisions](#ask-for-a-decision-a-caller-can-act-on) · [Generated schemas](#generate-a-schema-in-two-stages) · [Browser RPC](#put-an-rpc-server-behind-a-browser-message-port)
+
 ## Branch a chat from one snapshot
 
 Use this when reviewers need the same prior conversation and each review must have its own follow-up turns. Take the snapshot once, before starting the branches. Each execution of `Chat.fromPrompt` allocates a new history reference.

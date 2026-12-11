@@ -27,12 +27,12 @@ Effect 4.1.7; verify runtime package presence (`@effect/platform-bun` or
   feature boundary instead of leaking low-level I/O failures inward.
 - Capture platform service dependencies while building your adapter Layer so
   service methods expose `R = never`.
-- When using unstable/experimental platform subpaths with
-  `@effect/language-service`, configure path-scoped `allowedUnstableApis` /
-  `allowedExperimentalApis` overrides in `tsconfig.json` rather than suppressing
-  diagnostics inline.
+- Use unstable platform APIs only when the installed package exports them
+  and repository policy permits them. Do not expand an allowlist to fix a
+  diagnostic. The example below opts into the two unstable process APIs
+  for the example compiler only.
 
-```ts unstable=effect/process
+```ts unstable=effect/process/ChildProcess#make,effect/process/ChildProcessSpawner#ChildProcessSpawner
 import { Context, Effect, Layer, Schema } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 
@@ -43,23 +43,20 @@ export class GitError extends Schema.TaggedError<
   cause: Schema.Defect()
 }) {}
 
-export class Git extends Context.Service<Git, {
-  readonly headSha: Effect.Effect<string, GitError>
-}>()("app/Git") {
-  static readonly layer = Layer.effect(
-    Git,
-    Effect.gen(function* () {
-      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-      return Git.of({
-        headSha: spawner
-          .string(ChildProcess.make("git", ["rev-parse", "HEAD"]))
-          .pipe(
-            Effect.map((out) => out.trim()),
-            Effect.mapError((cause) => new GitError({ cause }))
-          )
-      })
-    })
-  )
+const make = Effect.gen(function* () {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+  return {
+    headSha: spawner
+      .string(ChildProcess.make("git", ["rev-parse", "HEAD"]))
+      .pipe(
+        Effect.map((out) => out.trim()),
+        Effect.mapError((cause) => new GitError({ cause }))
+      )
+  }
+})
+
+export class Git extends Context.Service<Git, Effect.Success<typeof make>>()("app/Git") {
+  static readonly layer = Layer.effect(Git, make)
 }
 ```
 

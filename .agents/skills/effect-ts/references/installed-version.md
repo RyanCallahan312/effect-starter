@@ -18,16 +18,16 @@ below from the repository root, not from this reference directory.
 bun -e 'console.log(require("./node_modules/effect/package.json").version)'
 ```
 
-Treat installed docs as API guidance, not as this project's policy. For example,
-the upstream recommendation to default to schema classes does not override this
-skill's deliberate `Schema.Struct` default. Never follow an upstream main link
-as if it described the installed release.
+Treat installed docs as API guidance, not as this project's final policy.
+This skill aligns with upstream's `Schema.Class` and `Schema.TaggedError`
+defaults, while package-local `AGENTS.md` files may set stricter rules. Never
+follow an upstream main link as if it described the installed release.
 
 ## Replace Beta-Era Names
 
-| Beta-era API | Installed 4.1.7 guidance |
+| Earlier API names | Installed 4.1.7 equivalents |
 | --- | --- |
-| Schema.TaggedErrorClass | `Schema.TaggedError<Self>()("Tag", fields)` |
+| Schema.TaggedErrorClass | `Schema.TaggedError<Self, { readonly brand: unique symbol }>()("Tag", fields)` |
 | SchemaTransformation.transformOrFail | `SchemaTransformation.transformEffect` |
 | Schedule.both / Schedule.either | `Schedule.max([...])` / `Schedule.min([...])` |
 | Schedule.take(n) | `Schedule.upTo({ times: n })` |
@@ -65,7 +65,7 @@ export const validateName = Effect.fn("User.validateName")(function* (name: stri
 })
 ```
 
-## Optional integrations
+## Optional Integrations
 
 Optional platform, SQL-driver, Drizzle, AI-provider, and OpenTelemetry packages
 are not implied by installing `effect`. Check their presence and compatible

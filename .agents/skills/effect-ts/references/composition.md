@@ -1,5 +1,7 @@
 # Service composition and lifetimes
 
+Contents: [Topic factories](#service-factories-for-a-family-of-topics) · [Layer plugins](#a-layer-as-a-plugin) · [Optional capabilities](#ordered-optional-capabilities) · [Stored callbacks](#dependencies-of-a-stored-callback) · [Handler registration](#layers-that-register-handlers)
+
 ## Service factories for a family of topics
 
 Use a factory when several services share the same construction and differ by
@@ -13,19 +15,21 @@ import { Context, Effect, Layer, PubSub, Schema } from "effect"
 const topic = <Self>() =>
   <Id extends string, Item extends Schema.Constraint>(id: Id, schema: Item) => {
     const tag = Context.Service<Self, PubSub.PubSub<Item["Type"]>>()(id)
-    const layer = Layer.effect(tag, Effect.acquireRelease(
+    const make = Effect.acquireRelease(
       PubSub.bounded<Item["Type"]>(64), PubSub.shutdown
-    ))
-    return Object.assign(tag, { schema, layer })
+    )
+    return Object.assign(tag, { schema, layer: Layer.effect(tag, make) })
   }
 
-class OrderPlaced extends topic<OrderPlaced>()(
-  "orders/OrderPlaced", Schema.Struct({ orderId: Schema.String })
-) {}
+class OrderPlaced extends Schema.Class<OrderPlaced, {
+  readonly brand: unique symbol
+}>("orders/OrderPlaced")({ orderId: Schema.String }) {}
+
+class OrderEvents extends topic<OrderEvents>()("orders/OrderEvents", OrderPlaced) {}
 
 export const publishOrder = Effect.fn("Orders.publish")(function* (input: unknown) {
-  const event = yield* Schema.decodeUnknownEffect(OrderPlaced.schema)(input)
-  const events = yield* OrderPlaced
+  const event = yield* Schema.decodeUnknownEffect(OrderEvents.schema)(input)
+  const events = yield* OrderEvents
   return yield* PubSub.publish(events, event)
 })
 ```
@@ -75,11 +79,15 @@ requirements. Decide what an empty intersection means for this operation.
 
 ```ts test
 import { it } from "@effect/vitest"
-import { Context, Data, Effect, Option } from "effect"
+import { Context, Effect, Option, Schema } from "effect"
 import { expect } from "vitest"
 
-class DeliveryUnconfirmed extends Data.TaggedError("DeliveryUnconfirmed")<{}> {}
-class NoDeliveryRoute extends Data.TaggedError("NoDeliveryRoute")<{}> {}
+class DeliveryUnconfirmed extends Schema.TaggedError<DeliveryUnconfirmed, {
+  readonly brand: unique symbol
+}>()("DeliveryUnconfirmed", {}) {}
+class NoDeliveryRoute extends Schema.TaggedError<NoDeliveryRoute, {
+  readonly brand: unique symbol
+}>()("NoDeliveryRoute", {}) {}
 type Send = (body: string) => Effect.Effect<void, DeliveryUnconfirmed>
 class Primary extends Context.Service<Primary, Send>()("delivery/Primary") {}
 class Backup extends Context.Service<Backup, Send>()("delivery/Backup") {}
@@ -110,7 +118,8 @@ it.effect("a lost receipt never submits the same delivery to the backup route", 
     yield* attempt.pipe(Effect.provideService(Backup, backup))
     expect(calls).toEqual(["primary", "backup"])
     expect(yield* Effect.flip(attempt)).toBeInstanceOf(NoDeliveryRoute)
-  }))
+  })
+)
 ```
 
 Reserve optional lookup for capabilities the operation can negotiate. Missing
@@ -188,14 +197,17 @@ layer construction, and the owner unregisters on scope close.
 
 ```ts test
 import { it } from "@effect/vitest"
-import { Context, Data, Effect, Layer } from "effect"
+import { Context, Effect, Layer, Schema } from "effect"
 import { expect } from "vitest"
 
 type Handler = (input: string) => Effect.Effect<string>
-class Registry extends Context.Service<Registry, Map<string, Handler>>()("hooks/Registry") {
-  static readonly layer = Layer.sync(Registry, () => new Map<string, Handler>())
+const make = Effect.sync(() => new Map<string, Handler>())
+class Registry extends Context.Service<Registry, Effect.Success<typeof make>>()("hooks/Registry") {
+  static readonly layer = Layer.effect(Registry, make)
 }
-class DuplicateHandler extends Data.TaggedError("DuplicateHandler")<{ handlerName: string }> {}
+class DuplicateHandler extends Schema.TaggedError<DuplicateHandler, {
+  readonly brand: unique symbol
+}>()("DuplicateHandler", { handlerName: Schema.String }) {}
 
 const register = (name: string, handler: Handler) => Layer.effectDiscard(
   Effect.gen(function* () {
@@ -237,10 +249,10 @@ it.effect("a rejected duplicate leaves the owner registered until it closes", ()
 )
 ```
 
-Allocate the map inside `Layer.sync`. A module-level map or mutable default
-on a `Context.Reference` can leak registrations between runtimes. Look up the
-handler at dispatch time. Keep the duplicate check and insert together with
-no asynchronous gap. If hot replacement is supported, issue an ownership
+Allocate the map inside the layer's `make` effect. A module-level map or
+mutable default on a `Context.Reference` can leak registrations between
+runtimes. Look up the handler at dispatch time. Keep the duplicate check and
+insert together with no asynchronous gap. If hot replacement is supported, issue an ownership
 token per registration and delete only the current owner's entry. Test that
 closing the old owner preserves its replacement. On unload, let in-flight
 calls finish or interrupt and join them before closing their dependencies.

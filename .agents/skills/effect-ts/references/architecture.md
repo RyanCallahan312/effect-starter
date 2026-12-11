@@ -1,4 +1,4 @@
-# Architecture and Module Organization
+# Architecture and Domain Design
 
 Contents: Graduation Ladder · Slice Anatomy · Subdomains Inside a Slice · Primitives, Factories, and Composition · Guarded Records and Owned Field Groups · Ports Point Up and the Thin Root · Placement and Anti-Patterns · Pattern Glossary
 
@@ -6,8 +6,8 @@ Use this when adding a second module to a capability, organizing a slice that
 has grown flat across multiple subdomains, sharing models across features or
 client bundles, coordinating multiple writers on one record, inverting an upward
 or lateral import, or laying out a multi-feature package. Skip this for small
-scripts, single-file edits, or packages that already define their own layout—an
-established package architecture always takes precedence.
+scripts, single-file edits, or repositories that already define their own
+layout—an established package architecture always takes precedence.
 
 ## Graduation Ladder
 
@@ -33,7 +33,7 @@ Not yet:
 A slice is a directory named for one capability. Its files have three roles
 (roles, not three mandatory files):
 
-- **Primitives**: schemas, tagged errors, value definitions, named transitions,
+- **Primitives**: schemas, tagged errors, value objects, named transitions,
   pure predicates, defaults, and copy. Import **only `effect` and other
   primitives**; require **no `Layer`** and never import host/framework packages.
   Importable from anywhere, including light client/UI bundles.
@@ -141,8 +141,8 @@ lives.
 
 To separate reference data from per-run state, ask: **"Is this true of every X
 of this kind, or only this specific X in this run?"** Keep kind-level rules and
-copy on concrete validated records inside one total
-`Schema.Record(IdSchema, ValueSchema).make(...)` registry instead of scattering
+copy on concrete `Schema.Class` instances inside one total
+`Schema.Record(IdSchema, Class).make(...)` registry instead of scattering
 `switch (kind)` blocks or parallel lookup maps. Keep pure eligibility rules as
 exported predicates beside the schemas they inspect—testable with no `Layer`.
 
@@ -152,12 +152,14 @@ import { Schema } from "effect"
 export const PlanIdSchema = Schema.Literals(["free", "team"])
 export type PlanId = typeof PlanIdSchema.Type
 
-export const Plan = Schema.Struct({
+export class Plan extends Schema.Class<
+  Plan,
+  { readonly brand: unique symbol }
+>("app/Plan")({
   id: PlanIdSchema,
   seats: Schema.Int.check(Schema.isGreaterThan(0)),
   exports: Schema.Boolean
-})
-export type Plan = typeof Plan.Type
+}) {}
 
 export const Free = Plan.make({ id: "free", seats: 3, exports: false })
 export const Team = Plan.make({ id: "team", seats: 50, exports: true })
@@ -183,9 +185,9 @@ or public `save(record)`.
 
 Default to **nested schema field groups** so each group keeps its own
 refinements intact, and let only the owning slice's transitions rebuild that
-group through its schema constructor. Inside one consistency boundary, compose
-transitions synchronously under one lock instead of introducing an internal
-`PubSub` or event bus; events cross *between* boundaries.
+group. Inside one consistency boundary, compose transitions synchronously under
+one lock instead of introducing an internal `PubSub` or event bus; events cross
+*between* boundaries.
 
 In the example below, `// --- path (role) ---` banners mark the intended file
 split inside one self-contained snippet:
@@ -196,11 +198,13 @@ import { Context, Effect, Layer, Schema, Semaphore } from "effect"
 // --- seating/seats.ts (primitive): seating owns this field group ---
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-export const Seats = Schema.Struct({
+export class Seats extends Schema.Class<
+  Seats,
+  { readonly brand: unique symbol }
+>("app/Seats")({
   available: Count,
   reserved: Count
-})
-export type Seats = typeof Seats.Type
+}) {}
 
 export const reserveOne = (seats: Seats) =>
   seats.available === 0
@@ -211,20 +215,23 @@ export const reserveOne = (seats: Seats) =>
       })
 
 // --- show/show.ts (primitive): root composes nested owner groups ---
-export const Show = Schema.Struct({
+export class Show extends Schema.Class<
+  Show,
+  { readonly brand: unique symbol }
+>("app/Show")({
   id: Schema.NonEmptyString,
   closed: Schema.Boolean,
   seats: Seats
-})
-export type Show = typeof Show.Type
-
-export const withSeats = (show: Show, seats: Seats) =>
-  Show.make({ ...show, seats })
+}) {
+  withSeats(seats: Seats) {
+    return new Show({ ...this, seats })
+  }
+}
 
 // --- seating/seats.ts: owner transition rebuilds only its own group ---
 export const seatReserved = (show: Show) => {
   const next = reserveOne(show.seats)
-  return next === undefined ? undefined : withSeats(show, next)
+  return next === undefined ? undefined : show.withSeats(next)
 }
 
 // --- show/shows.ts (entry): single guarded write door ---
@@ -315,7 +322,7 @@ const makeRetention = Effect.gen(function* () {
 export class Retention extends Context.Service<
   Retention,
   Effect.Success<typeof makeRetention>
->()("app/Retention") {
+>()("app/storage/Retention") {
   static readonly layer = Layer.effect(Retention, makeRetention)
 }
 
@@ -355,8 +362,8 @@ export const AppLayer = Retention.layer.pipe(
 | Adding | Place it in |
 |---|---|
 | Pure rule over domain values | Exported predicate beside the schema that owns the values |
-| Change to a domain record | Named transition beside the owning schema returning a validated new value |
-| Per-kind policy or copy | Fields on validated records + one `Schema.Record(...).make` registry |
+| Change to a domain record | Named transition beside the owning schema returning a new instance |
+| Per-kind policy or copy | Fields on concrete `Schema.Class` instances + one `Schema.Record(...).make` registry |
 | Stateful or effectful capability | `make` factory + `Context.Service` + `layer` in the owning slice |
 | Distinct internal subdomain inside a slice | Sibling `<subdomain>.ts` (when owning real service/Layer/seam code) + `<subdomain>/` folder |
 | Pure keys/IDs shared by a subdomain's tables and callers | Dependency-free primitive leaf inside `<subdomain>/` (for example `<subdomain>/claim-key.ts`) |
@@ -385,8 +392,8 @@ Avoid:
 | DDD term | Effect shape in this guide |
 |---|---|
 | Bounded context | Vertical slice directory (primitives + entry + internals) |
-| Value object | Validated immutable schema record, rebuilt through its constructor on change |
-| Entity / lifecycle | Validated record (same shape) or tagged union (`Schema.TaggedUnion` / `Data.TaggedEnum`) with named transitions |
+| Value object | Immutable branded `Schema.Class`, rebuilt on change |
+| Entity / lifecycle | Branded `Schema.Class` (same shape) or `Schema.TaggedClass` union (`toTaggedUnion`) with named transitions |
 | Specification | Pure exported predicate/function over primitives (no `Layer`) |
 | Aggregate & consistency boundary | Root schema composing owned field groups behind one guarded `mutate` service |
 | Port & composition root | Consumer-owned `Context.Service` (or callback) wired in a thin entrypoint `Layer` |
