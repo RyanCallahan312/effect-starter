@@ -1,0 +1,7 @@
+import { Effect, Schema } from "effect";
+
+export const greet = Effect.fn("Greeting.greet")(function* greet(name: string) {
+  const visitor = yield* Schema.decodeEffect(Schema.NonEmptyString)(name);
+
+  return `Hello, ${visitor}!`;
+});

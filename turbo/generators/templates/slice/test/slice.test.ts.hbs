@@ -1,0 +1,55 @@
+import { it } from "@effect/vitest";
+import { Effect, Option, Redacted, Schema } from "effect";
+import * as Arbitrary from "effect/Arbitrary";
+import { isTagged } from "effect/Predicate";
+import { resolveIdentifier } from "effect/SchemaAST";
+import { expect } from "vitest";
+
+import { current{{entity}}, {{entity}}, {{entity}}Service, Invalid{{entity}} } from "../src/{{name}}/{{name}}.ts";
+
+it("namespaces the {{name}} schema and service by package", () => {
+  expect(resolveIdentifier({{entity}}.ast)).toBe("{{packageName}}/{{entity}}");
+  expect({{entity}}Service.key).toBe("{{packageName}}/{{entity}}Service");
+});
+
+it.effect("rejects missing and empty {{name}} names", () =>
+  Effect.gen(function* rejectInvalidNames() {
+    const decode = Schema.decodeUnknownEffect({{entity}});
+
+    for (const input of [{}, { name: "" }]) {
+      const error = yield* Effect.flip(decode(input));
+      expect(Schema.isSchemaError(error)).toBe(true);
+    }
+  })
+);
+
+it.effect("keeps the previous {{name}} when replacement fails", () =>
+  Effect.gen(function* rejectInvalidReplacement() {
+    const service = yield* {{entity}}Service;
+    expect(yield* current{{entity}}).toEqual(Option.none());
+    const previous = yield* service.replace({ name: "Ada" });
+    const sentinel = "private-input";
+    const error = yield* Effect.flip(service.replace({ name: [sentinel] }));
+    const encoded = yield* Schema.encodeEffect(Invalid{{entity}})(error);
+    expect(Schema.is(Invalid{{entity}})(error)).toBe(true);
+    expect(isTagged(error, "Invalid{{entity}}")).toBe(true);
+    expect(Redacted.isRedacted(error.cause)).toBe(true);
+    expect(Schema.isSchemaError(Redacted.value(error.cause))).toBe(true);
+    expect(encoded.cause).toEqual(error.cause);
+    expect(String(error)).not.toContain(sentinel);
+    expect(JSON.stringify(error)).not.toContain(sentinel);
+    expect(yield* current{{entity}}).toEqual(Option.some(previous));
+  }).pipe(Effect.provide({{entity}}Service.layer))
+);
+
+it.effect.prop(
+  "preserves non-empty {{name}} names",
+  { name: Arbitrary.schema(Schema.NonEmptyString) },
+  ({ name }) =>
+    Effect.gen(function* roundTrip() {
+      const value = yield* Schema.decodeEffect({{entity}})({ name });
+      expect(value).toBeInstanceOf({{entity}});
+      expect(yield* Schema.encodeEffect({{entity}})(value)).toEqual({ name });
+    }),
+  { arbitrary: { seed: 42 } }
+);

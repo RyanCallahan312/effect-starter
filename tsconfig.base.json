@@ -13,7 +13,6 @@
     "moduleResolution": "NodeNext",
     "moduleDetection": "force",
     "verbatimModuleSyntax": true,
-    "allowJs": false,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
     "declaration": true,
@@ -28,7 +27,6 @@
     "noUnusedParameters": true,
     "noImplicitOverride": true,
     "noFallthroughCasesInSwitch": true,
-    "stripInternal": false,
     "skipLibCheck": true,
     "noErrorTruncation": true,
     "forceConsistentCasingInFileNames": true,
@@ -38,16 +36,30 @@
         "name": "@effect/language-service",
         "ignoreEffectSuggestionsInTscExitCode": false,
         "namespaceImportPackages": ["effect", "@effect/*"],
+        "allowedUnstableApis": ["effect", "@effect"],
         "diagnosticSeverity": {
+          "anyUnknownInErrorContext": "error",
+          "duplicatePackage": "error",
+          "effectInFailure": "error",
+          "effectInVoidSuccess": "error",
+          "effectTryWithoutCatch": "error",
+          "extendsNativeError": "error",
           "globalErrorInEffectCatch": "error",
           "globalErrorInEffectFailure": "error",
           "layerMergeAllWithDependencies": "error",
+          "lazyPromiseInEffectSync": "error",
           "leakingRequirements": "error",
+          "missingConcurrencyOption": "error",
+          "multipleEffectProvide": "error",
+          "newPromise": "error",
           "promiseAllInEffect": "error",
           "promiseInEffectSuccess": "error",
           "promiseRaceInEffect": "error",
           "schemaClassMissingBrand": "error",
+          "schemaClassObjectLiteral": "error",
           "schemaNumber": "error",
+          "scopeInLayerEffect": "error",
+          "serviceNotAsClass": "error",
           "unknownInEffectCatch": "error",
           "unsafeEffectTypeAssertion": "error"
         },
@@ -66,24 +78,53 @@
             "options": {
               "diagnosticSeverity": {
                 "abortControllerInEffect": "error",
-                "anyUnknownInErrorContext": "error",
+                "asyncFunction": "error",
+                "cryptoRandomUUID": "error",
                 "cryptoRandomUUIDInEffect": "error",
-                "effectTryWithoutCatch": "error",
-                "extendsNativeError": "error",
+                "effectDoNotation": "error",
+                "globalConsole": "error",
+                "globalConsoleInEffect": "error",
+                "globalDate": "error",
                 "globalDateInEffect": "error",
+                "globalFetch": "error",
                 "globalFetchInEffect": "error",
+                "globalJson": "error",
                 "globalJsonInEffect": "error",
+                "globalRandom": "error",
                 "globalRandomInEffect": "error",
+                "globalTimers": "error",
                 "globalTimersInEffect": "error",
-                "missingConcurrencyOption": "error",
-                "newPromise": "error",
-                "processEnvInEffect": "error",
-                "serviceNotAsClass": "error"
+                "nestedEffectGenYield": "error",
+                "nodeBuiltinImport": "error",
+                "preferSchemaTaggedError": "error",
+                "processEnv": "error",
+                "processEnvInEffect": "error"
+              }
+            }
+          },
+          {
+            "include": [
+              "packages/*/src/**/*.ts",
+              "packages/*/src/**/*.tsx",
+              "packages/*/src/**/*.mts",
+              "packages/*/src/**/*.cts",
+              "**/packages/*/src/**/*.ts",
+              "**/packages/*/src/**/*.tsx",
+              "**/packages/*/src/**/*.mts",
+              "**/packages/*/src/**/*.cts"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "strictEffectProvide": "error"
               }
             }
           }
         ]
       }
-    ]
+    ],
+    "allowUnreachableCode": false,
+    "allowUnusedLabels": false,
+    "noImplicitReturns": true,
+    "noEmitOnError": true
   }
 }

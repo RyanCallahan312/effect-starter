@@ -1,0 +1,561 @@
+import { BunServices } from "@effect/platform-bun";
+import {
+  Console,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Order,
+  Path,
+  Result,
+  Runtime,
+  Schema,
+  Stream,
+} from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { childOutput } from "../src/runtime/child-output.ts";
+import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import { resolvePackageCli } from "./scopes.ts";
+
+const resolveCli = resolvePackageCli("mutant-cafe", "dist/bin.js");
+
+export class WorkspacePackage extends Schema.Class<
+  WorkspacePackage,
+  { readonly brand: unique symbol }
+>("WorkspacePackage")({
+  name: Schema.NonEmptyString,
+  dir: Schema.NonEmptyString,
+}) {}
+
+export const discoverPackages = Effect.fn("Contracts.discoverPackages")(
+  function* discoverPackages(repoRoot?: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    const root = repoRoot ?? paths.resolve(import.meta.dirname, "../..");
+    const found: WorkspacePackage[] = [];
+
+    for (const group of ["apps", "packages"] as const) {
+      const groupDir = paths.join(root, group);
+
+      if (!(yield* fs.exists(groupDir))) {
+        continue;
+      }
+
+      for (const entry of yield* fs.readDirectoryEntries(groupDir)) {
+        if (entry.type !== "Directory") {
+          continue;
+        }
+
+        const dir = `${group}/${entry.name}`;
+
+        if (
+          dir !== "packages/testing" &&
+          (yield* fs.exists(paths.join(root, dir, "src"))) &&
+          (yield* fs.exists(paths.join(root, dir, "tsconfig.test.json")))
+        ) {
+          found.push(new WorkspacePackage({ name: entry.name, dir }));
+        }
+      }
+    }
+
+    return found.toSorted((left, right) => Order.String(left.dir, right.dir));
+  }
+);
+
+class ContractMutationFailed extends Schema.TaggedError<
+  ContractMutationFailed,
+  { readonly brand: unique symbol }
+>()("ContractMutationFailed", {
+  code: Schema.Int,
+  pkg: Schema.NonEmptyString,
+  dir: Schema.NonEmptyString,
+}) {
+  override get message() {
+    return `mutant-cafe failed in ${this.dir} (exit ${this.code})`;
+  }
+
+  override get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+}
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+const readFlagValue = (
+  args: readonly string[],
+  flag: string
+): string | undefined => {
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+
+    if (arg === flag) {
+      return args[index + 1];
+    }
+
+    if (arg !== undefined && arg.startsWith(`${flag}=`)) {
+      return arg.slice(flag.length + 1);
+    }
+  }
+
+  return undefined;
+};
+
+const hasFlag = (
+  args: readonly string[],
+  ...flags: readonly string[]
+): boolean =>
+  args.some((arg) =>
+    flags.some((flag) => arg === flag || arg.startsWith(`${flag}=`))
+  );
+
+const normalizeFile = (file: string) =>
+  file.replaceAll("\\", "/").replace(/^\.\//u, "");
+
+const parsePackageFromPath = (
+  filePath: string,
+  packages: readonly WorkspacePackage[]
+):
+  | { readonly pkg: WorkspacePackage; readonly relative: string }
+  | undefined => {
+  const normalized = normalizeFile(filePath);
+
+  const match =
+    /^(?<parent>apps|packages)\/(?<name>[^/]+)\/(?<rest>.+)$/su.exec(
+      normalized
+    );
+
+  const parent = match?.groups?.["parent"];
+  const name = match?.groups?.["name"];
+  const rest = match?.groups?.["rest"];
+
+  if (parent === undefined || name === undefined || rest === undefined) {
+    return undefined;
+  }
+
+  const dir = `${parent}/${name}`;
+  const pkg = packages.find((entry) => entry.dir === dir);
+
+  return pkg ? { pkg, relative: rest } : undefined;
+};
+
+class UnknownScope extends Schema.TaggedError<
+  UnknownScope,
+  { readonly brand: unique symbol }
+>()("UnknownScope", { message: Schema.String }) {}
+
+const stripPrefix = (value: string, prefix: string) =>
+  value.startsWith(prefix) ? value.slice(prefix.length) : value;
+
+const isAdvisoryPackage = (
+  names: string | undefined,
+  pkg: WorkspacePackage
+) => {
+  const targets = names?.split(",") ?? [];
+
+  return targets.includes(pkg.name) || targets.includes(pkg.dir);
+};
+
+const rewriteFileArgs = (
+  args: readonly string[],
+  pkg: WorkspacePackage,
+  summaryFile: string
+): readonly string[] => {
+  const prefix = `${pkg.dir}/`;
+  const rewritten: string[] = [];
+
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+
+    if (
+      arg === "--advisory-packages" ||
+      arg.startsWith("--advisory-packages=")
+    ) {
+      const names =
+        arg === "--advisory-packages"
+          ? args[index + 1]
+          : arg.slice("--advisory-packages=".length);
+
+      if (arg === "--advisory-packages") {
+        index += 1;
+      }
+
+      if (isAdvisoryPackage(names, pkg) && !hasFlag(args, "--advisory")) {
+        rewritten.push("--advisory");
+      }
+
+      continue;
+    }
+
+    if (arg === "--file" && args[index + 1] !== undefined) {
+      const next = normalizeFile(args[index + 1] ?? "");
+      rewritten.push("--file", stripPrefix(next, prefix));
+      index += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--file=")) {
+      const value = normalizeFile(arg.slice("--file=".length));
+      rewritten.push(`--file=${stripPrefix(value, prefix)}`);
+      continue;
+    }
+
+    if (arg === "--summary-md" && args[index + 1] !== undefined) {
+      rewritten.push("--summary-md", summaryFile);
+      index += 1;
+      continue;
+    }
+
+    if (arg.startsWith("--summary-md=")) {
+      rewritten.push(`--summary-md=${summaryFile}`);
+      continue;
+    }
+
+    rewritten.push(arg);
+  }
+
+  return rewritten;
+};
+
+export const packagesFromDiff = (
+  output: string,
+  packages: readonly WorkspacePackage[]
+): readonly WorkspacePackage[] => {
+  const touched = new Set<string>();
+
+  for (const line of output.split("\0")) {
+    const parsed = parsePackageFromPath(line, packages);
+
+    if (parsed && parsed.relative.startsWith("src/")) {
+      touched.add(parsed.pkg.dir);
+    }
+  }
+
+  return packages.filter((pkg) => touched.has(pkg.dir));
+};
+
+const changedPackagesInDiff = Effect.fn("Contracts.changedPackagesInDiff")(
+  function* changedPackagesInDiff(
+    range: string,
+    root: string,
+    packages: readonly WorkspacePackage[]
+  ) {
+    const command = ChildProcess.make(
+      "git",
+      ["diff", "--name-only", "-z", range],
+      {
+        cwd: root,
+        stdin: "ignore",
+      }
+    );
+
+    const output = yield* childOutput(command).pipe(Effect.option);
+
+    if (Option.isNone(output) || output.value.code !== 0) {
+      return Option.none<readonly WorkspacePackage[]>();
+    }
+
+    return Option.some(packagesFromDiff(output.value.stdout, packages));
+  }
+);
+
+const summaryMarker = "<!-- mutant-cafe-summary -->";
+
+// mutant-cafe 0.2 wraps the array in a versioned report. The wrapper's
+// list contract is one flat array, including when no package was selected.
+const Mutants = Schema.Array(Schema.Unknown);
+
+const decodeList = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Union([
+      Mutants,
+      Schema.Struct({
+        schemaVersion: Schema.Literal(2),
+        tool: Schema.Literal("mutant.cafe"),
+        mutants: Mutants,
+      }),
+    ])
+  )
+);
+
+const runPackage = Effect.fn("Contracts.runPackage")(function* runPackage(
+  pkg: WorkspacePackage,
+  args: readonly string[],
+  multiPackage: boolean,
+  cli: string,
+  jsonList: boolean,
+  marker: string,
+  root: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const { node, nodeChildEnv } = yield* NodeRuntime;
+
+  const pkgDir = paths.join(root, pkg.dir);
+  const cacheDir = paths.join(pkgDir, ".cache");
+
+  yield* fs.makeDirectory(cacheDir, { recursive: true });
+
+  const tempDir = yield* fs.makeTempDirectoryScoped({
+    directory: cacheDir,
+    prefix: "mutant-tsconfig-",
+  });
+
+  const tsconfigPath = paths.join(tempDir, "tsconfig.json");
+
+  // Why: Workspace packages inherit composite=true and noUnused* checks, which
+  // conflict with mutant-cafe's non-incremental compilation and body stubs.
+  const tsconfigContents = yield* encodeJson({
+    extends: "../../tsconfig.test.json",
+    compilerOptions: {
+      rootDir: "../..",
+      composite: false,
+      incremental: false,
+      noUnusedLocals: false,
+      noUnusedParameters: false,
+    },
+    include: ["../../src", "../../test/**/*.ts"],
+  });
+
+  yield* fs.writeFileString(tsconfigPath, tsconfigContents);
+
+  const summaryFile = paths.join(tempDir, "summary.md");
+
+  const forwarded = [...rewriteFileArgs(args, pkg, summaryFile)];
+
+  if (!hasFlag(forwarded, "--tsconfig")) {
+    forwarded.push("--tsconfig", tsconfigPath);
+  }
+
+  if (!hasFlag(forwarded, "--output", "-o")) {
+    const outputDir = multiPackage
+      ? paths.join(root, "mutants.out", pkg.dir.replaceAll("/", "-"))
+      : paths.join(root, "mutants.out");
+
+    forwarded.push("--output", outputDir);
+  }
+
+  const child = ChildProcess.make(node, [cli, ...forwarded], {
+    cwd: pkgDir,
+    env: nodeChildEnv(),
+    extendEnv: true,
+    stdin: "ignore",
+    stdout: jsonList ? "pipe" : "inherit",
+    stderr: "inherit",
+  });
+
+  const handle = yield* spawner.spawn(child);
+
+  const [stdout, code] = jsonList
+    ? yield* Effect.all(
+        [handle.stdout.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode],
+        { concurrency: 2 }
+      )
+    : ["", yield* handle.exitCode] as const;
+
+  const text = (yield* fs.exists(summaryFile))
+    ? yield* fs.readFileString(summaryFile)
+    : "";
+
+  const body = (
+    text.startsWith(marker)
+      ? text.slice(marker.length)
+      : text.replace(/^<!-- mutant\.cafe -->/u, "")
+  ).trim();
+
+  if (!jsonList || (code !== 0 && !stdout.trim())) {
+    return { code, body, entries: [] };
+  }
+
+  const list = yield* Effect.result(decodeList(stdout));
+
+  if (Result.isFailure(list)) {
+    yield* Console.error(
+      `Invalid mutant-cafe JSON in ${pkg.dir}: ${list.failure.message}`
+    );
+
+    return { code: code === 0 ? 1 : code, body, entries: [] };
+  }
+
+  const entries = Schema.is(Mutants)(list.success)
+    ? list.success
+    : list.success.mutants;
+
+  return { code, body, entries };
+}, Effect.scoped);
+
+const selectPackages = Effect.fn("Contracts.selectPackages")(
+  function* selectPackages(
+    rawArgs: readonly string[],
+    root: string,
+    packages: readonly WorkspacePackage[]
+  ) {
+    const [first, ...rest] = rawArgs;
+    let explicitPackage: WorkspacePackage | undefined;
+
+    if (first !== undefined && first && !first.startsWith("-")) {
+      const normalized = normalizeFile(first).replace(/\/+$/u, "");
+
+      const matched = packages.filter(
+        (pkg) => pkg.dir === normalized || pkg.name === normalized
+      );
+
+      if (matched.length !== 1) {
+        return yield* new UnknownScope({
+          message:
+            matched.length === 0
+              ? `Unknown mutation scope "${first}". Available: ${packages.map((pkg) => pkg.dir).join(", ")}`
+              : `Ambiguous mutation scope "${first}". Specify one of: ${matched.map((pkg) => pkg.dir).join(", ")}`,
+        });
+      }
+
+      [explicitPackage] = matched;
+    }
+
+    const args = explicitPackage ? rest : rawArgs;
+
+    const fileFlag = readFlagValue(args, "--file");
+
+    const packageFromFile =
+      fileFlag !== undefined && fileFlag
+        ? parsePackageFromPath(fileFlag, packages)
+        : undefined;
+
+    const diffRange = readFlagValue(args, "--in-diff-range");
+
+    let selectedPackages: readonly WorkspacePackage[];
+
+    if (explicitPackage) {
+      selectedPackages = [explicitPackage];
+    } else if (packageFromFile) {
+      selectedPackages = [packageFromFile.pkg];
+    } else if (diffRange !== undefined && diffRange) {
+      const changed = yield* changedPackagesInDiff(diffRange, root, packages);
+      selectedPackages = Option.getOrElse(changed, () => packages);
+    } else {
+      selectedPackages = packages;
+    }
+
+    return { args, diffRange, selectedPackages };
+  }
+);
+
+const emptySelectionReason = (diffRange: string | undefined) =>
+  diffRange !== undefined && diffRange
+    ? `No changed package sources in ${diffRange}; skipping mutant-cafe.`
+    : "No source packages found under apps/* or packages/*; skipping mutant-cafe.";
+
+const emitOutput = Effect.fn("Contracts.emitOutput")(function* emitOutput(
+  jsonList: boolean,
+  selectedCount: number,
+  diffRange: string | undefined,
+  entries: readonly unknown[]
+) {
+  if (jsonList) {
+    const json = yield* encodeJson(entries);
+    yield* Console.log(json);
+
+    return;
+  }
+
+  if (selectedCount === 0) {
+    const reason = emptySelectionReason(diffRange);
+    yield* Console.log(reason);
+  }
+});
+
+export const main = Effect.fn("Contracts.main")(function* main(
+  rawArgs: readonly string[],
+  cli?: string,
+  repoRoot?: string
+) {
+  const paths = yield* Path.Path;
+  const root = repoRoot ?? paths.resolve(import.meta.dirname, "../..");
+  const packages = yield* discoverPackages(root);
+
+  const { args, diffRange, selectedPackages } = yield* selectPackages(
+    rawArgs,
+    root,
+    packages
+  );
+
+  const jsonList =
+    hasFlag(args, "--list") && readFlagValue(args, "--format") === "json";
+
+  const output = readFlagValue(args, "--summary-md") ?? "";
+  const marker = readFlagValue(args, "--summary-marker") ?? summaryMarker;
+  const fs = yield* FileSystem.FileSystem;
+  const destination = output && paths.resolve(root, output);
+
+  if (destination) {
+    yield* fs.makeDirectory(paths.dirname(destination), { recursive: true });
+    yield* fs.remove(destination, { force: true });
+  }
+
+  const sections = [marker];
+  const entries: unknown[] = [];
+
+  let failure:
+    | Effect.Error<ReturnType<typeof runPackage>>
+    | ContractMutationFailed
+    | undefined;
+
+  let executable = cli;
+
+  for (const pkg of selectedPackages) {
+    executable ??= yield* resolveCli;
+
+    const result = yield* Effect.result(
+      runPackage(
+        pkg,
+        args,
+        selectedPackages.length > 1,
+        executable,
+        jsonList,
+        marker,
+        root
+      )
+    );
+
+    if (Result.isFailure(result)) {
+      failure ??= result.failure;
+      continue;
+    }
+
+    const { code, body } = result.success;
+
+    if (code !== 0) {
+      failure ??= new ContractMutationFailed({
+        code,
+        pkg: pkg.name,
+        dir: pkg.dir,
+      });
+    }
+
+    if (body) {
+      sections.push(`## ${pkg.dir}\n\n${body}`);
+    }
+
+    entries.push(...result.success.entries);
+  }
+
+  if (destination && sections.length > 1) {
+    yield* fs.writeFileString(destination, `${sections.join("\n\n")}\n`);
+  }
+
+  yield* emitOutput(jsonList, selectedPackages.length, diffRange, entries);
+
+  return yield* failure ?? Effect.void;
+});
+
+if (import.meta.main) {
+  runMainStderr(
+    main(Bun.argv.slice(2)).pipe(
+      Effect.provide(
+        NodeRuntime.layer.pipe(Layer.provideMerge(BunServices.layer))
+      )
+    )
+  );
+}

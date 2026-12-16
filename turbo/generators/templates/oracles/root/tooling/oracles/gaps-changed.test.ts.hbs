@@ -1,0 +1,275 @@
+import { BunServices } from "@effect/platform-bun";
+import { layer } from "@effect/vitest";
+import { Effect, FileSystem, Path } from "effect";
+import { ChildProcess } from "effect/process";
+import { expect } from "vitest";
+
+import { childOutput } from "../src/runtime/child-output.ts";
+import { diffArgs, gapCommands } from "./gaps-changed.ts";
+import { gapArgs } from "./gaps.ts";
+
+const workspace = Effect.gen(function* workspace() {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = yield* fs.makeTempDirectoryScoped();
+
+  const write = Effect.fn("OracleFixture.write")(function* write(
+    relative: string,
+    content: string
+  ) {
+    const file = path.join(root, relative);
+    yield* fs.makeDirectory(path.dirname(file), { recursive: true });
+    yield* fs.writeFileString(file, content);
+  });
+
+  return { root, write };
+});
+
+const makeWorkspace = Effect.gen(function* makeWorkspace() {
+  const { root, write } = yield* workspace;
+
+  for (const pkg of ["packages/demo-lib", "apps/demo-app"]) {
+    yield* write(
+      `${pkg}/tsconfig.test.json`,
+      JSON.stringify({
+        compilerOptions: {
+          module: "NodeNext",
+          moduleResolution: "NodeNext",
+          noEmit: true,
+          strict: true,
+        },
+        include: ["src"],
+      })
+    );
+    yield* write(
+      `${pkg}/src/helper.ts`,
+      "export const double = (value: number) => value * 2;\n"
+    );
+    yield* write(
+      `${pkg}/src/entry.ts`,
+      'import { double } from "./helper.ts";\nexport const compute = (value: number) => double(value);\n'
+    );
+    yield* write(
+      `${pkg}/src/other.ts`,
+      "export const identity = (value: number) => value;\n"
+    );
+  }
+
+  yield* write(
+    "packages/demo-lib/test/entry.oracle.ts",
+    'oracleProperty({ owns: ["src/entry.ts#compute"] });\n'
+  );
+
+  return root;
+});
+
+layer(BunServices.layer)((it) => {
+  it.effect(
+    "compares the merge base to HEAD and excludes deleted sources",
+    () =>
+      Effect.gen(function* diffOptions() {
+        expect(yield* diffArgs([])).toContain("origin/main...HEAD");
+        expect(yield* diffArgs(["--base", "release"])).toEqual([
+          "git",
+          "diff",
+          "--name-only",
+          "-z",
+          "--diff-filter=ACMRT",
+          "release...HEAD",
+          "--",
+          ":(glob)apps/*/src/**",
+          ":(glob)apps/*/test/**/*.oracle.ts",
+          ":(glob)packages/*/src/**",
+          ":(glob)packages/*/test/**/*.oracle.ts",
+        ]);
+
+        for (const args of [["--base"], ["--base", "--stat"]]) {
+          expect((yield* Effect.flip(diffArgs(args))).message).toContain(
+            "Usage"
+          );
+        }
+      })
+  );
+
+  it.effect(
+    "selects top-level and nested oracle files in a real Git diff",
+    () =>
+      Effect.gen(function* gitDiff() {
+        const { root, write } = yield* workspace;
+
+        const git = Effect.fn("OracleFixture.git")(function* git(
+          args: readonly string[]
+        ) {
+          const result = yield* childOutput(
+            ChildProcess.make("git", args, { cwd: root, stdin: "ignore" })
+          );
+
+          expect(result.code, result.stderr).toBe(0);
+
+          return result.stdout;
+        });
+
+        const commit = [
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@example.com",
+          "commit",
+          "--quiet",
+          "--no-gpg-sign",
+        ];
+
+        yield* git(["init", "--quiet"]);
+        yield* git([...commit, "--allow-empty", "-m", "base"]);
+        const top = "packages/accounts/test/account.oracle.ts";
+        const nested = "packages/accounts/test/nested/account.oracle.ts";
+        yield* write(top, "");
+        yield* write(nested, "");
+        yield* write("packages/accounts/test/account.test.ts", "");
+        yield* git(["add", "."]);
+        yield* git([...commit, "-m", "add tests"]);
+
+        const args = yield* diffArgs(["--base", "HEAD~1"]);
+        const output = yield* git(args.slice(1));
+        expect(output.split("\0")).toEqual([top, nested, ""]);
+      })
+  );
+
+  it.effect(
+    "deduplicates Windows and POSIX source paths from real declarations",
+    () =>
+      Effect.gen(function* deduplicate() {
+        const root = yield* makeWorkspace;
+
+        expect(
+          yield* gapCommands(
+            [
+              "packages\\demo-lib\\src\\entry.ts",
+              "packages/demo-lib/src/entry.ts",
+            ],
+            undefined,
+            root
+          )
+        ).toEqual([
+          [
+            "run",
+            "oracle:gaps",
+            "--package",
+            "packages/demo-lib",
+            "--config",
+            "vitest.oracle.config.ts",
+            "--source",
+            "src/entry.ts",
+            "--seed",
+            "42",
+          ],
+        ]);
+      })
+  );
+
+  it.effect("selects a changed dependency without a direct declaration", () =>
+    Effect.gen(function* dependency() {
+      const root = yield* makeWorkspace;
+
+      const commands = yield* gapCommands(
+        [
+          "packages\\demo-lib\\src\\helper.ts",
+          "packages/demo-lib/src/other.ts",
+        ],
+        [
+          [
+            "packages/demo-lib/test/entry.oracle.ts",
+            'oracleProperty({ owns: ["src/entry.ts#compute"] })',
+          ],
+        ],
+        root
+      );
+
+      expect(commands.map((args) => args[7])).toEqual(["src/helper.ts"]);
+    })
+  );
+
+  it.effect(
+    "a changed oracle selects only its own direct and transitive sources",
+    () =>
+      Effect.gen(function* ownership() {
+        const root = yield* makeWorkspace;
+        const oracle = "apps/demo-app/test/nested/entry.oracle.ts";
+
+        const commands = yield* gapCommands(
+          [oracle],
+          [
+            [
+              oracle.replaceAll("/", "\\"),
+              'register("case", { owns: ["src/entry.ts#compute"] });',
+            ],
+            [
+              "apps/demo-app/test/other.oracle.ts",
+              'oracleProperty({ owns: ["src/other.ts"] })',
+            ],
+          ],
+          root
+        );
+
+        const sources = commands.map((args) => args[7]);
+        expect(sources).toContain("src/entry.ts");
+        expect(sources).toContain("src/helper.ts");
+        expect(sources).not.toContain("src/other.ts");
+      })
+  );
+
+  it.effect(
+    "injects the test config only for oracle configs without an override",
+    () =>
+      Effect.sync(() => {
+        for (const args of [
+          ["--config", "./vitest.oracle.config.ts"],
+          ["--config=C:\\pkg\\vitest.oracle.config.ts"],
+        ]) {
+          expect(gapArgs(args)).toEqual([
+            ...args,
+            "--tsconfig",
+            "tsconfig.test.json",
+          ]);
+
+          for (const override of [
+            ["--tsconfig", "custom.json"],
+            ["--tsconfig=custom.json"],
+          ]) {
+            expect(gapArgs([...args, ...override])).toEqual([
+              ...args,
+              ...override,
+            ]);
+          }
+        }
+
+        expect(gapArgs(["--source", "vitest.oracle.config.ts"])).toEqual([
+          "--source",
+          "vitest.oracle.config.ts",
+        ]);
+      })
+  );
+
+  it.effect(
+    "unreadable ownership fails instead of silently skipping checks",
+    () =>
+      Effect.gen(function* invalidOwnership() {
+        const root = yield* makeWorkspace;
+
+        const error = yield* Effect.flip(
+          gapCommands(
+            ["packages/demo-lib/src/entry.ts"],
+            [
+              [
+                "packages/demo-lib/test/entry.oracle.ts",
+                "oracleProperty({ owns: sources })",
+              ],
+            ],
+            root
+          )
+        );
+
+        expect(error.message).toContain("not a literal list");
+      })
+  );
+});

@@ -1,0 +1,14 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  envDir: false,
+  test: {
+    include: ["test/**/*.test.ts"],
+    setupFiles: ["../../packages/testing/support/setup.ts"],
+    testTimeout: 15_000,
+    env: {
+      ALCHEMY_DIR: ".cache/alchemy-test",
+      ALCHEMY_HOME: ".cache/alchemy-test/home",
+    },
+  },
+});

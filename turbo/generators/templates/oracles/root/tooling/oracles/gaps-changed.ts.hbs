@@ -1,0 +1,374 @@
+import { createRequire } from "node:module";
+
+import { BunServices } from "@effect/platform-bun";
+import {
+  Console,
+  Effect,
+  FileSystem,
+  Path,
+  Predicate,
+  Runtime,
+  Schema,
+} from "effect";
+import { ChildProcess } from "effect/process";
+
+import { childOutput } from "../src/runtime/child-output.ts";
+import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import { runOracleChild } from "./gaps.ts";
+
+class OracleGapsFailed extends Schema.TaggedError<
+  OracleGapsFailed,
+  { readonly brand: unique symbol }
+>()("OracleGapsFailed", { message: Schema.String }) {
+  override readonly [Runtime.errorExitCode] = 1;
+}
+
+interface CompilerOptions {
+  readonly noEmit?: boolean;
+}
+
+interface OracleCompiler {
+  sys: object;
+  getParsedCommandLineOfConfigFile: (
+    file: string,
+    options: CompilerOptions,
+    host: {
+      onUnRecoverableConfigFileDiagnostic: (error: {
+        messageText: unknown;
+      }) => void;
+    }
+  ) =>
+    | {
+        fileNames: string[];
+        options: CompilerOptions;
+        errors: { messageText: unknown }[];
+      }
+    | undefined;
+  createProgram: (
+    files: string[],
+    options: CompilerOptions
+  ) => {
+    getSourceFiles: () => { fileName: string; isDeclarationFile: boolean }[];
+  };
+}
+
+interface OracleModules {
+  compiler: OracleCompiler;
+  ownership: (
+    ts: OracleCompiler,
+    program: ReturnType<OracleCompiler["createProgram"]>,
+    pkg: string,
+    entries: Map<string, string[]>
+  ) => { ownsAny: (source: string) => boolean };
+  readOwns: (
+    ts: OracleCompiler,
+    filePath: string,
+    text: string
+  ) => {
+    entries: string[];
+    problem?: string;
+  };
+}
+
+const isAnalysis = Schema.is(
+  Schema.Struct({
+    cliTypeScript: Schema.declare((value): value is () => OracleCompiler =>
+      Predicate.isFunction(value)
+    ),
+  })
+);
+
+const isOwners = Schema.is(
+  Schema.Struct({
+    ownership: Schema.declare((value): value is OracleModules["ownership"] =>
+      Predicate.isFunction(value)
+    ),
+    readOwns: Schema.declare((value): value is OracleModules["readOwns"] =>
+      Predicate.isFunction(value)
+    ),
+  })
+);
+
+const loadOracleModules = (manifest: string): OracleModules => {
+  // Match oracle-gaps without executing test modules or treating assertions as declarations.
+  const fromOracle = createRequire(manifest);
+
+  const analysis: unknown = fromOracle("./oracle-gaps/analysis.mjs");
+  const owners: unknown = fromOracle("./oracle-gaps/owners.mjs");
+
+  if (!(isAnalysis(analysis) && isOwners(owners))) {
+    throw new Error("Unsupported @tanstack/oracles compiler API");
+  }
+
+  return {
+    compiler: analysis.cliTypeScript(),
+    ownership: owners.ownership,
+    readOwns: owners.readOwns,
+  };
+};
+
+export const diffArgs = (args: readonly string[]) => {
+  const [flag, ref] = args;
+
+  if (
+    args.length !== 0 &&
+    (args.length !== 2 ||
+      flag !== "--base" ||
+      ref === undefined ||
+      ref === "" ||
+      ref.startsWith("-"))
+  ) {
+    return Effect.fail(
+      new OracleGapsFailed({
+        message: "Usage: oracle:gaps:changed [--base <ref>]",
+      })
+    );
+  }
+
+  return Effect.succeed([
+    "git",
+    "diff",
+    "--name-only",
+    "-z",
+    "--diff-filter=ACMRT",
+    `${ref ?? "origin/main"}...HEAD`,
+    "--",
+    ":(glob)apps/*/src/**",
+    ":(glob)apps/*/test/**/*.oracle.ts",
+    ":(glob)packages/*/src/**",
+    ":(glob)packages/*/test/**/*.oracle.ts",
+  ]);
+};
+
+const slash = (file: string) => file.replaceAll("\\", "/");
+
+const packageSources = (
+  modules: OracleModules,
+  path: Path.Path,
+  root: string,
+  pkg: string,
+  entries: Map<string, string[]>,
+  changed: Set<string>
+) => {
+  const { compiler, ownership } = modules;
+  const dir = slash(path.resolve(root, pkg));
+
+  const config = compiler.getParsedCommandLineOfConfigFile(
+    `${dir}/tsconfig.test.json`,
+    {},
+    {
+      ...compiler.sys,
+      onUnRecoverableConfigFileDiagnostic(diagnostic) {
+        throw new Error(String(diagnostic.messageText));
+      },
+    }
+  );
+
+  if (!config || config.errors.length) {
+    throw new Error(
+      `${pkg}: ${
+        config?.errors.map((error) => String(error.messageText)).join("\n") ??
+        "missing test config"
+      }`
+    );
+  }
+
+  const program = compiler.createProgram(config.fileNames, config.options);
+  const updated = new Map([...entries].filter(([file]) => changed.has(file)));
+
+  const owners = [...changed].some((file) => file.startsWith(`${pkg}/src/`))
+    ? ownership(compiler, program, dir, entries)
+    : undefined;
+
+  const updatedOwners =
+    updated.size > 0 ? ownership(compiler, program, dir, updated) : undefined;
+
+  const sources: string[] = [];
+
+  for (const file of program.getSourceFiles()) {
+    const source = slash(path.relative(dir, file.fileName));
+
+    if (file.isDeclarationFile || !source.startsWith("src/")) {
+      continue;
+    }
+
+    const name = `${pkg}/${source}`;
+
+    if (
+      changed.has(name)
+        ? owners?.ownsAny(source) === true
+        : updatedOwners?.ownsAny(source) === true
+    ) {
+      sources.push(name);
+    }
+  }
+
+  return sources;
+};
+
+const analyze = (
+  manifest: string,
+  path: Path.Path,
+  files: readonly string[],
+  oracles: Iterable<readonly [string, string]>,
+  root: string
+) => {
+  const modules = loadOracleModules(manifest);
+  const { compiler, readOwns } = modules;
+  const changed = new Set(files.map(slash));
+  const packages = new Map<string, Map<string, string[]>>();
+
+  for (const [name, text] of oracles) {
+    const file = slash(name);
+    const [pkg] = file.split("/test/");
+
+    if (
+      pkg === undefined ||
+      pkg === "" ||
+      ![...changed].some((item) => item.startsWith(`${pkg}/`))
+    ) {
+      continue;
+    }
+
+    const result = readOwns(compiler, file, text);
+
+    if (result.problem !== undefined) {
+      throw new Error(`${file}: ${result.problem}`);
+    }
+
+    const entries = packages.get(pkg) ?? new Map<string, string[]>();
+    entries.set(file, result.entries.map(slash));
+    packages.set(pkg, entries);
+  }
+
+  return [...packages]
+    .flatMap(([pkg, entries]) =>
+      packageSources(modules, path, root, pkg, entries, changed)
+    )
+    .toSorted()
+    .map((file) => {
+      const pkg = file.slice(0, file.indexOf("/src/"));
+
+      return [
+        "run",
+        "oracle:gaps",
+        "--package",
+        pkg,
+        "--config",
+        "vitest.oracle.config.ts",
+        "--source",
+        file.slice(pkg.length + 1),
+        "--seed",
+        "42",
+      ];
+    });
+};
+
+const failure = (cause: unknown) =>
+  new OracleGapsFailed({
+    message: Predicate.isError(cause) ? cause.message : String(cause),
+  });
+
+export const gapCommands = Effect.fn("OracleGaps.commands")(
+  function* gapCommands(
+    files: readonly string[],
+    oracles: Iterable<readonly [string, string]> | undefined,
+    root: string
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    let declarations = oracles;
+
+    if (!declarations) {
+      const names = yield* fs.glob(
+        ["apps/*/test/**/*.oracle.ts", "packages/*/test/**/*.oracle.ts"],
+        { root }
+      );
+
+      declarations = yield* Effect.forEach(
+        names,
+        (name) => {
+          // Why: readOwns parses the complete TypeScript source of each oracle.
+          const oracleFile = path.resolve(root, name);
+
+          return fs
+            .readFileString(oracleFile)
+            .pipe(Effect.map((text) => [name, text] as const));
+        },
+        { concurrency: 8 }
+      );
+    }
+
+    const specifier = "@tanstack/oracles/package.json";
+
+    const manifest = yield* Effect.try({
+      try: () => new URL(import.meta.resolve(specifier)),
+      catch: failure,
+    }).pipe(
+      Effect.flatMap((url) => path.fromFileUrl(url)),
+      // Compat: Vitest's module runner can miss isolated workspace links on Windows.
+      Effect.catch(() =>
+        Effect.try({
+          try: () => createRequire(import.meta.url).resolve(specifier),
+          catch: failure,
+        })
+      )
+    );
+
+    // The oracle compiler and ownership API are synchronous and may throw.
+    return yield* Effect.try({
+      try: () => analyze(manifest, path, files, declarations, root),
+      catch: failure,
+    });
+  }
+);
+
+const main = Effect.fn("OracleGaps.main")(function* main(
+  bun: string,
+  args: readonly string[]
+) {
+  const path = yield* Path.Path;
+  const root = path.resolve(import.meta.dirname, "../..");
+  const git = yield* diffArgs(args);
+
+  const diff = yield* childOutput(
+    ChildProcess.make("git", git.slice(1), { cwd: root, stdin: "ignore" })
+  );
+
+  if (diff.code !== 0) {
+    return yield* new OracleGapsFailed({
+      message: `Failed to determine changed sources: ${diff.stderr.trim()}`,
+    });
+  }
+
+  const commands = yield* gapCommands(diff.stdout.split("\0"), undefined, root);
+
+  yield* Console.log(`oracle:gaps:changed: ${commands.length} owned sources`);
+
+  if (commands.length === 0) {
+    return yield* Effect.void;
+  }
+
+  return yield* Effect.gen(function* runChecks() {
+    for (const command of commands) {
+      const code = yield* runOracleChild(bun, command, root);
+
+      if (code !== 0) {
+        return yield* new OracleGapsFailed({
+          message: `Failed: bun ${command.join(" ")}`,
+        });
+      }
+    }
+
+    return yield* Effect.void;
+  }).pipe(Effect.provide(NodeRuntime.layer));
+});
+
+if (import.meta.main) {
+  runMainStderr(
+    main(process.execPath, Bun.argv.slice(2)).pipe(
+      Effect.provide(BunServices.layer)
+    )
+  );
+}

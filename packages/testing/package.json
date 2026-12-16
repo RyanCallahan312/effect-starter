@@ -1,0 +1,54 @@
+{
+  "name": "@starter/testing",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Shared Effect test utilities and harness.",
+  "license": "MIT",
+  "files": [
+    "dist",
+    "support"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "imports": {
+    "#*": {
+      "types": "./support/*.ts",
+      "bun": "./support/*.ts",
+      "development": "./support/*.ts",
+      "default": "./dist/*.js"
+    }
+  },
+  "exports": {
+    ".": "./dist/index.js",
+    "./logs": "./dist/logs.js",
+    "./sync": "./dist/sync.js",
+    "./env": "./dist/env.js",
+    "./schema-coverage": "./dist/schema-coverage.js",
+    "./memory-fs": "./dist/memory-fs.js",
+    "./setup": "./dist/setup.js",
+    "./package.json": "./package.json",
+    "./architecture": "./dist/architecture.js"
+  },
+  "scripts": {
+    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { force: true, recursive: true })\"",
+    "build": "bun run clean && tsc -b --force",
+    "dev": "tsc -b --watch",
+    "typecheck": "tsc --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsc -p tsconfig.test.json",
+    "test": "strict-vitest",
+    "prepack": "bun run build"
+  },
+  "devDependencies": {
+    "@effect/platform-bun": "catalog:effect",
+    "@effect/vitest": "catalog:testing",
+    "@types/bun": "catalog:typescript",
+    "effect": "catalog:effect",
+    "typescript": "catalog:typescript",
+    "vitest": "catalog:testing"
+  },
+  "peerDependencies": {
+    "@effect/vitest": "catalog:testing",
+    "effect": "catalog:effect",
+    "typescript": "catalog:typescript",
+    "vitest": "catalog:testing"
+  }
+}

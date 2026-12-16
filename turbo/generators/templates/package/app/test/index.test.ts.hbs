@@ -1,0 +1,13 @@
+import { it } from "@effect/vitest";
+import { Effect } from "effect";
+import { TestConsole } from "effect/testing";
+import { expect } from "vitest";
+
+import { main } from "../src/index.ts";
+
+it.effect("greets the user on startup", () =>
+  Effect.gen(function* startApp() {
+    yield* main;
+    expect(yield* TestConsole.logLines).toEqual(["Hello from {{name}}!"]);
+  })
+);

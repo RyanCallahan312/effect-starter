@@ -12,24 +12,25 @@ boundary before publishing it.
 ```ts
 import { Context, Effect, Layer, PubSub, Schema } from "effect"
 
-const topic = <Self>() =>
-  <Id extends string, Item extends Schema.Constraint>(id: Id, schema: Item) => {
-    const tag = Context.Service<Self, PubSub.PubSub<Item["Type"]>>()(id)
-    const make = Effect.acquireRelease(
-      PubSub.bounded<Item["Type"]>(64), PubSub.shutdown
-    )
-    return Object.assign(tag, { schema, layer: Layer.effect(tag, make) })
-  }
+const makeTopic = <Item>(schema: Schema.Schema<Item>) =>
+  Effect.acquireRelease(PubSub.bounded<typeof schema.Type>(64), PubSub.shutdown)
 
 class OrderPlaced extends Schema.Class<OrderPlaced, {
   readonly brand: unique symbol
 }>("orders/OrderPlaced")({ orderId: Schema.String }) {}
 
-class OrderEvents extends topic<OrderEvents>()("orders/OrderEvents", OrderPlaced) {}
+const make = makeTopic(OrderPlaced)
 
-export const publishOrder = Effect.fn("Orders.publish")(function* (input: unknown) {
+class OrderEvents extends Context.Service<OrderEvents, Effect.Success<typeof make>>()("orders/OrderEvents") {
+  static readonly schema = OrderPlaced
+  static readonly make = make
+  static readonly layer = Layer.effect(this, this.make)
+}
+
+export const publishOrder = Effect.fn("Orders.publish")(function* publishOrder(input: Schema.Json) {
   const event = yield* Schema.decodeUnknownEffect(OrderEvents.schema)(input)
   const events = yield* OrderEvents
+
   return yield* PubSub.publish(events, event)
 })
 ```
@@ -44,24 +45,33 @@ subscribers exert backpressure.
 ## A layer as a plugin
 
 Use when application wiring chooses one implementation of a known service.
-Accept the layer as a typed value and preserve its construction errors and
-remaining requirements in the caller's effect.
+Export the operation with its requirements intact. Select a layer at the app
+boundary, where configuration errors become startup failures.
 
 ```ts
-import { Context, Effect, Layer } from "effect"
+import { Config, Context, Effect, Layer } from "effect"
 
-class Formatter extends Context.Service<Formatter, {
-  readonly format: (value: string) => string
-}>()("reports/Formatter") {}
+const make = Effect.succeed({ format: (value: string) => value.toUpperCase() })
 
-const render = (value: string) => Effect.map(Formatter, (f) => f.format(value))
-const renderWith = <E, R>(provider: Layer.Layer<Formatter, E, R>, value: string) =>
-  render(value).pipe(Effect.provide(provider))
+class Formatter extends Context.Service<Formatter, Effect.Success<typeof make>>()("reports/Formatter") {
+  static readonly make = make
+  static readonly layer = Layer.effect(this, this.make)
+}
 
-const upper = Layer.succeed(Formatter, { format: (value) => value.toUpperCase() })
-export const preview = renderWith(upper, "draft")
+export const render = Effect.fn("Reports.render")(function* render(value: string) {
+  const formatter = yield* Formatter
+
+  return formatter.format(value)
+})
+
+const plain = Layer.succeed(Formatter, { format: (value) => value })
+
+export const formatterLayer = Layer.unwrap(
+  Config.Boolean("UPPERCASE").pipe(Effect.map((upper) => upper ? Formatter.layer : plain))
+)
 ```
 
+In the app entrypoint, run `render("draft").pipe(Effect.provide(formatterLayer))`.
 Use typed TypeScript configuration for code-supplied plugins. A runtime
 `Layer.isLayer` check only recognizes a layer value. JSON configuration can
 select among trusted implementations using a validated name.
@@ -85,31 +95,45 @@ import { expect } from "vitest"
 class DeliveryUnconfirmed extends Schema.TaggedError<DeliveryUnconfirmed, {
   readonly brand: unique symbol
 }>()("DeliveryUnconfirmed", {}) {}
+
 class NoDeliveryRoute extends Schema.TaggedError<NoDeliveryRoute, {
   readonly brand: unique symbol
 }>()("NoDeliveryRoute", {}) {}
+
 type Send = (body: string) => Effect.Effect<void, DeliveryUnconfirmed>
+
 class Primary extends Context.Service<Primary, Send>()("delivery/Primary") {}
+
 class Backup extends Context.Service<Backup, Send>()("delivery/Backup") {}
 
-const deliver = Effect.fn("Delivery.submit")(function* (
-  accepted: ReadonlyArray<Context.Key<Primary | Backup, Send>>, body: string
+const deliver = Effect.fn("Delivery.submit")(function* deliver(
+  accepted: readonly Context.Key<Primary | Backup, Send>[], body: string
 ) {
   for (const route of accepted) {
     const send = yield* Effect.serviceOption(route)
-    if (Option.isSome(send)) return yield* send.value(body)
+
+    if (Option.isSome(send)) {
+      return yield* send.value(body)
+    }
   }
+
   return yield* new NoDeliveryRoute()
 })
 
 it.effect("a lost receipt never submits the same delivery to the backup route", () =>
-  Effect.gen(function* () {
+  Effect.gen(function* checkReceipts() {
     const calls: string[] = []
-    const primary: Send = () => Effect.gen(function* () {
+
+    const primary: Send = Effect.fn("Primary.send")(function* send() {
       calls.push("primary")
+
       return yield* new DeliveryUnconfirmed()
     })
-    const backup: Send = () => Effect.sync(() => { calls.push("backup") })
+
+    const backup: Send = Effect.fn("Backup.send")(function* send() {
+      yield* Effect.sync(() => { calls.push("backup") })
+    })
+
     const routes = Context.make(Primary, primary).pipe(Context.add(Backup, backup))
     const attempt = deliver([Primary, Backup], "order-42")
 
@@ -142,35 +166,43 @@ alive, including interruption after the writer starts using the resource.
 
 ```ts test
 import { it } from "@effect/vitest"
-import { Context, Deferred, Effect, Fiber, Ref, type Scope } from "effect"
+import { Context, Deferred, Effect, Fiber, Ref } from "effect"
+import type { Scope } from "effect"
 import { expect } from "vitest"
 
 type Write = (event: string) => Effect.Effect<void>
-class AuditFiles extends Context.Service<AuditFiles, {
-  readonly open: Effect.Effect<Write, never, Scope.Scope>
-}>()("hooks/AuditFiles") {}
 
-const record = Effect.fn("Audit.record")(function* (event: string) {
-  const files = yield* AuditFiles
-  const write = yield* files.open
+type Open = () => Effect.Effect<Write, never, Scope.Scope>
+
+class AuditFiles extends Context.Service<AuditFiles, Open>()("hooks/AuditFiles") {}
+
+const record = Effect.fn("Audit.record")(function* record(event: string) {
+  const open = yield* AuditFiles
+  const write = yield* open()
   yield* write(event)
 })
 
-export const bindAudit = Effect.gen(function* () {
+export const bindAudit = Effect.fn("Audit.bind")(function* bindAudit() {
   const context = yield* Effect.context<AuditFiles>()
   const files = Context.pick(AuditFiles)(context)
+
   return (event: string) => record(event).pipe(Effect.provideContext(files), Effect.scoped)
 })
 
 it.effect("each completed or interrupted hook closes its writer", () =>
-  Effect.gen(function* () {
+  Effect.gen(function* checkRelease() {
     const releases = yield* Ref.make(0)
-    const started = yield* Deferred.make<void>()
+    const started = yield* Deferred.make<string>()
+
     const write: Write = (event) => event === "blocked"
-      ? Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+      ? Deferred.succeed(started, event).pipe(Effect.andThen(Effect.never))
       : Effect.void
-    const open = Effect.acquireRelease(Effect.succeed(write), () => Ref.update(releases, (n) => n + 1))
-    const hook = yield* bindAudit.pipe(Effect.provideService(AuditFiles, { open }))
+
+    const open = Effect.fn("AuditFiles.open")(function* open() {
+      return yield* Effect.acquireRelease(Effect.succeed(write), () => Ref.update(releases, (n) => n + 1))
+    })
+
+    const hook = yield* bindAudit().pipe(Effect.provideService(AuditFiles, open))
 
     yield* hook("created")
     expect(yield* Ref.get(releases)).toBe(1)
@@ -178,7 +210,7 @@ it.effect("each completed or interrupted hook closes its writer", () =>
     yield* Deferred.await(started)
     yield* Fiber.interrupt(running)
     expect(yield* Ref.get(releases)).toBe(2)
-  }).pipe(Effect.scoped)
+  })
 )
 ```
 
@@ -201,42 +233,51 @@ import { Context, Effect, Layer, Schema } from "effect"
 import { expect } from "vitest"
 
 type Handler = (input: string) => Effect.Effect<string>
+
 const make = Effect.sync(() => new Map<string, Handler>())
+
 class Registry extends Context.Service<Registry, Effect.Success<typeof make>>()("hooks/Registry") {
-  static readonly layer = Layer.effect(Registry, make)
+  static readonly make = make
+  static readonly layer = Layer.effect(this, this.make)
 }
+
 class DuplicateHandler extends Schema.TaggedError<DuplicateHandler, {
   readonly brand: unique symbol
 }>()("DuplicateHandler", { handlerName: Schema.String }) {}
 
 const register = (name: string, handler: Handler) => Layer.effectDiscard(
-  Effect.gen(function* () {
+  Effect.gen(function* registerHandler() {
     const entries = yield* Registry
     yield* Effect.acquireRelease(
-      Effect.gen(function* () {
-        if (entries.has(name)) return yield* new DuplicateHandler({ handlerName: name })
-        entries.set(name, handler)
+      Effect.gen(function* claimName() {
+        if (entries.has(name)) {
+          return yield* new DuplicateHandler({ handlerName: name })
+        }
+
+        return entries.set(name, handler)
       }),
       () => Effect.sync(() => entries.delete(name))
     )
   })
 )
 
-const dispatch = Effect.fn("Hooks.dispatch")(function* (name: string, input: string) {
+const dispatch = Effect.fn("Hooks.dispatch")(function* dispatch(name: string, input: string) {
   const entries = yield* Registry
   const handler = yield* Effect.fromNullishOr(entries.get(name))
+
   return yield* handler(input)
 })
 
 const upper = register("upper", (text) => Effect.succeed(text.toUpperCase()))
 const hooks = upper.pipe(Layer.provideMerge(Registry.layer))
+
 export const example = dispatch("upper", "hi").pipe(
   Effect.provide(hooks)
 )
 
 it.effect("a rejected duplicate leaves the owner registered until it closes", () =>
-  Effect.gen(function* () {
-    yield* Effect.scoped(Effect.gen(function* () {
+  Effect.gen(function* checkDuplicate() {
+    yield* Effect.scoped(Effect.gen(function* useOwner() {
       yield* Layer.build(upper)
       const replacement = register("upper", () => Effect.succeed("wrong handler"))
       const duplicate = yield* Effect.flip(Effect.scoped(Layer.build(replacement)))
@@ -249,7 +290,8 @@ it.effect("a rejected duplicate leaves the owner registered until it closes", ()
 )
 ```
 
-Allocate the map inside the layer's `make` effect. A module-level map or
+Use `Effect.provide(hooks)` only at the app or test boundary; library dispatch
+keeps its `Registry` requirement. Allocate the map inside the layer's `make` effect. A module-level map or
 mutable default on a `Context.Reference` can leak registrations between
 runtimes. Look up the handler at dispatch time. Keep the duplicate check and
 insert together with no asynchronous gap. If hot replacement is supported, issue an ownership

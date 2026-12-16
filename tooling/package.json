@@ -1,0 +1,35 @@
+{
+  "name": "@starter/tooling",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "strict-vitest": "./src/commands/run-vitest.ts",
+    "tooling": "./src/cli.ts"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "imports": {
+    "#*": "./src/*.ts"
+  },
+  "exports": {
+    "./oxlint-plugin": "./src/plugins/oxlint-package-tests.ts",
+    "./vitest-reporter": "./src/plugins/vitest-reporter.ts",
+    "./windows-preload": "./src/runtime/windows-preload.mjs",
+    "./package.json": "./package.json"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "bun src/commands/test-contracts.ts"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "catalog:effect",
+    "effect": "catalog:effect",
+    "oxlint": "catalog:quality"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:testing",
+    "@types/bun": "catalog:typescript",
+    "typescript": "catalog:typescript",
+    "vitest": "catalog:testing"
+  }
+}

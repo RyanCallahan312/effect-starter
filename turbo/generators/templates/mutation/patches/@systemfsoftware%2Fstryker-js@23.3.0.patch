@@ -1,0 +1,101 @@
+diff --git a/dist/main.mjs b/dist/main.mjs
+index e72c22819e177e1aa89e5ba47518930c8da74951..d80dc489af8839336128cef2b7567616ec15ab34 100644
+--- a/dist/main.mjs
++++ b/dist/main.mjs
+@@ -79711,7 +79711,7 @@
+ 		return `Failed to parse ${this.fileName} at ${this.location.line}:${this.location.column}: ${this.message}`;
+ 	}
+ };
+-const loadOxc = flatten$1(cached(promise(() => import("./wasm-CUFfND2k.mjs"))));
++const loadOxc = flatten$1(cached(promise(() => import("oxc-parser"))));
+ const parseWithOxc = dual((args) => args.length >= 3, fn(SpanTaxonomy_exports.Spans.instrumentParserParseWithOxc.name)(function* (text, fileName, lang) {
+ 	const result = (yield* loadOxc).parseSync(fileName, text, {
+ 		lang,
+@@ -82714,7 +82714,7 @@ const instrumentFilesCell = Sandwich_exports.named("stryker.instrument.files")((
+ 	}))
+ });
+ const toSchemaFile = (file) => ({
+-	name: Mutant_exports.CanonicalFileName.make(file.name),
++	name: Mutant_exports.CanonicalFileName.make(file.name.replaceAll("\\", "/")),
+ 	content: file.content,
+ 	mutate: file.mutate
+ });
+@@ -103507,7 +103507,7 @@ const mapRunResult = (mutant, result) => value(result).pipe(discriminator("statu
+ })), discriminator("status")("timeout", (timedOut) => reportMutant(mutant, "Timeout", reasonedOutcomeOf(timedOut.reason))), discriminator("status")("survived", (survived) => reportMutant(mutant, "Survived", { testsCompleted: survived.nrOfTests })), exhaustive);
+ const uniqueNames = (names) => dedupe(filter$4(names, (name) => name !== void 0));
+ const partitionByFile = (files, fileNames) => {
+-	const [present, missing] = separate(map$10(fileNames, (fileName) => match$8(fromUndefinedOr(files.get(fileName)), {
++	const [present, missing] = separate(map$10(fileNames, (fileName) => match$8(fromUndefinedOr(files.get(fileName) ?? files.get(fileName.replaceAll("/", "\\"))), {
+ 		onNone: () => fail$10(fileName),
+ 		onSome: (file) => succeed$10(file)
+ 	})));
+@@ -103516,7 +103516,7 @@ const partitionByFile = (files, fileNames) => {
+ 		present
+ 	};
+ };
+-const originalSourcesOf = (originals) => fromIterable$4(map$10(originals, ([file, content]) => [file.name, content]));
++const originalSourcesOf = (originals) => fromIterable$4(map$10(originals, ([file, content]) => [file.name.replaceAll("\\", "/"), content]));
+ const UNCLAIMED_LANGUAGE = "javascript";
+ const determineLanguage = (fileName, registry) => match$8(registry.entryForExtension(Format_exports.extensionOf(fileName)), {
+ 	onNone: () => UNCLAIMED_LANGUAGE,
+@@ -107789,7 +107789,7 @@
+ var SourceParser = class extends Service$1()("@systemfsoftware/stryker-js/source-parser.service/SourceParser") {};
+ //#endregion
+ //#region src/oxc-source-parser.ts
+-const oxcModule = cached(promise(() => import("./wasm-CUFfND2k.mjs")));
++const oxcModule = cached(promise(() => import("oxc-parser")));
+ const isOxcArray = (value) => Array.isArray(value);
+ const isOxcRecord = (value) => isObject$1(value);
+ const itemOf = (value) => getOrElse(jsonOf$1(value), () => null);
+@@ -108541,11 +108541,11 @@ const overwriteCommandOf = (handle, fileName) => flatMap$4(handle.stat, (info) =
+ 		leadingText: ""
+ 	}))
+ }));
+-const claimHandle = (handle, fileName) => overwriteCommandOf(handle, fileName).pipe(flatMap$4((command) => fromResult(admitStreamOverwrite(command)).pipe(flatMap$4((decision) => value(decision).pipe(tag("OverwriteAllowed", () => match$1(command.regularFile, {
+-	onTrue: () => handle.truncate(0),
++const claimHandle = (fs, handle, fileName) => overwriteCommandOf(handle, fileName).pipe(flatMap$4((command) => fromResult(admitStreamOverwrite(command)).pipe(flatMap$4((decision) => value(decision).pipe(tag("OverwriteAllowed", () => match$1(command.regularFile && !command.empty, {
++	onTrue: () => globalThis.process.platform === "win32" ? fs.truncate(fileName, 0) : handle.truncate(0),
+ 	onFalse: () => void_$1
+ })), tag("OverwriteRefused", (refused) => fail$5(refused)), exhaustive)))), as(handle));
+-const openStreamFile = (fs, fileName) => fs.open(fileName, { flag: "a+" }).pipe(flatMap$4((handle) => claimHandle(handle, fileName)));
++const openStreamFile = (fs, fileName) => fs.open(fileName, { flag: "a+" }).pipe(flatMap$4((handle) => claimHandle(fs, handle, fileName)));
+ const drainToSinks = fn(SpanTaxonomy_exports.Spans.runEventStreamDrainToSinks.name)(function* (fs, path, stdio, fileName, toStdout, framed) {
+ 	yield* scoped$4(gen(function* () {
+ 		const opened = yield* fs.makeDirectory(path.dirname(fileName), { recursive: true }).pipe(andThen$1(openStreamFile(fs, fileName)), tapError$2(logFileFailure), option$1);
+@@ -113470,7 +113470,7 @@ const mergeInstrumentedFile = (input) => ({
+ 		onFalse: () => new Map([...input.project.filesToMutate, [input.file.name, input.file]])
+ 	})
+ });
+-const withInstrumentedFiles = (project, instrumented) => reduce$4([...instrumented], project, (current, { name, content }) => getOrElse$1(map$13(fromUndefinedOr(current.files.get(name)), (existing) => mergeInstrumentedFile({
++const withInstrumentedFiles = (project, instrumented) => reduce$4([...instrumented], project, (current, { name, content }) => getOrElse$1(map$13(fromUndefinedOr(current.files.get(name) ?? current.files.get(name.replaceAll("/", "\\"))), (existing) => mergeInstrumentedFile({
+ 	project: current,
+ 	file: {
+ 		...existing,
+@@ -114388,7 +114388,8 @@ const POSSIBLE_CAUSES_OF = (loadedPlugins) => `Possible causes:
+      * The plugin that is using it did not contribute explicit validation. 
+       (disable "warnings.unknownOptions" to ignore this warning)`;
+ const unknownOptionWarnings = (options, schema) => {
+-	return excessOptionNames(options, schema).map((excess) => `Unknown stryker config option "${excess}".`).concat(POSSIBLE_CAUSES_OF(pluginsJson(options)));
++	const excess = excessOptionNames(options, schema);
++	return excess.length === 0 ? [] : excess.map((name) => `Unknown stryker config option "${name}".`).concat(POSSIBLE_CAUSES_OF(pluginsJson(options)));
+ };
+ const excessOptionWarningsOf = (options, schema) => value(warningRequested("unknownOptions", options.warnings)).pipe(when(true, () => unknownOptionWarnings(options, schema)), orElse$1(() => []));
+ const NON_JSON_PRIMITIVE_TYPES = {
+@@ -123875,7 +123876,7 @@ const priorMutantsOf = (text, basePath) => match$8(decodeOption(fromJsonString(P
+ 		return fileResult.mutants.map((mutant) => ({
+ 			_tag: "Mutant",
+ 			id: mutant.id,
+-			fileName: Mutant_exports.CanonicalFileName.make(fileName),
++			fileName: Mutant_exports.CanonicalFileName.make(fileName.replaceAll("\\", "/")),
+ 			mutatorName: Mutant_exports.MutatorName.make(mutant.mutatorName),
+ 			replacement: mutant.replacement ?? mutant.mutatorName,
+ 			location: mutant.location,
+@@ -127285,7 +127286,7 @@ const tsconfigOf = (content, input, pathService) => match$2(parseTsConfig(conten
+ const readSandboxTsconfig = fnUntraced(function* (input) {
+ 	const pathService = yield* Path$1;
+ 	const files = yield* ProjectFiles;
+-	const file = fromUndefinedOr(input.project.files.get(input.fileName));
++	const file = fromUndefinedOr(input.project.files.get(input.fileName) ?? input.project.files.get(input.fileName.replaceAll("/", "\\")));
+ 	return {
+ 		_tag: "RewriteSandboxTsconfigCommand",
+ 		tsconfig: yield* match$8(file, {

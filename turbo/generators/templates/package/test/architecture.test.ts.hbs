@@ -1,0 +1,13 @@
+import path from "node:path";
+
+import { it } from "@effect/vitest";
+import { assertAcyclicModules } from "{{testingPackage}}/architecture";
+
+const root = path.resolve(import.meta.dirname, "..");
+
+it.effect("keeps eager module imports acyclic", () =>
+  assertAcyclicModules({
+    rootDir: path.join(root, "src"),
+    tsconfigPath: path.join(root, "tsconfig.json"),
+  })
+);

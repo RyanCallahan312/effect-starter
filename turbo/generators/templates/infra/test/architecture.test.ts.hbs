@@ -1,0 +1,38 @@
+import path from "node:path";
+
+import { it } from "@effect/vitest";
+import {
+  assertAcyclicModules,
+  assertSliceBoundaries,
+} from "{{testingPackage}}/architecture";
+
+const rootDir = path.resolve(import.meta.dirname, "..");
+const project = { rootDir, tsconfigPath: path.join(rootDir, "tsconfig.json") };
+
+it.effect("keeps eager imports acyclic including both entry points", () =>
+  assertAcyclicModules(project)
+);
+
+it.effect(
+  "entry points import only their release and platform dependencies",
+  () =>
+    assertSliceBoundaries({
+      ...project,
+      allowedDirectImports: [
+        "src/deployment/deployment.ts",
+        "src/deployment/release.ts",
+        "src/deployment/smoke.ts",
+        "src/deployment/verification.ts",
+        "src/platform/platform.ts",
+      ],
+    })
+);
+
+it.effect("checks slice boundaries even for dynamic imports", () =>
+  assertSliceBoundaries({
+    ...project,
+    rootDir: path.join(rootDir, "src"),
+    allowedDirectImports: ["cloudflare/login.ts", "deployment/target.ts"],
+    orchestratorDirs: ["deployment"],
+  })
+);

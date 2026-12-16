@@ -1,0 +1,39 @@
+import { Effect, Redacted, Schema } from "effect";
+
+import type { Target } from "#deployment/target";
+
+const Binding = Schema.Struct({
+  hostname: Schema.NonEmptyString,
+  service: Schema.NonEmptyString,
+});
+
+export const isBindingList = Schema.is(Schema.Array(Binding));
+
+export class HostnameError extends Schema.TaggedError<
+  HostnameError,
+  { readonly brand: unique symbol }
+>()("HostnameError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
+}) {
+  static wrap(message: string) {
+    return (cause: unknown) =>
+      new HostnameError({ message, cause: Redacted.make(cause) });
+  }
+}
+
+// Why: Alchemy reconciles the Worker's entire domain list on each deploy.
+export const guardHostname = (
+  { worker, hostname }: Target,
+  bindings: readonly (typeof Binding.Type)[]
+) =>
+  bindings.some(
+    (binding) =>
+      (binding.service === worker) !== (binding.hostname === hostname)
+  )
+    ? Effect.fail(
+        new HostnameError({
+          message: `Conflicting Cloudflare binding for ${hostname} or ${worker}. Refusing to change domains.`,
+        })
+      )
+    : Effect.void;

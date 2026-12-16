@@ -1,0 +1,164 @@
+import { CloudflareEnvironment } from "@alchemy.run/cloudflare";
+import { it } from "@effect/vitest";
+import * as Alchemist from "alchemy/Alchemist";
+import { ProfileStore, ProfileStoreLive } from "alchemy/Auth";
+import { Stage } from "alchemy/Stage";
+import {
+  ConfigProvider,
+  Context,
+  Effect,
+  Layer,
+  Schema,
+} from "effect";
+import { expect } from "vitest";
+import { memoryFileSystemLayer } from "{{testingPackage}}/memory-fs";
+
+import { deploymentStack } from "../src/deployment/deployment.ts";
+
+const readResources = Schema.decodeUnknownEffect(
+  Schema.Struct({
+    Gateway: Schema.Struct({ Props: Schema.Record(Schema.String, Schema.Unknown) }),
+    Access: Schema.optional(
+      Schema.Struct({ Props: Schema.Record(Schema.String, Schema.Unknown) })
+    ),
+  })
+);
+
+const callerProfile = "{{profile}}-caller";
+
+const emailKey = "{{envPrefix}}_ACCESS_EMAIL";
+const idpKey = "{{envPrefix}}_ACCESS_IDP_ID";
+
+const access = {
+  [emailKey]: "owner@example.com",
+  [idpKey]: "c9fc2445-7c84-43ba-a233-bbd8bc361562",
+};
+
+it.effect(
+  "uses the dedicated {{appSlug}} Cloudflare login without changing the caller's profile",
+  () =>
+    Effect.gen(function* checkCloudflareProfile() {
+      const profiles = yield* ProfileStore;
+      const accountId = "a".repeat(32);
+
+      if (!Schema.is(Schema.Literal("default"))("{{profile}}")) {
+        yield* profiles.createProfile("{{profile}}");
+      }
+
+      yield* profiles.setProviderConfig("{{profile}}", "Cloudflare", {
+        method: "stored",
+        credentialType: "apiToken",
+        apiToken: "fixture",
+        accountId,
+      });
+
+      const { services } = yield* deploymentStack(() => Effect.undefined);
+
+      const credentials = yield* Context.get(services, CloudflareEnvironment);
+
+      expect(credentials.accountId).toBe(accountId);
+      expect((yield* profiles.current).name).toBe(callerProfile);
+    }).pipe(
+      Effect.provideService(Stage, "staging"),
+      Effect.provide(
+        ProfileStoreLive.pipe(
+          Layer.provideMerge(memoryFileSystemLayer),
+          Layer.provideMerge(
+            ConfigProvider.layer(
+              ConfigProvider.fromUnknown({
+                ...access,
+                ALCHEMY_PROFILE: callerProfile,
+              })
+            )
+          ),
+          // Why: Keep the disk-backed ProfileStore memoized by Alchemist separate.
+          Layer.provideMerge(Alchemist.layer().pipe(Layer.fresh))
+        )
+      )
+    )
+);
+
+it.effect(
+  "rejects missing or multi-address Access configuration before publication",
+  () =>
+    Effect.gen(function* failClosed() {
+      for (const config of [
+        {},
+        {
+          ...access,
+          [emailKey]: "one@example.com,two@example.com",
+        },
+        { ...access, [idpKey]: "private-malformed-idp" },
+        { ...access, [emailKey]: "*@example.com" },
+      ]) {
+        const failure = yield* deploymentStack(() => Effect.undefined).pipe(
+          Effect.provideService(
+            ConfigProvider.ConfigProvider,
+            ConfigProvider.fromUnknown(config)
+          ),
+          Effect.flip
+        );
+
+        expect(failure.message).toContain("{{envPrefix}}_ACCESS_");
+
+        for (const value of Object.values(config)) {
+          expect(failure.message).not.toContain(value);
+        }
+      }
+    }).pipe(
+      Effect.provideService(Stage, "staging"),
+      Effect.provide(Alchemist.layer())
+    )
+);
+
+it.effect("compiles only the Worker and required Access application offline", () =>
+  Effect.gen(function* compile() {
+    for (const [stage, hostname, protectedStage] of [
+      ["production", "{{appSlug}}.{{domain}}", false],
+      ["staging", "staging-{{appSlug}}.{{domain}}", true],
+      ["preview-feature", "feature-preview-{{appSlug}}.{{domain}}", true],
+    ] as const) {
+      const { resources, output } = yield* deploymentStack(() => Effect.undefined).pipe(
+        Effect.provideService(Stage, stage),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown(protectedStage ? access : {})
+        )
+      );
+
+      const { Gateway, Access } = yield* readResources(resources);
+
+      expect(output).toEqual({ stage, url: `https://${hostname}` });
+      expect(new Set(Object.keys(resources))).toEqual(
+        new Set(protectedStage ? ["Access", "Gateway"] : ["Gateway"])
+      );
+      expect(Gateway.Props).toMatchObject({
+        name: `{{appSlug}}-${stage}`,
+        workersDev: false,
+        compatibility: { flags: ["nodejs_compat"] },
+      });
+
+      expect(Gateway.Props["main"]).toContain("src/cloudflare/worker.ts");
+
+      if (protectedStage) {
+        expect(Access?.Props).toMatchObject({
+          type: "self_hosted",
+          domain: hostname,
+          appLauncherVisible: false,
+          allowedIdps: [access[idpKey]],
+          policies: [
+            {
+              name: "{{appSlug}} owner",
+              decision: "allow",
+              include: [{ email: access[emailKey] }],
+            },
+          ],
+        });
+        expect(Gateway.Props["domain"]).toBeDefined();
+        expect(Gateway.Props["domain"]).not.toBe(hostname);
+      } else {
+        expect(Gateway.Props["domain"]).toBe(hostname);
+      }
+    }
+  }).pipe(Effect.provide(Alchemist.layer()))
+);

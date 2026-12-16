@@ -1,0 +1,23 @@
+import { Runtime, Schema } from "effect";
+
+export class CommandError extends Schema.TaggedError<
+  CommandError,
+  { readonly brand: unique symbol }
+>()("CommandError", {
+  command: Schema.String,
+  cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
+  exitCode: Schema.optionalKey(Schema.Int),
+  message: Schema.String,
+}) {}
+
+export class ScriptFailed extends Schema.TaggedError<
+  ScriptFailed,
+  { readonly brand: unique symbol }
+>()("ScriptFailed", { code: Schema.Int }) {
+  override get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+
+  // Why: The interactive child has already reported its failure.
+  override readonly [Runtime.errorReported] = false;
+}

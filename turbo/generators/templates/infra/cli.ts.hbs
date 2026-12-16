@@ -1,0 +1,33 @@
+import { Cause, Effect, Layer, Logger, Runtime } from "effect";
+import { Digest } from "effect/crypto";
+import { FetchHttpClient } from "effect/http";
+
+import { releaseCommand } from "./src/deployment/release.ts";
+import { GatewayVerifier } from "./src/deployment/smoke.ts";
+import { Commands } from "./src/platform/platform.ts";
+
+if (import.meta.main) {
+  const { BunRuntime, BunServices } = await import("@effect/platform-bun");
+
+  const live = Layer.merge(
+    GatewayVerifier.layer,
+    Commands.layer
+  ).pipe(
+    Layer.provide(Layer.merge(BunServices.layer, FetchHttpClient.layer)),
+    Layer.provideMerge(Digest.layerWebCrypto)
+  );
+
+  BunRuntime.runMain(
+    releaseCommand(Bun.argv.slice(2)).pipe(
+      Effect.provide(live),
+      Effect.tapCause((cause) =>
+        !Cause.hasInterruptsOnly(cause) &&
+        Runtime.getErrorReported(Cause.squash(cause))
+          ? Effect.logError(cause)
+          : Effect.void
+      ),
+      Effect.provideService(Logger.LogToStderr, true)
+    ),
+    { disableErrorReporting: true }
+  );
+}

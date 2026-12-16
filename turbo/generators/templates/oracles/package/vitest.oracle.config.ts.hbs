@@ -1,0 +1,11 @@
+import { defineConfig } from "vitest/config";
+
+export default defineConfig({
+  envDir: false,
+  test: {
+    {{environment}}
+    include: ["test/**/*.oracle.ts"],
+    setupFiles: ["../../packages/testing/support/setup.ts"],
+    testTimeout: 30_000,
+  },
+});

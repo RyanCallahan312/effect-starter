@@ -1,0 +1,88 @@
+import { Context, Effect, Layer, Redacted, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+
+import { isAccessLogin } from "#cloudflare/login";
+import type { Target } from "#deployment/target";
+
+const Health = Schema.Struct({ ok: Schema.Literal(true) });
+
+export class SmokeError extends Schema.TaggedError<
+  SmokeError,
+  { readonly brand: unique symbol }
+>()("SmokeError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
+}) {}
+
+const isSmokeError = Schema.is(SmokeError);
+
+const make = Effect.gen(function* make() {
+  const client = HttpClient.withScope(yield* HttpClient.HttpClient);
+
+  const smoke = Effect.fn("Smoke.verifyGateway")(
+    function* verifyGateway(target: Target) {
+      const url = `${target.url}/health`;
+
+      if (target.isProduction) {
+        const response = yield* client.get(url, {
+          headers: { accept: "application/json" },
+        });
+
+        yield* HttpClientResponse.filterStatus(
+          response,
+          (status) => status === 200
+        );
+        yield* HttpClientResponse.schemaBodyJson(Health)(response);
+
+        return yield* Effect.void;
+      }
+
+      const headers = { accept: "text/html", origin: target.url };
+
+      const probes = [
+        client.get(url, { headers }),
+        client.get(target.url, { headers }),
+      ];
+
+      for (const probe of probes) {
+        const response = yield* probe;
+
+        if (
+          !isAccessLogin(
+            target.hostname,
+            response.status,
+            response.headers["location"]
+          )
+        ) {
+          return yield* new SmokeError({
+            message: `Expected Cloudflare Access at ${response.request.url}.`,
+          });
+        }
+      }
+
+      return yield* Effect.void;
+    },
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "manual" }),
+    Effect.scoped,
+    Effect.timeout("30 seconds"),
+    (effect, target) =>
+      Effect.mapError(effect, (cause) =>
+        isSmokeError(cause)
+          ? cause
+          : new SmokeError({
+              cause: Redacted.make(cause),
+              message: `Failed to verify ${target.url}.`,
+            })
+      )
+  );
+
+  return { smoke };
+});
+
+export class GatewayVerifier extends Context.Service<
+  GatewayVerifier,
+  Effect.Success<typeof make>
+>()("{{packageName}}/GatewayVerifier") {
+  static readonly make = make;
+  static readonly layer = Layer.effect(this, this.make);
+}

@@ -1,0 +1,42 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Stack } from "alchemy";
+import { Stage } from "alchemy/Stage";
+import { localState } from "alchemy/State";
+import { Config, ConfigProvider, Effect, Predicate } from "effect";
+
+import { checkHostname, cloudflare, gatewayDomain } from "#cloudflare/cloudflare";
+import { stackName, targetFor } from "#deployment/target";
+
+export const preflight = checkHostname;
+
+export const deploymentStack = (check: typeof preflight) =>
+  Stack(
+    stackName,
+    { providers: cloudflare, state: localState() },
+    Effect.gen(function* deploy() {
+      const target = yield* targetFor(yield* Stage);
+      yield* check(target);
+
+      yield* Cloudflare.Worker("Gateway", {
+        main: "./src/cloudflare/worker.ts",
+        name: target.worker,
+        workersDev: false,
+        domain: yield* gatewayDomain(target),
+        compatibility: { date: "2025-09-02", flags: ["nodejs_compat"] },
+      });
+
+      return {
+        stage: target.stage,
+        url: target.url,
+      };
+    }).pipe(
+      // Compat: Alchemy only accepts ConfigError during stack compilation.
+      Effect.mapError((cause) =>
+        Predicate.isTagged(cause, "ConfigError")
+          ? cause
+          : new Config.ConfigError(
+              new ConfigProvider.SourceError({ message: cause.message, cause })
+            )
+      )
+    )
+  );

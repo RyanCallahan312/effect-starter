@@ -1,0 +1,36 @@
+import { Context, Effect, Layer, Option, Redacted, Ref, Schema } from "effect";
+
+import { {{entity}}, Invalid{{entity}} } from "#{{name}}/model";
+
+const make = Effect.gen(function* make{{entity}}Service() {
+  const current = yield* Ref.make(Option.none<{{entity}}>());
+
+  const decode = Schema.decodeUnknownEffect({{entity}});
+
+  return {
+    read: Effect.fn("{{entity}}Service.read")(function* read() {
+      return yield* Ref.get(current);
+    }),
+    replace: Effect.fn("{{entity}}Service.replace")(function* replace(
+      input: Schema.Json
+    ) {
+      const value = yield* decode(input).pipe(
+        Effect.mapError((cause) =>
+          Invalid{{entity}}.make({ cause: Redacted.make(cause) })
+        )
+      );
+
+      yield* Ref.set(current, Option.some(value));
+
+      return value;
+    }),
+  };
+});
+
+export class {{entity}}Service extends Context.Service<
+  {{entity}}Service,
+  Effect.Success<typeof make>
+>()("{{packageName}}/{{entity}}Service") {
+  static readonly make = make;
+  static readonly layer = Layer.effect(this, this.make);
+}

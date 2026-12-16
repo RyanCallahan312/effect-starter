@@ -1,0 +1,22 @@
+import { it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import * as Arbitrary from "effect/Arbitrary";
+import { expect } from "vitest";
+
+import { greet } from "../src/index.ts";
+
+it.effect("rejects an empty visitor name", () =>
+  Effect.gen(function* rejectEmptyName() {
+    expect(yield* Effect.flip(greet(""))).toBeInstanceOf(Schema.SchemaError);
+  })
+);
+
+it.effect.prop(
+  "keeps the visitor's name intact",
+  { name: Arbitrary.schema(Schema.NonEmptyString) },
+  ({ name }) =>
+    Effect.gen(function* checkGreeting() {
+      expect(yield* greet(name)).toBe(`Hello, ${name}!`);
+    }),
+  { arbitrary: { seed: 42 } }
+);

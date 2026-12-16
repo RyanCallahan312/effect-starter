@@ -1,0 +1,308 @@
+import { BunServices } from "@effect/platform-bun";
+import { it } from "@effect/vitest";
+import { Deferred, Effect, FileSystem, Layer, Path, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { TestConsole } from "effect/testing";
+import { expect } from "vitest";
+
+import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { discoverPackages, main, packagesFromDiff } from "./contracts.ts";
+
+// Run the fixture CLI with the test process's own executable, even in a sandbox
+// with no Node installation or user-level version manager configuration.
+const runtime = Layer.merge(
+  BunServices.layer,
+  Layer.succeed(NodeRuntime, {
+    node: process.execPath,
+    nodeChildEnv: (extra) => ({ ...extra }),
+  })
+);
+
+const fixture = Effect.gen(function* fixture() {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const dir = yield* fs.makeTempDirectoryScoped();
+
+  for (const pkgDir of ["apps/web", "packages/alpha", "packages/beta"]) {
+    yield* fs.makeDirectory(paths.join(dir, pkgDir, "src"), {
+      recursive: true,
+    });
+    yield* fs.writeFileString(
+      paths.join(dir, pkgDir, "tsconfig.test.json"),
+      "{}\n"
+    );
+  }
+
+  // Excluded: testing helper package and non-source package.
+  yield* fs.makeDirectory(paths.join(dir, "packages/testing/src"), {
+    recursive: true,
+  });
+  yield* fs.writeFileString(
+    paths.join(dir, "packages/testing/tsconfig.test.json"),
+    "{}\n"
+  );
+  yield* fs.makeDirectory(paths.join(dir, "packages/docs-only"), {
+    recursive: true,
+  });
+
+  const gitInit = yield* spawner.exitCode(
+    ChildProcess.make("git", ["init", "--quiet"], { cwd: dir, stdin: "ignore" })
+  );
+
+  expect(gitInit).toBe(0);
+
+  const gitCommit = yield* spawner.exitCode(
+    ChildProcess.make(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--quiet",
+        "--allow-empty",
+        "-m",
+        "init",
+      ],
+      { cwd: dir, stdin: "ignore" }
+    )
+  );
+
+  expect(gitCommit).toBe(0);
+
+  const output = paths.join(dir, "reports", "combined.md");
+  const cli = paths.join(dir, "cli.cjs");
+  yield* fs.writeFileString(
+    cli,
+    String.raw`
+const args = process.argv.slice(2);
+const pkg = require("node:path").basename(process.cwd());
+const flag = key => args.find(arg => arg.startsWith(key + "="))?.slice(key.length + 1)
+  ?? (args.includes(key) ? args[args.indexOf(key) + 1] : undefined);
+if (args.includes("--fail-list") && pkg === "alpha") {
+  process.exitCode = 4;
+} else if (args.includes("--list")) {
+  const mutants = [{pkg, file: flag("--file"), advisory: args.includes("--advisory"), leaked: flag("--advisory-packages")}];
+  process.stdout.write(JSON.stringify(pkg === "web"
+    ? {schemaVersion: 2, tool: "mutant.cafe", mutants, notMutated: [], counts: {}}
+    : mutants));
+} else {
+  const marker = flag("--summary-marker") ?? "<!-- mutant.cafe -->";
+  require("node:fs").writeFileSync(flag("--summary-md"), marker + "\r\n" + pkg + " results\r\n");
+  if (pkg === "alpha") process.exitCode = 4;
+}
+`
+  );
+
+  const run = (...args: string[]) => main(args, cli, dir);
+
+  return { dir, fs, output, run };
+});
+
+it.effect(
+  "discovers workspace source packages and excludes testing and docs-only dirs",
+  () =>
+    Effect.gen(function* discovery() {
+      const { dir } = yield* fixture;
+      const packages = yield* discoverPackages(dir);
+
+      expect(packages.map((pkg) => pkg.dir)).toEqual([
+        "apps/web",
+        "packages/alpha",
+        "packages/beta",
+      ]);
+
+      expect(
+        packagesFromDiff(
+          "notes\npackages/alpha/src/x.ts\0apps/web/src/a file\nb.ts\0packages/beta/test/x.ts\0packages/beta/src/é.ts\0",
+          packages
+        ).map((pkg) => pkg.name)
+      ).toEqual(["web", "beta"]);
+    }).pipe(Effect.provide(runtime))
+);
+
+it.effect("falls back to all packages when git rejects the diff range", () =>
+  Effect.gen(function* invalidDiff() {
+    const { run } = yield* fixture;
+    yield* run("--in-diff-range=missing..HEAD", "--list", "--format=json");
+    expect(yield* TestConsole.logLines).toEqual([
+      '[{"pkg":"web","advisory":false},{"pkg":"alpha","advisory":false},{"pkg":"beta","advisory":false}]',
+    ]);
+  }).pipe(Effect.provide(runtime))
+);
+
+it.effect(
+  "rejects unknown and ambiguous scopes but accepts qualified paths",
+  () =>
+    Effect.gen(function* scopes() {
+      const { dir, fs, run } = yield* fixture;
+      const paths = yield* Path.Path;
+      yield* fs.makeDirectory(paths.join(dir, "packages/web/src"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        paths.join(dir, "packages/web/tsconfig.test.json"),
+        "{}"
+      );
+
+      const unknown = yield* Effect.flip(
+        run("missing", "--list", "--format=json")
+      );
+
+      expect(unknown.message).toContain('Unknown mutation scope "missing"');
+
+      const ambiguous = yield* Effect.flip(
+        run("web", "--list", "--format=json")
+      );
+
+      expect(ambiguous.message).toContain("apps/web, packages/web");
+      yield* run("./packages/web/", "--list", "--format=json");
+      expect(yield* TestConsole.logLines).toEqual([
+        '[{"pkg":"web","advisory":false}]',
+      ]);
+    }).pipe(Effect.provide(runtime))
+);
+
+it.effect("strips dot and package prefixes for both file syntaxes", () =>
+  Effect.gen(function* files() {
+    const { run } = yield* fixture;
+    yield* run("--list", "--format=json", "--file", "./apps/web/src/a.ts");
+    yield* run(
+      "--list",
+      "--format=json",
+      String.raw`--file=.\packages\alpha\src\b.ts`
+    );
+    expect(yield* TestConsole.logLines).toEqual([
+      '[{"pkg":"web","file":"src/a.ts","advisory":false}]',
+      '[{"pkg":"alpha","file":"src/b.ts","advisory":false}]',
+    ]);
+  }).pipe(Effect.provide(runtime))
+);
+
+it.effect(
+  "merges JSON arrays and translates advisory packages without leaking the wrapper flag",
+  () =>
+    Effect.gen(function* lists() {
+      const { run } = yield* fixture;
+      yield* run(
+        "--list",
+        "--format",
+        "json",
+        "--advisory-packages=web,packages/beta"
+      );
+      expect(yield* TestConsole.logLines).toEqual([
+        '[{"pkg":"web","advisory":true},{"pkg":"alpha","advisory":false},{"pkg":"beta","advisory":true}]',
+      ]);
+    }).pipe(Effect.provide(runtime))
+);
+
+it.effect("drains JSON while waiting for the child to exit", () =>
+  Effect.gen(function* drain() {
+    const { run } = yield* fixture;
+    const reading = yield* Deferred.make<undefined>();
+    const waiting = yield* Deferred.make<undefined>();
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+    // Invariant: the process needs a reader before exit, and EOF needs an exit waiter.
+    const gated = ChildProcessSpawner.make((command) =>
+      spawner.spawn(command).pipe(
+        Effect.map((handle) =>
+          ChildProcessSpawner.makeHandle({
+            ...handle,
+            stdout: Stream.concat(
+              Stream.fromEffectDrain(Deferred.succeed(reading, undefined)),
+              handle.stdout,
+            ).pipe(Stream.concat(Stream.fromEffectDrain(Deferred.await(waiting)))),
+            exitCode: Deferred.succeed(waiting, undefined).pipe(
+              Effect.andThen(Deferred.await(reading)),
+              Effect.andThen(handle.exitCode)
+            ),
+          })
+        )
+      )
+    );
+
+    yield* run("web", "--list", "--format=json").pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, gated)
+    );
+    expect(yield* TestConsole.logLines).toEqual([
+      '[{"pkg":"web","advisory":false}]',
+    ]);
+  }).pipe(Effect.provide(runtime))
+);
+
+it.effect("keeps later list results after a failed package", () =>
+  Effect.gen(function* partialList() {
+    const { run } = yield* fixture;
+
+    const failure = yield* Effect.flip(
+      run("--list", "--format=json", "--fail-list")
+    );
+
+    expect(failure).toMatchObject({
+      code: 4,
+      pkg: "alpha",
+      dir: "packages/alpha",
+    });
+    expect(yield* TestConsole.logLines).toEqual([
+      '[{"pkg":"web","advisory":false},{"pkg":"beta","advisory":false}]',
+    ]);
+  }).pipe(Effect.provide(runtime))
+);
+
+it.effect(
+  "publishes all summaries before failing and respects one custom marker",
+  () =>
+    Effect.gen(function* summaries() {
+      const { fs, output, run } = yield* fixture;
+
+      const failure = yield* Effect.flip(
+        run("--summary-md", output, "--summary-marker=<!-- custom -->")
+      );
+
+      expect(failure).toMatchObject({
+        code: 4,
+        pkg: "alpha",
+        dir: "packages/alpha",
+      });
+      expect(yield* fs.readFileString(output)).toBe(
+        "<!-- custom -->\n\n## apps/web\n\nweb results\n\n## packages/alpha\n\nalpha results\n\n## packages/beta\n\nbeta results\n"
+      );
+      yield* run("web", `--summary-md=${output}`);
+      expect(yield* fs.readFileString(output)).toBe(
+        "<!-- mutant-cafe-summary -->\n\n## apps/web\n\nweb results\n"
+      );
+      yield* run(
+        "packages/beta",
+        "--summary-md",
+        output,
+        "--summary-marker",
+        "<!-- single -->"
+      );
+      expect(yield* fs.readFileString(output)).toBe(
+        "<!-- single -->\n\n## packages/beta\n\nbeta results\n"
+      );
+    }).pipe(Effect.provide(runtime))
+);
+
+it.effect("removes stale reports on empty selection or no result", () =>
+  Effect.gen(function* stale() {
+    const { fs, output, run } = yield* fixture;
+    yield* run("web", "--summary-md", output);
+    yield* run(
+      "--in-diff-range",
+      "HEAD..HEAD",
+      "--list",
+      "--format=json",
+      "--summary-md",
+      output
+    );
+    expect(yield* TestConsole.logLines).toEqual(["[]"]);
+    expect(yield* fs.exists(output)).toBe(false);
+    yield* run("web", "--summary-md", output);
+    yield* run("web", "--list", "--format=json", "--summary-md", output);
+    expect(yield* fs.exists(output)).toBe(false);
+  }).pipe(Effect.provide(runtime))
+);

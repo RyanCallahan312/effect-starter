@@ -1,0 +1,115 @@
+import { BunServices } from "@effect/platform-bun";
+import { Effect, Layer, Runtime, Schema } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import { discoverPackages, resolveScope, strykerCli } from "./scopes.ts";
+
+// Why: Keep each package isolated so mutation suites stay local to their
+// owning tests and report independent scores.
+const Scope = Schema.String.check(
+  Schema.isPattern(/^(?:apps|packages)\/[\w-][\w.-]*$/u)
+);
+
+class MutationFailed extends Schema.TaggedError<
+  MutationFailed,
+  { readonly brand: unique symbol }
+>()("MutationFailed", { code: Schema.Int, scope: Scope }) {
+  override readonly [Runtime.errorReported] = false;
+
+  override get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+}
+
+class UnknownScope extends Schema.TaggedError<
+  UnknownScope,
+  { readonly brand: unique symbol }
+>()("UnknownScope", { message: Schema.String }) {}
+
+const runScope = Effect.fn("Mutation.run")(function* runScope(
+  scope: typeof Scope.Type,
+  args: readonly string[],
+  cli: string
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const { node, nodeChildEnv } = yield* NodeRuntime;
+
+  const child = ChildProcess.make(node, [cli, "run", ...args], {
+    env: nodeChildEnv({
+      ALLOW_LOCAL_MUTATION: "1",
+      MUTATION_SCOPE: scope,
+    }),
+    extendEnv: true,
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+
+  const code = yield* spawner.exitCode(child);
+
+  return yield* code === 0 ? Effect.void : new MutationFailed({ code, scope });
+});
+
+const main = Effect.fn("Mutation.main")(function* main(
+  rawArgs: readonly string[]
+) {
+  const [first, ...rest] = rawArgs;
+
+  const selected =
+    first !== undefined && first && !first.startsWith("-") ? first : undefined;
+
+  const args = selected === undefined ? rawArgs : rest;
+
+  const scopes = yield* Effect.try({
+    try: () => discoverPackages("."),
+    catch: (cause) => new UnknownScope({ message: `Cannot discover mutation scopes: ${String(cause)}` }),
+  });
+
+  if (scopes.length === 0) {
+    return yield* new UnknownScope({
+      message:
+        "No source packages found under apps/*/src or packages/*/src. Create one with `bun run gen package` first.",
+    });
+  }
+
+  const targets = resolveScope(scopes, selected);
+
+  if (selected !== undefined) {
+    if (targets.length === 0) {
+      return yield* new UnknownScope({
+        message: `Unknown mutation scope "${selected}". Available: ${scopes.join(", ")}`,
+      });
+    }
+
+    if (targets.length > 1) {
+      return yield* new UnknownScope({
+        message: `Ambiguous mutation scope "${selected}". Specify one of: ${targets.join(", ")}`,
+      });
+    }
+  }
+
+  const cli = yield* strykerCli;
+
+  return yield* Effect.forEach(
+    targets,
+    (scope) =>
+      Schema.decodeEffect(Scope)(scope).pipe(
+        Effect.flatMap((decoded) => runScope(decoded, args, cli))
+      ),
+    {
+      concurrency: 1,
+      discard: true,
+    }
+  );
+});
+
+runMainStderr(
+  main(Bun.argv.slice(2)).pipe(
+    Effect.provide(
+      NodeRuntime.layer.pipe(Layer.provideMerge(BunServices.layer))
+    )
+  )
+);

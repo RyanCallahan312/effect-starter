@@ -1,0 +1,119 @@
+import { layer } from "@effect/vitest";
+import { Effect } from "effect";
+import { Digest } from "effect/crypto";
+import { expect } from "vitest";
+
+import { releaseCommand, ReleaseError } from "../src/deployment/release.ts";
+import { GatewayVerifier } from "../src/deployment/smoke.ts";
+import { CommandError } from "../src/platform/command.ts";
+import { Commands } from "../src/platform/platform.ts";
+
+const alchemy = (verb: string, stage: string) => [
+  "varlock",
+  "run",
+  "--",
+  "bun",
+  "run",
+  "alchemy",
+  verb,
+  "--stage",
+  stage,
+];
+
+const rehearsal = (failPlan = false) => {
+  const calls: string[][] = [];
+  const git: string[][] = [];
+  const environments: unknown[] = [];
+
+  const dispatch = (args: readonly string[]) =>
+    releaseCommand(args).pipe(
+      Effect.provideService(Commands, {
+        read: (command, argv) => {
+          git.push([command, ...argv]);
+
+          return Effect.succeed(argv.includes("--show-toplevel") ? "/checkout" : "feature");
+        },
+        run: (argv, env) => {
+          calls.push([...argv]);
+          environments.push(env);
+
+          return failPlan && argv.includes("plan")
+            ? Effect.fail(new CommandError({ command: "bun", message: "Plan failed" }))
+            : Effect.void;
+        },
+      }),
+      Effect.provideService(GatewayVerifier, {
+        smoke: (target) =>
+          Effect.sync(() => {
+            calls.push(["smoke", target.stage]);
+          }),
+      })
+    );
+
+  return { calls, dispatch, environments, git };
+};
+
+layer(Digest.layerWebCrypto)((test) => {
+  test.effect("requires an explicit preview branch for destroy", () =>
+    Effect.gen(function* rejectInvalid() {
+      const { calls, dispatch, git } = rehearsal();
+
+      for (const args of [
+        ["destroy", "production"],
+        ["destroy", "staging", "main"],
+        ["destroy", "preview"],
+        ["destroy", "preview", ""],
+        ["deploy", "preview", "--yes"],
+        ["verify", "extra"],
+      ]) {
+        expect(yield* Effect.flip(dispatch(args))).toBeInstanceOf(ReleaseError);
+      }
+
+      expect(calls).toEqual([]);
+      expect(git).toEqual([]);
+    })
+  );
+
+  test.effect("dispatches verification, profile and stage actions", () =>
+    Effect.gen(function* dispatchActions() {
+      const { calls, dispatch, environments, git } = rehearsal();
+      yield* dispatch(["verify"]);
+      expect(environments).toEqual([undefined, { TURBO_FORCE: "true" }]);
+      yield* dispatch(["profile", "list"]);
+      yield* dispatch(["plan", "preview"]);
+      yield* dispatch(["smoke", "staging"]);
+      yield* dispatch(["destroy", "preview", "other"]);
+      yield* dispatch(["deploy", "production"]);
+
+      expect(git).toEqual([
+        ["git", "rev-parse", "--show-toplevel"],
+        ["git", "branch", "--show-current"],
+        ["git", "check-ref-format", "--branch", "feature"],
+        ["git", "check-ref-format", "--branch", "other"],
+        ["git", "rev-parse", "--show-toplevel"],
+      ]);
+      expect(calls).toEqual([
+        ["--cwd", "/checkout", "build", "--force"],
+        ["--cwd", "/checkout", "check"],
+        ["alchemy", "profile", "list"],
+        alchemy("plan", "preview-feature"),
+        ["smoke", "staging"],
+        alchemy("destroy", "preview-other"),
+        ["--cwd", "/checkout", "build"],
+        alchemy("plan", "production"),
+        alchemy("deploy", "production"),
+      ]);
+    })
+  );
+
+  test.effect("a failed plan prevents publication", () =>
+    Effect.gen(function* stop() {
+      const { calls, dispatch } = rehearsal(true);
+      expect(yield* Effect.flip(dispatch(["deploy", "staging"]))).toBeInstanceOf(CommandError);
+      expect(calls).toEqual([
+        ["--cwd", "/checkout", "build"],
+        alchemy("plan", "staging"),
+      ]);
+    })
+  );
+});

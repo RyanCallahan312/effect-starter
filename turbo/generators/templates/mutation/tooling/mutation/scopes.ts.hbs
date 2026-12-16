@@ -1,0 +1,65 @@
+import { existsSync, readdirSync } from "node:fs";
+import path from "node:path";
+
+import { Effect, Path } from "effect";
+import { badArgument } from "effect/PlatformError";
+
+export const discoverPackages = (root: string, includeTesting = false) =>
+  ["apps", "packages"].flatMap((group) => {
+    const parent = path.join(root, group);
+
+    if (!existsSync(parent)) {
+      return [];
+    }
+
+    return readdirSync(parent, { withFileTypes: true })
+      .flatMap((entry) => entry.isDirectory() ? [`${group}/${entry.name}`] : [])
+      .filter(
+        (dir) =>
+          existsSync(path.join(root, dir, "package.json")) &&
+          (dir === "packages/testing"
+            ? includeTesting
+            : existsSync(path.join(root, dir, "src")))
+      )
+      .toSorted();
+  });
+
+export const resolveScope = (packages: readonly string[], target?: string) => {
+  if (target === undefined || target === "") {
+    return packages;
+  }
+
+  const scope = target
+    .replaceAll("\\", "/")
+    .replace(/^\.\//u, "")
+    .replace(/\/+$/u, "");
+
+  return packages.filter(
+    (dir) => dir === scope || dir.slice(dir.indexOf("/") + 1) === scope
+  );
+};
+
+export const resolvePackageCli = Effect.fn("Mutation.resolvePackageCli")(
+  function* resolvePackageCli(pkg: string, entry: string) {
+    const paths = yield* Path.Path;
+    const manifest = `${pkg}/package.json`;
+
+    const url = yield* Effect.try({
+      try: () => new URL(entry, import.meta.resolve(manifest)),
+      catch: (cause) =>
+        badArgument({
+          module: "Mutation",
+          method: "resolveCli",
+          description: `Cannot resolve ${manifest}`,
+          cause,
+        }),
+    });
+
+    return yield* paths.fromFileUrl(url);
+  }
+);
+
+export const strykerCli = resolvePackageCli(
+  "@systemfsoftware/stryker-js",
+  "dist/main.mjs"
+);

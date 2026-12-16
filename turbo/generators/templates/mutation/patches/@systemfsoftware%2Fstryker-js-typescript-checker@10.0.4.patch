@@ -1,0 +1,13 @@
+diff --git a/dist/main.mjs b/dist/main.mjs
+index 43120a536795c11c400a3bf77af99c1d33504e8a..0db5b2270f66d50c2d87084eeeb8365325fd1c50 100644
+--- a/dist/main.mjs
++++ b/dist/main.mjs
+@@ -71564,7 +71564,7 @@ const runEmit = (request, directory) => gen(function* () {
+ 	const files = yield* writeInputs(request, directory);
+ 	const layout = everyEmitUnderOutDir(path, directory);
+ 	yield* fs.writeFileString(path.join(directory, "tsconfig.json"), yield* tsconfigTextOf(request, layout, files));
+-	yield* scoped(make$14(cli, ["-p", path.join(directory, "tsconfig.json")], {
++	yield* scoped(make$14(globalThis.process.execPath, [cli, "-p", path.join(directory, "tsconfig.json")], {
+ 		cwd: directory,
+ 		stdout: "ignore",
+ 		stderr: "ignore"

@@ -1,0 +1,66 @@
+import { it } from "@effect/vitest";
+import { Cause, Effect } from "effect";
+import { expect } from "vitest";
+
+import { guardHostname, HostnameError } from "../src/cloudflare/binding.ts";
+import worker from "../src/cloudflare/worker.ts";
+import { targetFor } from "../src/deployment/target.ts";
+
+it.effect("rejects a hostname or Worker already bound elsewhere", () =>
+  Effect.gen(function* bindings() {
+    const target = yield* targetFor("staging");
+    const owned = { hostname: target.hostname, service: target.worker };
+    const other = { hostname: "other.{{domain}}", service: "other" };
+    yield* guardHostname(target, []);
+    yield* guardHostname(target, [owned, other]);
+
+    for (const conflict of [
+      { ...owned, service: other.service },
+      { ...owned, hostname: other.hostname },
+    ]) {
+      expect(yield* Effect.flip(guardHostname(target, [conflict]))).toBeInstanceOf(HostnameError);
+    }
+  })
+);
+
+it.effect("serves only GET / and /health without caching", () =>
+  Effect.gen(function* endpoints() {
+    const url = "https://staging-{{appSlug}}.{{domain}}";
+
+    const send = (path: string, method = "GET") =>
+      Effect.tryPromise({
+        try: (): PromiseLike<Response> => worker.fetch(new Request(url + path, { method })),
+        catch: (cause) =>
+          new Cause.UnknownError(cause, "Worker request failed"),
+      });
+
+    for (const path of ["/", "/health", "/health?probe=1"]) {
+      const response = yield* send(path);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+
+      const body = yield* Effect.tryPromise({
+        try: (): PromiseLike<string> => response.text(),
+        catch: (cause) =>
+          new Cause.UnknownError(cause, "Could not read Worker response"),
+      });
+
+      expect(JSON.parse(body)).toEqual({ ok: true });
+    }
+
+    for (const path of ["/admin", "/health/"]) {
+      const response = yield* send(path);
+      expect(response.status).toBe(404);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+
+    for (const path of ["/", "/health", "/admin"]) {
+      for (const method of ["POST", "HEAD", "OPTIONS"]) {
+        const response = yield* send(path, method);
+        expect(response.status).toBe(405);
+        expect(response.headers.get("allow")).toBe("GET");
+        expect(response.headers.get("cache-control")).toBe("no-store");
+      }
+    }
+  })
+);

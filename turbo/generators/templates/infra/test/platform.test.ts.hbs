@@ -1,0 +1,31 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { Effect, Redacted, Runtime } from "effect";
+import { expect } from "vitest";
+
+import { ScriptFailed } from "../src/platform/command.ts";
+import { Commands } from "../src/platform/platform.ts";
+
+it.live("rejects failed commands even when they write stdout", () =>
+  Effect.gen(function* failedCommand() {
+    const { read } = yield* Commands.make;
+
+    const error = yield* read(
+      process.execPath,
+      [
+        "-e",
+        "process.stdout.write('out-fixture'); process.stderr.write(process.env.TOKEN); process.exitCode = 7;",
+      ],
+      { TOKEN: Redacted.make("err-fixture") }
+    ).pipe(Effect.flip);
+
+    expect(error.exitCode).toBe(7);
+    expect(JSON.stringify(error)).not.toContain("fixture");
+  }).pipe(Effect.provide(BunServices.layer))
+);
+
+it("preserves the interactive child's exit status without duplicate reporting", () => {
+  const failure = new ScriptFailed({ code: 7 });
+  expect(failure[Runtime.errorExitCode]).toBe(7);
+  expect(failure[Runtime.errorReported]).toBe(false);
+});

@@ -1,0 +1,112 @@
+import { Effect, Redacted, Schema } from "effect";
+import { Digest } from "effect/crypto";
+
+export const stackName = "{{appSlug}}";
+
+export const zoneName = "{{domain}}";
+
+const encoder = new TextEncoder();
+
+// Why: Both the DNS suffix and Worker prefix reserve the same number of characters.
+const maxSlugLength = 63 - stackName.length - "-preview-".length;
+const slug = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u;
+const suffix = /--[0-9a-f]{12}$/u;
+const separators = /[^a-z0-9]+/gu;
+const trailing = /-+$/u;
+const leading = /^-+/u;
+
+export const PermanentStage = Schema.Literals(["production", "staging"]);
+
+const isProduction = Schema.is(PermanentStage.pick(["production"]));
+const isStaging = Schema.is(PermanentStage.pick(["staging"]));
+
+const PreviewStage = Schema.String.check(
+  Schema.isMaxLength("preview-".length + maxSlugLength),
+  Schema.isPattern(/^preview-[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/u)
+).pipe(Schema.brand("PreviewStage"));
+
+const StageName = Schema.Union([PermanentStage, PreviewStage]);
+
+export class Target extends Schema.Class<
+  Target,
+  { readonly brand: unique symbol }
+>("{{packageName}}/Target")({
+  stage: StageName,
+  hostname: Schema.NonEmptyString,
+  worker: Schema.NonEmptyString,
+}) {
+  get isProduction() {
+    return isProduction(this.stage);
+  }
+
+  get url() {
+    return `https://${this.hostname}`;
+  }
+}
+
+export class InvalidStage extends Schema.TaggedError<
+  InvalidStage,
+  { readonly brand: unique symbol }
+>()("InvalidStage", { cause: Schema.Redacted(Schema.Unknown) }) {
+  override readonly message =
+    "Use production, staging, or a preview stage from bun run plan:preview.";
+}
+
+// Why: A digest distinguishes branches that normalize to the same DNS label.
+const sha256 = (value: string) =>
+  Digest.Digest.use((digest) =>
+    digest.digestHex(Digest.sha256, encoder.encode(value))
+  );
+
+export const previewStage = Effect.fn("Deployment.previewStage")(
+  function* previewStage(branch: string) {
+    // Why: A literal branch can look like the generated slug for another branch.
+    if (
+      branch.length <= maxSlugLength &&
+      slug.test(branch) &&
+      !suffix.test(branch)
+    ) {
+      return PreviewStage.make(`preview-${branch}`);
+    }
+
+    const prefix = branch
+      .toLowerCase()
+      .replaceAll(separators, "-")
+      .replace(leading, "")
+      .slice(0, maxSlugLength - 14)
+      .replace(trailing, "");
+
+    const hash = yield* sha256(branch);
+
+    return PreviewStage.make(
+      `preview-${prefix || "branch"}--${hash.slice(0, 12)}`
+    );
+  }
+);
+
+export const targetFor = Effect.fn("Deployment.targetFor")(function* targetFor(
+  input: string
+) {
+  const stage = yield* Schema.decodeEffect(StageName)(input).pipe(
+    Effect.mapError(
+      (cause) => new InvalidStage({ cause: Redacted.make(cause) })
+    )
+  );
+
+  const target = (label: string) =>
+    Target.make({
+      stage,
+      hostname: `${label}.${zoneName}`,
+      worker: `${stackName}-${stage}`,
+    });
+
+  if (isProduction(stage)) {
+    return target(stackName);
+  }
+
+  if (isStaging(stage)) {
+    return target(`staging-${stackName}`);
+  }
+
+  return target(`${stage.slice("preview-".length)}-preview-${stackName}`);
+});

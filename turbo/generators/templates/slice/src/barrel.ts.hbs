@@ -1,0 +1,7 @@
+import { {{entity}}Service } from "#{{name}}/service";
+
+export { {{entity}}, Invalid{{entity}} } from "#{{name}}/model";
+
+export { {{entity}}Service } from "#{{name}}/service";
+
+export const current{{entity}} = {{entity}}Service.use((service) => service.read());

@@ -1,0 +1,111 @@
+import { it } from "@effect/vitest";
+import {
+  Config,
+  ConfigProvider,
+  Effect,
+  Layer,
+  Option,
+  Redacted,
+  Schema,
+  SchemaAST,
+} from "effect";
+import { expect } from "vitest";
+
+import { AppConfig, AppConfigService, loadConfig } from "../src/config.ts";
+
+const sentinel = "private-test-value";
+
+it("namespaces the configuration schema and service by package", () => {
+  expect(SchemaAST.resolveIdentifier(AppConfig.ast)).toBe("{{packageName}}/AppConfig");
+  expect(AppConfigService.key).toBe("{{packageName}}/AppConfigService");
+});
+
+it.effect("requires a valid environment and an explicit secret option", () =>
+  Effect.gen(function* checkConfigSchema() {
+    const decode = Schema.decodeUnknownEffect(AppConfig);
+    const input = { environment: "test", secret: Option.none() };
+    const settings = yield* decode(input);
+    expect(yield* Schema.encodeEffect(AppConfig)(settings)).toEqual(input);
+
+    for (const invalid of [
+      { environment: "test" },
+      { environment: "staging", secret: Option.none() },
+      { environment: "test", secret: sentinel },
+    ]) {
+      const error = yield* Effect.flip(decode(invalid));
+      expect(Schema.isSchemaError(error)).toBe(true);
+    }
+  })
+);
+
+const readConfig = (input: Readonly<Record<string, string>>) =>
+  Effect.service(AppConfigService).pipe(
+    Effect.provide(
+      AppConfigService.layer.pipe(
+        Layer.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: input }))
+        )
+      )
+    )
+  );
+
+it.effect("loads defaults and accepts each supported APP_ENV", () =>
+  Effect.gen(function* readDefaults() {
+    const settings = yield* readConfig({});
+    expect(settings).toBeInstanceOf(AppConfig);
+    expect(settings.environment).toBe("development");
+    expect(settings.secret).toEqual(Option.none());
+
+    for (const environment of ["development", "test", "production"]) {
+      const loaded = yield* readConfig({ APP_ENV: environment });
+      expect(loaded.environment).toBe(environment);
+    }
+  })
+);
+
+it.effect("redacts configured secrets and omits empty secrets", () =>
+  Effect.gen(function* readSecret() {
+    const settings = yield* readConfig({ APP_SECRET: sentinel });
+
+    expect(settings.secret.pipe(Option.map(Redacted.value))).toEqual(
+      Option.some(sentinel)
+    );
+    expect(JSON.stringify(settings)).not.toContain(sentinel);
+
+    const empty = yield* readConfig({ APP_SECRET: "" });
+    expect(empty.secret).toEqual(Option.none());
+  })
+);
+
+it.effect("rejects malformed configuration without disclosing the input", () =>
+  Effect.gen(function* rejectMalformedConfig() {
+    const error = yield* Effect.flip(
+      readConfig({ APP_ENV: sentinel, APP_SECRET: sentinel })
+    );
+
+    expect(error).toBeInstanceOf(Config.ConfigError);
+    expect(String(error)).toContain("APP_ENV");
+    expect(String(error)).not.toContain(sentinel);
+    expect(JSON.stringify(error)).not.toContain(sentinel);
+  })
+);
+
+it.effect("identifies the secret key without exposing provider errors", () =>
+  Effect.gen(function* rejectSecretSource() {
+    const provider = ConfigProvider.make(([key]) =>
+      key === "APP_SECRET"
+        ? Effect.fail(new ConfigProvider.SourceError({ message: sentinel }))
+        : Effect.undefined
+    );
+
+    const error = yield* loadConfig.pipe(
+      Effect.provide(ConfigProvider.layer(provider)),
+      Effect.flip
+    );
+
+    expect(error).toBeInstanceOf(Config.ConfigError);
+    expect(String(error)).toContain("APP_SECRET");
+    expect(String(error)).not.toContain(sentinel);
+    expect(JSON.stringify(error)).not.toContain(sentinel);
+  })
+);

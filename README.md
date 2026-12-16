@@ -1,26 +1,76 @@
 # Effect starter
 
-A Bun workspace with one Effect library in `packages/core`. Use **Use this template** on GitHub to create a project, then clone your new repository.
+A Bun and Turborepo Effect workspace with `apps/*` and `packages/*` layout, shared Effect test utilities in [packages/testing](packages/testing/) (`@starter/testing`), and Turborepo generators (`bun run gen`) for packages, vertical slices, deployment tooling, secret management, mutation testing, and oracle verification.
 
-## Getting started
+## Starting a project
 
-Install the versions of Bun and Node listed in `mise.toml` (or run `mise install` with mise activated), then run these commands from the repository root.
+Create a repository from this template, clone it, and install the Bun version in [mise.toml](mise.toml). From the repository root:
 
 ```sh
 bun install --frozen-lockfile
+bun run gen init --args my-app "@my-org" "An Effect application."
+bun run gen package --args accounts library "Account management."
+bun install
 bun run check
 bun run build
 ```
 
-`bun run check` runs:
+Run `init` once, before adding packages. It sets the root name, testing and tooling package scopes, Turbo lint and test dependencies, Codex environment name, doc references, and this introduction. Commit the updated lockfile.
 
-- `bun run lint`: Ultracite formatting and [shared Oxlint rules](https://github.com/RyanCallahan312/oxlint-rules) with `--max-warnings 0`.
-- `bun run typecheck`: TypeScript with `@effect/tsgo` diagnostics (including `ignoreEffectSuggestionsInTscExitCode: false` and `bun run check:tools` for `tools/` and root configs).
-- `bun run test`: Vitest package suites (including reusable Effect test helpers in `packages/core/test/support/` and resolved module-graph checks) plus `bun run test:tools` (Effect compiler witnesses, Oxlint CLI sentinels, doc contracts, and packed artifact checks).
-- `bun run check:effect-skill`: validates links, installed Effect APIs, isolated TypeScript examples, and executable test fences in `.agents/skills/effect-ts/`.
+## Everyday work
 
-The build emits JavaScript and declarations in `packages/core/dist`. Use `bun run dev` to watch the package or `bun run format` to format and apply lint fixes.
+- **Workspace layout (`apps/*` vs `packages/*`):** Put deployable Bun applications in `apps/*` (tagged `app` via their `turbo.json`) and reusable libraries—plus the shared test harness in [packages/testing](packages/testing/)—in `packages/*`. `bun run boundaries` enforces Turborepo workspace boundaries so libraries stay independent of apps and internal imports stay within package boundaries.
+- The private [tooling workspace](tooling/) (`@starter/tooling`) runs directly from TypeScript. Use `bun run tooling --help` for suppression checks, skill documentation, and releases. Bun links both `tooling` and `strict-vitest` at the root; package tests use `strict-vitest` to forward Vitest filters and enforce clean output.
+- `bun run check` runs formatting, type-aware Oxlint, TypeScript with Effect diagnostics, skill checks, `bun run boundaries`, Vitest, and tooling contracts. It runs offline after installation.
+- `bun run build` emits JavaScript and declarations in each buildable package’s `dist`. Use `bun run dev` for watch mode and `bun run fix` for formatting and lint fixes.
+- In a fresh Git worktree, run `bun run worktree:warm` first. With the same lockfile, it links installed dependencies from the main checkout. Remove shared links before installing dependency changes.
+- [Testing support](packages/testing/support/) (`@starter/testing`) provides log capture, virtual-time checkpoints, isolated environments, in-memory files, property checks, and module-graph assertions. See [the harness tests](packages/testing/test/harness.test.ts) for examples.
 
-## Starting a project
+## Generators
 
-Rename the root and package manifests and update the name in `.codex/environments/environment.toml`. Run `bun install` after changing a manifest and commit the updated lockfile. The example package starts private. To publish it, choose a package name you own, remove its private flag and use the included Changesets scripts.
+Run a command in the first column for prompts, or supply its answers in order with `--args`. Names use kebab-case; entities use PascalCase. Generators refuse to overwrite existing targets.
+
+### Core Scaffolding
+
+| Command | Non-interactive example | Result |
+| --- | --- | --- |
+| `bun run gen init` | `bun run gen init --args my-app "@my-org" "An Effect application."` | Set the project identity and scope both private workspaces. |
+| `bun run gen package` | `bun run gen package --args accounts library "Account management."` | Add a scoped `library` in `packages/` or Bun `app` in `apps/`, wired to the testing package with tests and a module-cycle check. |
+| `bun run gen slice` | `bun run gen slice --args accounts billing Invoice` | Add a model, error, service, public entry point, and tests to an existing source package. |
+
+Choose a package kind with `bun run gen package`:
+
+- **`library`** creates `packages/<name>` with pure `effect`, no ambient platform types (`types: []`), and a public `src/index.ts`. It uses `catalog:effect` in both `peerDependencies` and `devDependencies` to share the consumer's Effect runtime.
+- **`app`** creates a private Bun app in `apps/<name>` with Turbo `tags: ["app"]`, `effect`, and `@effect/platform-bun`. Its `start` script runs `src/main.ts`, which provides Bun services and runs the program defined in the side-effect-free `src/index.ts`.
+
+### Opt-in Add-ons
+
+| Command | Non-interactive example | Result |
+| --- | --- | --- |
+| `bun run gen infra` | `bun run gen infra --args my-app example.com my-profile proton-pass` | Add Alchemy v2, a Cloudflare Worker, Access, and release checks in `packages/infra`. |
+| `bun run gen env` | `bun run gen env --args accounts env` | Add a root Varlock schema and tested Effect configuration to an existing source package. |
+| `bun run gen mutation` | `bun run gen mutation --args 90` | Add `@systemfsoftware/stryker-js`, `mutant-cafe`, MCP server config, and Bun patches with a break threshold from 0 to 100 (default 90). |
+| `bun run gen oracles` | `bun run gen oracles --args accounts` | Add `@tanstack/oracles` tooling, skills, and package oracle config. |
+
+Run `bun install` after adding dependencies with `infra`, `env`, `mutation`, or `oracles`, and after adding a workspace package. The generators use the installed `@turbo/gen` CLI.
+
+### Secrets and deployment
+
+Both `env` and `infra` accept `env` for environment-supplied values or `proton-pass` for the Proton Pass plugin. The `env` generator defaults `APP_ENV` to `development`; only `proton-pass` uses the optional vault name (default `My App`). The infra schema requires the approved Access email and one-time PIN provider UUID. With Proton Pass, set up the referenced vault and item or adjust the `pass://` paths. To switch providers, replace the plugin dependency, schema directives, and secret lookups together. Keep the schema annotations and Effect `Config` / `AppConfig` definitions, and commit only `.env.schema`.
+
+After installation, `env:check` validates settings and `env:run` injects them into a command. With only `infra` installed, these root scripts delegate to `packages/infra`. For infra, configure the named Cloudflare profile with `infra profile`, validate secrets with `infra:env`, and run `verify` for a forced offline build and check. Use `plan:staging`, `deploy:staging`, and `smoke:staging` for staging; the same verbs support `production` and `preview`. Preview defaults to the current branch. `destroy:preview` requires an explicit branch. Keep Alchemy’s local state between deployments.
+
+### Mutation testing and oracles
+
+Both mutation testing (`bun run gen mutation`) and oracle verification (`bun run gen oracles`) require Node.js `^24.13.1 || >=26.0.0`.
+
+- **Mutation testing (`bun run gen mutation`):** Adds runners in `tooling/mutation/` and a typed `stryker.config.ts` powered by `@systemfsoftware/stryker-js` (Vitest runner + TypeScript checker), contract mutation via `mutant-cafe`, an MCP entry in `mcp.json`, and bundled Bun `patches/` applied automatically by `bun install`. Added scripts: `stryker` (raw CLI passthrough), `mutate:local` and `mutate:ci` (diff-scoped runs against `origin/main`), `mutate:contracts` and `mutate:contracts:list` (exported contract mutation across changed packages), `mutate:mcp` (Stryker MCP server), and `test:mutation` (sequential per-package runs; pass a package slug or `apps/<name>` / `packages/<name>` to target one scope).
+- **Oracle verification (`bun run gen oracles`):** Adds `vitest.oracle.config.ts` to the target package, root runners under `tooling/oracles/`, and the `.agents/skills/oracles-*` skills. Added scripts: `test:oracles`, `oracle:gaps`, `oracle:gaps:changed`, and `oracle:replay`.
+
+## Publishing libraries
+
+Generated packages start private. For a library you intend to publish, choose a name you own, set its `license`, remove `private`, and review the access and base branch in [`.changeset/config.json`](.changeset/config.json). Keep `apps/*` private.
+
+Follow the [Changesets guide](.changeset/README.md) for release notes, versioning, access overrides, publishing and Git tags.
+
+The [package contracts](tooling/test/package.test.ts) inspect `bun pm pack` archives for every export target and reject unresolved `catalog:` or `workspace:` ranges. Library testing helpers stay development-only: no testing subpath exports or runtime testing dependencies. Emitted `dist/` JavaScript must not import development-only dependencies.

@@ -12,49 +12,59 @@ the caller permits the last writer to win. A rename cannot enforce a version
 precondition. Use a lock or a version-checked store if losing an update is
 unacceptable.
 
-```ts test unstable=effect/FileSystem#FileSystem,effect/Path#Path,@effect/platform-node/NodeServices#layer
-import * as NodeServices from "@effect/platform-node/NodeServices"
+```ts test
+import * as BunServices from "@effect/platform-bun/BunServices"
 import { it } from "@effect/vitest"
-import { Effect, FileSystem, Path } from "effect"
+import { Effect, FileSystem, Path, Schema } from "effect"
 import { expect } from "vitest"
 
-export const publishText = Effect.fn("Files.publishText")(function* (
+const PublishMode = Schema.Literals(["create", "replace"])
+const isCreate = Schema.is(Schema.Literal("create"))
+
+export const publishText = Effect.fn("Files.publishText")(function* publishText(
   target: string,
   contents: string,
-  mode: "create" | "replace"
+  mode: typeof PublishMode.Type
 ) {
   const fs = yield* FileSystem.FileSystem
   const path = yield* Path.Path
+
   const staged = yield* fs.makeTempFileScoped({
     directory: path.dirname(target),
     prefix: ".publish-"
   })
+
   yield* fs.writeFileString(staged, contents)
 
-  if (mode === "create") {
-    return yield* fs.link(staged, target)
+  if (isCreate(mode)) {
+    yield* fs.link(staged, target)
+
+    return
   }
+
   const previous = yield* fs.stat(target)
   yield* fs.chmod(staged, previous.mode)
   yield* fs.rename(staged, target)
 }, Effect.scoped)
 
 it.effect("publishes exactly one creator's bytes and clears staging", () =>
-  Effect.gen(function* () {
+  Effect.gen(function* checkPublication() {
     const fs = yield* FileSystem.FileSystem
     const path = yield* Path.Path
     const dir = yield* fs.makeTempDirectoryScoped()
     const target = path.join(dir, "result.txt")
+
     const winners = yield* Effect.forEach(["first", "second"], (body) =>
       publishText(target, body, "create").pipe(
         Effect.as(body),
         Effect.catchReason("PlatformError", "AlreadyExists", () => Effect.succeed(null))
       ), { concurrency: 2 })
+
     expect(winners.filter((winner) => winner !== null)).toEqual([yield* fs.readFileString(target)])
     yield* publishText(target, "replacement", "replace")
     expect(yield* fs.readFileString(target)).toBe("replacement")
     expect(yield* fs.readDirectory(dir)).toEqual(["result.txt"])
-  }).pipe(Effect.provide(NodeServices.layer)))
+  }).pipe(Effect.provide(BunServices.layer)))
 ```
 
 Hard linking publishes under a new name and fails with `AlreadyExists` when
@@ -74,7 +84,7 @@ allowed variants so a new public variant cannot include them by default. These
 schemas describe storage and wire shapes; keep the branded domain model in its
 owning slice.
 
-```ts test unstable=effect/schema/VariantSchema#make
+```ts test
 import { it } from "@effect/vitest"
 import { Effect, Schema } from "effect"
 import { VariantSchema } from "effect/schema"
@@ -84,6 +94,7 @@ const views = VariantSchema.make({
   variants: ["row", "insert", "public"],
   defaultVariant: "row"
 })
+
 const user = views.Struct({
   id: Schema.String.pipe(views.FieldOnly(["row", "public"])),
   name: Schema.NonEmptyString,
@@ -93,14 +104,15 @@ const user = views.Struct({
 export const UserRow = views.extract(user, "row")
 export const UserInsert = views.extract(user, "insert")
 export const PublicUser = views.extract(user, "public")
+
 export const toPublicPayload = (row: typeof UserRow.Type) =>
   Schema.encodeEffect(PublicUser)(row)
 
 it.effect("publishes only public fields from an actual stored row", () =>
-  Effect.gen(function* () {
+  Effect.gen(function* checkPayload() {
     const row = { id: "u1", name: "Ada", passwordHash: "private-fixture" }
     const payload = yield* toPublicPayload(row)
-    expect(JSON.parse(JSON.stringify(payload))).toEqual({ id: "u1", name: "Ada" })
+    expect(payload).toEqual({ id: "u1", name: "Ada" })
   }))
 ```
 
@@ -109,7 +121,7 @@ password hash present at runtime. Check the serialized keys, including absence
 of private fields. A public schema that is never used by the response writer
 cannot protect that response. A new private field needs an explicit set of
 allowed variants. For an insert contract that rejects server-generated IDs,
-set `onExcessProperty` to `"error"` when decoding the input. Effect 4.1.7
+set `onExcessProperty` to `"error"` when decoding the input. Effect 4.2.1
 marks `VariantSchema` unstable. Verify its API on upgrades.
 
 ## Share validated configuration
@@ -122,39 +134,56 @@ import { it } from "@effect/vitest"
 import { Config, ConfigProvider, Context, Effect, Layer, Redacted, Schema } from "effect"
 import { expect } from "vitest"
 
+const invalidSetting = (key: string) =>
+  Config.orElse(() =>
+    Config.fail(new ConfigProvider.SourceError({ message: `Invalid configuration: ${key}` }))
+  )
+
 const shared = {
-  stage: Config.Literals(["dev", "production"], "STAGE"),
-  telemetryEndpoint: Config.URL("OTEL_ENDPOINT")
+  stage: Config.Literals(["dev", "production"], "STAGE").pipe(invalidSetting("STAGE")),
+  telemetryEndpoint: Config.URL("OTEL_ENDPOINT").pipe(invalidSetting("OTEL_ENDPOINT"))
 }
+
 export const sharedSettings = Config.all(shared)
+
 const make = Config.all({
   ...shared,
-  apiKey: Config.schema(Schema.Redacted(Schema.NonEmptyString), "PAYMENT_API_KEY")
+  apiKey: Config.schema(Schema.Redacted(Schema.NonEmptyString), "PAYMENT_API_KEY").pipe(
+    invalidSetting("PAYMENT_API_KEY")
+  )
 })
 
 export class PaymentSettings extends Context.Service<PaymentSettings, Effect.Success<typeof make>>()(
   "app/payments/PaymentSettings"
 ) {
-  static readonly layer = Layer.effect(PaymentSettings, make)
+  static readonly make = make
+  static readonly layer = Layer.effect(this, this.make)
 }
 
+const using = (values: Record<string, string>) => Effect.provideService(
+  ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(values)
+)
+
 it.effect("validates service-specific configuration before startup", () =>
-  Effect.gen(function* () {
+  Effect.gen(function* checkSettings() {
     const env = { STAGE: "dev", OTEL_ENDPOINT: "https://telemetry.example.test" }
-    const using = (values: Record<string, string>) => Effect.provideService(
-      ConfigProvider.ConfigProvider, ConfigProvider.fromUnknown(values)
-    )
+
     const boot = Effect.provide(PaymentSettings, PaymentSettings.layer)
     expect((yield* sharedSettings.pipe(using(env))).stage).toBe("dev")
-    expect(yield* Effect.isFailure(boot.pipe(using(env)))).toBe(true)
     const configured = { ...env, PAYMENT_API_KEY: "private-fixture" }
-    for (const invalid of [
-      { ...configured, STAGE: "typo" },
-      { ...configured, OTEL_ENDPOINT: "malformed" },
-      { ...configured, PAYMENT_API_KEY: "" }
-    ]) {
-      expect(yield* Effect.isFailure(boot.pipe(using(invalid)))).toBe(true)
+
+    for (const [key, invalid] of [
+      ["PAYMENT_API_KEY", env],
+      ["STAGE", { ...configured, STAGE: "private-stage" }],
+      ["OTEL_ENDPOINT", { ...configured, OTEL_ENDPOINT: "private-url" }],
+      ["PAYMENT_API_KEY", { ...configured, PAYMENT_API_KEY: "" }]
+    ] as const) {
+      const failure = yield* Effect.flip(boot.pipe(using(invalid)))
+      expect(String(failure)).toContain(key)
+      expect(String(failure)).not.toContain("private-")
+      expect(JSON.stringify(failure)).not.toContain("private-")
     }
+
     const settings = yield* boot.pipe(using(configured))
     expect(Redacted.isRedacted(settings.apiKey)).toBe(true)
     expect(JSON.stringify(settings)).not.toContain(configured.PAYMENT_API_KEY)
@@ -165,7 +194,8 @@ Resolve the package recipe at startup or against a deployment-specific
 `ConfigProvider`. Unrelated services can consume the shared recipe without
 requesting the payment key. An invalid stage, URL or required credential must
 fail startup for its owner. A broad fallback can conceal malformed values.
-Keep credentials redacted until the adapter uses them.
+Keep credentials redacted until the adapter uses them. See [configuration
+masking](./config.md#secret-injection-and-error-masking) for provider errors.
 
 ## Give a repeated failure one HTTP representation
 
@@ -173,16 +203,22 @@ Use this when a typed failure has one stable HTTP meaning across routes.
 For a raw router, implement the response protocol on an HTTP-facing error.
 For a schema-declared API, specify the endpoint error and its status so
 typed clients and the generated API specification use the same contract. The
-HTTP API and response protocol shown here are marked unstable in Effect 4.1.7.
+HTTP API and response protocol shown here are marked unstable in Effect 4.2.1.
 
-```ts test unstable=effect/http/HttpServerRespondable#Respondable,effect/http/HttpServerRespondable#symbol,effect/http/HttpServerRespondable#toResponse,effect/http/HttpServerResponse#HttpServerResponse,effect/http/HttpBody#HttpBodyError,effect/http/HttpServerResponse#schemaJson,effect/http/HttpServerResponse#toWeb,effect/http-api/HttpApiEndpoint#get,effect/http-api/HttpApi#make,effect/http-api/HttpApiGroup#make,effect/http-api/OpenApi#fromApi
+```ts test
 import { it } from "@effect/vitest"
-import { Effect, Schema } from "effect"
-import { HttpBody, HttpServerRespondable, HttpServerResponse } from "effect/http"
+import { Effect, Redacted, Schema } from "effect"
+import type { HttpBody } from "effect/http"
+import { HttpServerRespondable, HttpServerResponse } from "effect/http"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, OpenApi } from "effect/http-api"
 import { expect } from "vitest"
 
+class InvalidResponse extends Schema.TaggedError<InvalidResponse, {
+  readonly brand: unique symbol
+}>()("InvalidResponse", { cause: Schema.Redacted(Schema.Unknown) }) {}
+
 const missingStatus = 404
+
 export class InvoiceMissing extends Schema.TaggedError<InvoiceMissing, {
   readonly brand: unique symbol
 }>()(
@@ -202,12 +238,18 @@ export const getInvoice = HttpApiEndpoint.get("getInvoice", "/invoices/:id", {
 })
 
 it.effect("serves and documents the missing-invoice response", () =>
-  Effect.gen(function* () {
+  Effect.gen(function* checkResponse() {
     const failure = new InvoiceMissing({ id: "i1" })
     const response = yield* HttpServerRespondable.toResponse(failure)
     const wire = HttpServerResponse.toWeb(response)
     expect(wire.status).toBe(404)
-    expect(yield* Effect.promise(() => wire.json())).toEqual({ _tag: "InvoiceMissing", id: "i1" })
+
+    const body = yield* Effect.tryPromise({
+      try: wire.json.bind(wire),
+      catch: (cause) => InvalidResponse.make({ cause: Redacted.make(cause) })
+    })
+
+    expect(body).toEqual(yield* Schema.encodeEffect(InvoiceMissing)(failure))
     const api = HttpApi.make("test").add(HttpApiGroup.make("invoices").add(getInvoice))
     const operation = OpenApi.fromApi(api).paths["/invoices/{id}"]?.get
     expect(operation?.responses[wire.status]).toBeDefined()

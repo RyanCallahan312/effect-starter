@@ -1,0 +1,131 @@
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+
+import type { PlopTypes } from "@turbo/gen";
+import * as Schema from "effect/Schema";
+
+const readAnswer = Schema.decodeUnknownSync(Schema.optional(Schema.String));
+
+const readWorkspace = Schema.decodeUnknownSync(
+  Schema.Struct({
+    turbo: Schema.Struct({ paths: Schema.Struct({ root: Schema.String }) }),
+  })
+);
+
+const input = (name: string, message: string, defaultValue?: string) => ({
+  name,
+  message,
+  type: "input",
+  default: defaultValue,
+});
+
+const provider = input(
+  "secretProvider",
+  "Secret provider (proton-pass or env)"
+);
+
+const description = input("description", "Project or package description");
+
+export default function configure(plop: PlopTypes.NodePlopAPI) {
+  const interactive = !process.argv.some((arg) =>
+    /^(?:--args|-a)(?:=|$)/u.test(arg)
+  );
+
+  const register = (
+    name: string,
+    summary: string,
+    prompts: ReturnType<typeof input>[]
+  ) => {
+    plop.setGenerator(name, {
+      description: summary,
+      prompts: prompts.map((field) => ({ ...field, when: interactive })),
+      actions: [
+        (answers) => {
+          const required = prompts.flatMap((field) =>
+            field.default === undefined ? [field.name] : []
+          );
+
+          const missing = required.filter(
+            (key) => (readAnswer(answers[key]) ?? "").trim() === ""
+          );
+
+          if (missing.length > 0) {
+            throw new Error(
+              `Expected ${name} --args ${required.join(" ")}; missing: ${missing.join(", ")}`
+            );
+          }
+
+          const fields = prompts.map((field) => [
+            field.name,
+            readAnswer(answers[field.name]) ?? field.default,
+          ]);
+
+          // Run outside Turbo's temporary CJS bundle so Bun and native formatters
+          // resolve from the workspace, including on Windows.
+          const repoRoot = readWorkspace(answers).turbo.paths.root;
+
+          const runtime = "bun" in process.versions ? process.execPath : "bun";
+
+          const result = spawnSync(
+            runtime,
+            [path.join(repoRoot, "turbo/generators/generate.ts"), name],
+            {
+              cwd: repoRoot,
+              encoding: "utf-8",
+              input: JSON.stringify(Object.fromEntries(fields)),
+            }
+          );
+
+          if (result.error) {
+            throw result.error;
+          }
+
+          if (result.status !== 0) {
+            throw new Error(
+              result.stderr.trim() || `Failed to generate ${name}`
+            );
+          }
+
+          return result.stdout.trim();
+        },
+      ],
+    });
+  };
+
+  register(
+    "init",
+    "Name the project and scope its testing and tooling packages",
+    [
+      input("projectName", "Project slug"),
+      input("scope", "npm scope (including @)"),
+      description,
+    ]
+  );
+  register("package", "Create a workspace package", [
+    input("name", "Package slug"),
+    input("kind", "Kind (library or app)"),
+    description,
+  ]);
+  register("slice", "Add a vertical Effect slice", [
+    input("packageDir", "Existing package directory"),
+    input("name", "Slice slug"),
+    input("entity", "PascalCase entity name"),
+  ]);
+  register("infra", "Add an Alchemy Cloudflare deployment", [
+    input("appSlug", "Application slug (up to 32 characters)"),
+    input("domain", "Apex domain"),
+    input("profile", "Cloudflare profile"),
+    provider,
+  ]);
+  register("env", "Add Varlock and an Effect configuration boundary", [
+    input("packageDir", "Existing package directory"),
+    provider,
+    input("vaultName", "Example Proton Pass vault", "My App"),
+  ]);
+  register("mutation", "Add Stryker mutation testing", [
+    input("breakThreshold", "Break threshold (0–100)", "90"),
+  ]);
+  register("oracles", "Add @tanstack/oracles verification for a package", [
+    input("packageDir", "Existing package directory"),
+  ]);
+}

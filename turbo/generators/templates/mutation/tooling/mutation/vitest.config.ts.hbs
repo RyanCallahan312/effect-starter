@@ -1,0 +1,142 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+import { Option, Schema } from "effect";
+import { escape as escapeRegExp } from "effect/RegExp";
+import { defineConfig } from "vitest/config";
+
+import { discoverPackages, resolveScope } from "./scopes.ts";
+
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+const ExportTarget = Schema.Union([
+  Schema.String,
+  Schema.Record(Schema.String, Schema.Unknown),
+]);
+
+const Manifest = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    exports: Schema.optional(Schema.Record(Schema.String, ExportTarget)),
+  })
+);
+
+const isString = Schema.is(Schema.String);
+
+const extractTargetPath = (
+  target: typeof ExportTarget.Type
+): string | undefined => {
+  if (isString(target)) {
+    return target;
+  }
+
+  for (const key of ["bun", "development", "import", "default"] as const) {
+    const candidate = target[key];
+
+    if (isString(candidate)) {
+      return candidate;
+    }
+  }
+
+  return undefined;
+};
+
+const resolveSourceFile = (
+  pkgDir: string,
+  target: typeof ExportTarget.Type
+): string | undefined => {
+  const raw = extractTargetPath(target);
+
+  if (raw === undefined || raw === "" || raw.includes("*")) {
+    return undefined;
+  }
+
+  const normalized = raw.replace(/^\.\//u, "");
+
+  if (normalized.startsWith("src/") || normalized.startsWith("support/")) {
+    const direct = path.resolve(pkgDir, normalized);
+
+    return existsSync(direct) ? direct : undefined;
+  }
+
+  if (!normalized.startsWith("dist/")) {
+    return undefined;
+  }
+
+  const withoutExt = normalized
+    .slice("dist/".length)
+    .replace(/\.(?:m?js|cjs)$/u, "");
+
+  for (const source of ["src", "support"] as const) {
+    for (const ext of [".ts", ".tsx", ".mts"] as const) {
+      const candidate = path.resolve(pkgDir, source, `${withoutExt}${ext}`);
+
+      if (existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  return undefined;
+};
+
+// Cross-package suites normally load built package exports. Point workspace
+// exports directly at src/ or support/ so tests exercise mutated sources in Stryker's sandbox.
+const buildAliases = (packages: readonly string[]) => {
+  const aliases: { readonly find: RegExp; readonly replacement: string }[] = [];
+
+  for (const pkgRelDir of packages) {
+    const pkgDir = path.resolve(repoRoot, pkgRelDir);
+
+    const manifest = Schema.decodeOption(Manifest)(
+      readFileSync(path.join(pkgDir, "package.json"), "utf-8")
+    );
+
+    if (Option.isNone(manifest) || !manifest.value.exports) {
+      continue;
+    }
+
+    for (const [subpath, target] of Object.entries(manifest.value.exports)) {
+      const replacement = resolveSourceFile(pkgDir, target);
+
+      if (replacement === undefined) {
+        continue;
+      }
+
+      const specifier =
+        subpath === "."
+          ? manifest.value.name
+          : `${manifest.value.name}/${subpath.replace(/^\.\//u, "")}`;
+
+      aliases.push({
+        find: new RegExp(`^${escapeRegExp(specifier)}$`, "u"),
+        replacement,
+      });
+    }
+  }
+
+  return aliases;
+};
+
+const packages = discoverPackages(repoRoot, true);
+
+const targets = resolveScope(
+  packages.filter((dir) => dir !== "packages/testing"),
+  process.env["MUTATION_SCOPE"]?.trim()
+);
+
+export default defineConfig({
+  envDir: false,
+  resolve: {
+    alias: buildAliases(packages),
+  },
+  test: {
+    env: {
+      ALCHEMY_DIR: ".cache/alchemy-test",
+      ALCHEMY_HOME: ".cache/alchemy-test/home",
+    },
+    setupFiles: ["packages/testing/support/setup.ts"],
+    include: targets.map((dir) => `${dir}/test/**/*.test.ts`),
+    testTimeout: 30_000,
+  },
+});

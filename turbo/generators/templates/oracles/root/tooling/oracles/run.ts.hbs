@@ -1,0 +1,87 @@
+import { BunServices } from "@effect/platform-bun";
+import {
+  Console,
+  Effect,
+  FileSystem,
+  Path,
+  Runtime,
+  Schema,
+} from "effect";
+
+import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import { runOracleChild } from "./gaps.ts";
+
+class OracleTestFailed extends Schema.TaggedError<
+  OracleTestFailed,
+  { readonly brand: unique symbol }
+>()("OracleTestFailed", { message: Schema.String }) {
+  override readonly [Runtime.errorExitCode] = 1;
+}
+
+const main = Effect.fn("OracleTests.main")(function* main(
+  bun: string,
+  extraArgs: readonly string[]
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const root = path.resolve(import.meta.dirname, "../..");
+
+  const configs = yield* fs.glob(
+    ["apps/*/vitest.oracle.config.ts", "packages/*/vitest.oracle.config.ts"],
+    { root }
+  );
+
+  if (configs.length === 0) {
+    yield* Console.log(
+      "test:oracles: no vitest.oracle.config.ts files found under apps/* or packages/*."
+    );
+  }
+
+  const suites: string[] = [];
+
+  for (const config of configs.toSorted()) {
+    const pkg = path.dirname(config);
+    const cwd = path.resolve(root, pkg);
+    const files = yield* fs.glob("test/**/*.oracle.ts", { root: cwd });
+
+    if (files.length === 0) {
+      yield* Console.log(
+        `test:oracles: skipping ${pkg}: no test/**/*.oracle.ts files found.`
+      );
+      continue;
+    }
+
+    suites.push(pkg);
+  }
+
+  if (suites.length === 0) {
+    return yield* Effect.void;
+  }
+
+  return yield* Effect.gen(function* runSuites() {
+    for (const pkg of suites) {
+      const code = yield* runOracleChild(
+        bun,
+        ["run", "--silent", "strict-vitest", "--config", "vitest.oracle.config.ts", ...extraArgs],
+        path.resolve(root, pkg)
+      );
+
+      if (code !== 0) {
+        return yield* new OracleTestFailed({
+          message: `test:oracles: ${pkg} failed (exit ${code}).`,
+        });
+      }
+    }
+
+    return yield* Effect.void;
+  }).pipe(Effect.provide(NodeRuntime.layer));
+});
+
+if (import.meta.main) {
+  runMainStderr(
+    main(process.execPath, Bun.argv.slice(2)).pipe(
+      Effect.provide(BunServices.layer)
+    )
+  );
+}

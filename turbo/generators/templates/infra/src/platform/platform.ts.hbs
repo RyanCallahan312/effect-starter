@@ -1,0 +1,94 @@
+import { Context, Effect, Layer, Redacted, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { CommandError, ScriptFailed } from "#platform/command";
+
+const make = Effect.gen(function* make() {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const run = Effect.fn("Command.runScript")(function* runScript(
+    args: readonly string[],
+    env?: ChildProcess.CommandOptions["env"]
+  ) {
+    const child = ChildProcess.make(process.execPath, ["run", ...args], {
+      env,
+      extendEnv: true,
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+
+    const code = yield* spawner.exitCode(child).pipe(
+      Effect.mapError(
+        (cause) =>
+          new CommandError({
+            command: "bun",
+            cause: Redacted.make(cause),
+            message: "Could not start the Bun script.",
+          })
+      )
+    );
+
+    if (code !== 0) {
+      return yield* new ScriptFailed({ code });
+    }
+
+    return yield* Effect.void;
+  });
+
+  // Safety: A failed command can write plausible output containing credentials.
+  const read = Effect.fn("Command.read")(
+    function* read(
+      command: string,
+      args: readonly string[],
+      env?: ChildProcess.CommandOptions["env"]
+    ) {
+      const child = yield* spawner.spawn(
+        ChildProcess.make(command, args, {
+          env,
+          extendEnv: true,
+          stdin: "ignore",
+          stderr: "ignore",
+        })
+      );
+
+      const [stdout, exitCode] = yield* Effect.all(
+        [child.stdout.pipe(Stream.decodeText(), Stream.mkString), child.exitCode],
+        { concurrency: "unbounded" }
+      );
+
+      if (exitCode !== 0) {
+        return yield* new CommandError({
+          command,
+          exitCode,
+          message: `${command} exited with code ${exitCode}.`,
+        });
+      }
+
+      return stdout.trim();
+    },
+    Effect.scoped,
+    (effect, command) =>
+      effect.pipe(
+        Effect.catchTag("PlatformError", (cause) =>
+          Effect.fail(
+            new CommandError({
+              command,
+              cause: Redacted.make(cause),
+              message: `Could not run ${command}.`,
+            })
+          )
+        )
+      )
+  );
+
+  return { run, read };
+});
+
+export class Commands extends Context.Service<
+  Commands,
+  Effect.Success<typeof make>
+>()("{{packageName}}/Commands") {
+  static readonly make = make;
+  static readonly layer = Layer.effect(this, this.make);
+}

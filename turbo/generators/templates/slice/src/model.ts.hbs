@@ -1,0 +1,15 @@
+import { Schema } from "effect";
+
+export class {{entity}} extends Schema.Class<
+  {{entity}},
+  { readonly brand: unique symbol }
+>("{{packageName}}/{{entity}}")({
+  name: Schema.NonEmptyString,
+}) {}
+
+export class Invalid{{entity}} extends Schema.TaggedError<
+  Invalid{{entity}},
+  { readonly brand: unique symbol }
+>()("Invalid{{entity}}", {
+  cause: Schema.Redacted(Schema.Unknown),
+}) {}

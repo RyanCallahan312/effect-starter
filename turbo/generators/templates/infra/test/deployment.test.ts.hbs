@@ -1,0 +1,124 @@
+import { layer } from "@effect/vitest";
+import { Effect } from "effect";
+import { Digest } from "effect/crypto";
+import { expect } from "vitest";
+
+import { GatewayVerifier, SmokeError } from "../src/deployment/smoke.ts";
+import {
+  InvalidStage,
+  previewStage,
+  stackName,
+  targetFor,
+} from "../src/deployment/target.ts";
+import { httpFixture } from "./support/http-fixture.ts";
+
+const loginRedirect = (hostname: string) =>
+  Response.redirect(
+    `https://team.cloudflareaccess.com/cdn-cgi/access/login/${hostname}`
+  );
+
+layer(Digest.layerWebCrypto)((test) => {
+  test.effect(
+    "isolates permanent stages and branch previews by hostname and Worker",
+    () =>
+      Effect.gen(function* isolate() {
+        const prod = yield* targetFor("production");
+        const staging = yield* targetFor("staging");
+        const preview = yield* targetFor(yield* previewStage("feature-foo"));
+        expect(prod.hostname).toBe("{{appSlug}}.{{domain}}");
+        expect(staging.hostname).toBe(
+          "staging-{{appSlug}}.{{domain}}"
+        );
+        expect(preview.hostname).toBe(
+          "feature-foo-preview-{{appSlug}}.{{domain}}"
+        );
+        expect(prod.worker).toBe("{{appSlug}}-production");
+        expect(staging.worker).toBe("{{appSlug}}-staging");
+        expect(preview.worker).toBe("{{appSlug}}-preview-feature-foo");
+      })
+  );
+
+  test.effect(
+    "an invalid stage yields a recoverable diagnostic without echoing the supplied value",
+    () =>
+      Effect.gen(function* privateStage() {
+        const input = "preview-branch/private-stage-value";
+
+        const failure = yield* Effect.flip(targetFor(input));
+
+        expect(failure).toBeInstanceOf(InvalidStage);
+        expect(failure.message).toContain("bun run plan:preview");
+        expect(failure.message).not.toContain(input);
+        expect(JSON.stringify(failure)).not.toContain(input);
+      })
+  );
+
+  test.effect("fits the longest preview and hashes longer labels", () =>
+    Effect.gen(function* previewBoundary() {
+      expect(yield* previewStage("a/b")).toBe("preview-a-b--c14cddc033f6");
+      const longest = "r".repeat(63 - stackName.length - "-preview-".length);
+      const exact = yield* targetFor(yield* previewStage(longest));
+      expect(exact.hostname).toBe(
+        `${longest}-preview-{{appSlug}}.{{domain}}`
+      );
+      expect(exact.worker).toHaveLength(63);
+
+      const longer = yield* targetFor(yield* previewStage(`${longest}a`));
+      const other = yield* targetFor(yield* previewStage(`${longest}b`));
+      expect(longer.hostname.split(".")[0]).toHaveLength(63);
+      expect(longer.worker).toHaveLength(63);
+      expect(longer.hostname).not.toBe(other.hostname);
+      yield* Effect.flip(targetFor(`preview-${longest}a`));
+    })
+  );
+
+  test.effect(
+    "checks public health and Access redirects without following them",
+    () =>
+      Effect.gen(function* smokeChecks() {
+        const staging = yield* targetFor("staging");
+        const prod = yield* targetFor("production");
+        const preview = yield* targetFor("preview-features");
+
+        const requests: string[] = [];
+
+        const check = (target: typeof staging, response: Response) =>
+          GatewayVerifier.make.pipe(
+            Effect.flatMap(({ smoke }) => smoke(target)),
+            Effect.provide(
+              httpFixture((request) => {
+                requests.push(
+                  `${request.method} ${new URL(request.url).pathname}`
+                );
+                expect(request.redirect).toBe("manual");
+
+                return response;
+              })
+            )
+          );
+
+        yield* check(staging, loginRedirect(staging.hostname));
+        expect(requests).toEqual(["GET /health", "GET /"]);
+        yield* check(preview, loginRedirect(preview.hostname));
+        yield* check(prod, Response.json({ ok: true }));
+        expect(requests).toEqual([
+          "GET /health",
+          "GET /",
+          "GET /health",
+          "GET /",
+          "GET /health",
+        ]);
+
+        for (const attempt of [
+          check(prod, loginRedirect(prod.hostname)),
+          check(prod, Response.json({ ok: false })),
+          check(prod, Response.json({ ok: true }, { status: 201 })),
+          check(prod, Response.json({ ok: true }, { status: 503 })),
+          check(staging, Response.json({ ok: true })),
+          check(preview, loginRedirect(staging.hostname)),
+        ]) {
+          expect(yield* Effect.flip(attempt)).toBeInstanceOf(SmokeError);
+        }
+      })
+  );
+});

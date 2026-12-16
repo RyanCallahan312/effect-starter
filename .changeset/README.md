@@ -1,8 +1,10 @@
 # Changesets
 
-This repository uses [Changesets](https://github.com/changesets/changesets) for manual versioning and npm publishing across `packages/*`. Nothing publishes automatically on push.
+This repository uses [Changesets](https://github.com/changesets/changesets) for versioning and Git tags, and Bun for publishing to npm from `packages/*`. Nothing publishes automatically on push.
 
-Configuration lives in [`config.json`](config.json): `baseBranch` is `main`, `access` is `public`, `commit` is `false` (all commits are manual), `updateInternalDependencies` is `patch`, and changelogs use `@changesets/cli/changelog`.
+Configuration lives in [`.changeset/config.json`](config.json): `baseBranch` is `main`, `access` is `public`, `commit` is `false` (all commits are manual), `updateInternalDependencies` is `patch`, and changelogs use `@changesets/cli/changelog`.
+
+`bun run release` uses the configured `access` (`public` or `restricted`) by default. An explicit `--access` flag overrides it for that run. For example, `bun run release --dry-run --access=restricted` previews a restricted release.
 
 ## Authoring
 
@@ -21,7 +23,7 @@ Skip creating a changeset for internal-only changes (root tooling, CI, or privat
 Inspect queued changesets and planned version bumps against `main` without modifying files:
 
 ```sh
-bunx changeset status --since=main
+bun run changeset status --since=main
 ```
 
 ## Versioning
@@ -43,12 +45,13 @@ Before committing the version bump:
 
 ## Publishing
 
-Optionally inspect the packed tarball for each package being released (for example, `npm pack --dry-run` inside the package directory).
+Optionally inspect the packed tarball for each package being released (for example, `bun pm pack --dry-run` inside the package directory).
 
-Authenticate with npm (`npm login`), then publish from the repository root:
+Configure Bun’s npm registry credentials, then verify and publish from the repository root:
 
 ```sh
+bun run check
 bun run release
 ```
 
-`bun run release` runs `bun run check && bun run build && changeset publish`. Changesets publishes only packages whose current version is not yet on npm and creates git tags for the released versions. Push the commits and tags to `main` after publishing.
+The [release script](../tooling/src/commands/release.ts) (`bun run release`) builds the workspace and runs `bun publish --recursive` to publish eligible versions. Bun resolves `catalog:` and `workspace:` ranges in the published tarballs. After publishing, `bun run changeset git-tag` creates the Git tags. Push the commits and tags to `main` after publishing.

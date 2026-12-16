@@ -1,0 +1,146 @@
+import nodePath from "node:path";
+
+import { BunServices } from "@effect/platform-bun";
+import {
+  Config,
+  Effect,
+  Layer,
+  Path,
+  Redacted,
+  Runtime,
+  Schema,
+} from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+
+const OracleCommand = Schema.Literals(["oracle-gaps", "oracle-replay"]);
+
+class OracleFailed extends Schema.TaggedError<
+  OracleFailed,
+  { readonly brand: unique symbol }
+>()("OracleFailed", { command: OracleCommand, code: Schema.Int }) {
+  override readonly [Runtime.errorReported] = false;
+
+  override get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+}
+
+class OracleResolutionFailed extends Schema.TaggedError<
+  OracleResolutionFailed,
+  { readonly brand: unique symbol }
+>()("OracleResolutionFailed", {
+  manifest: Schema.String,
+  cause: Schema.Redacted(Schema.Unknown),
+}) {}
+
+const resolveManifest = (manifest: string) =>
+  Effect.try({
+    try: () => import.meta.resolve(manifest),
+    catch: (cause) =>
+      new OracleResolutionFailed({ manifest, cause: Redacted.make(cause) }),
+  });
+
+export const gapArgs = (args: readonly string[]) => {
+  const oracleConfig = args.some((arg, index) => {
+    const value = arg.startsWith("--config=")
+      ? arg.slice("--config=".length)
+      : arg;
+
+    return (
+      (arg.startsWith("--config=") || args[index - 1] === "--config") &&
+      nodePath.win32.basename(value) === "vitest.oracle.config.ts"
+    );
+  });
+
+  return oracleConfig &&
+    !args.some((arg) => arg === "--tsconfig" || arg.startsWith("--tsconfig="))
+    ? [...args, "--tsconfig", "tsconfig.test.json"]
+    : args;
+};
+
+const main = Effect.fn("Oracle.main")(function* main(
+  command: typeof OracleCommand.Type,
+  input: readonly string[]
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const path = yield* Path.Path;
+
+  const manifest = yield* resolveManifest("@tanstack/oracles/package.json");
+
+  const cli = yield* path.fromFileUrl(
+    new URL(`${command}/index.mjs`, manifest)
+  );
+
+  const { node, nodeChildEnv } = yield* NodeRuntime;
+  const env = nodeChildEnv();
+  const args = command === "oracle-gaps" ? gapArgs(input) : input;
+
+  // oracle-gaps resolves Vite from each linked workspace. Bun's isolated
+  // linker exposes it beside Vitest instead, in Vitest's dependency directory.
+  if (command === "oracle-gaps") {
+    const vitest = yield* resolveManifest("vitest/package.json");
+
+    const modules = yield* path.fromFileUrl(new URL("../", vitest));
+
+    const existing = yield* Config.String("NODE_PATH").pipe(
+      Config.withDefault("")
+    );
+
+    env["NODE_PATH"] = [modules, existing]
+      .filter(Boolean)
+      .join(nodePath.delimiter);
+  }
+
+  const child = ChildProcess.make(node, [cli, ...args], {
+    env,
+    extendEnv: true,
+    stdin: "inherit",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+
+  const code = yield* spawner.exitCode(child);
+
+  if (code !== 0) {
+    return yield* new OracleFailed({ command, code });
+  }
+
+  return yield* Effect.void;
+});
+
+// Keep Bun as the script runner, but give its Node subprocesses the same
+// executable search path and platform preload as oracle-gaps and replay.
+export const runOracleChild = Effect.fn("Oracle.runChild")(
+  function* runOracleChild(bun: string, args: readonly string[], cwd: string) {
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const { nodeChildEnv } = yield* NodeRuntime;
+
+    return yield* spawner.exitCode(
+      ChildProcess.make(bun, args, {
+        cwd,
+        env: nodeChildEnv(),
+        extendEnv: true,
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      })
+    );
+  }
+);
+
+export const runOracle = (command: typeof OracleCommand.Type) => {
+  runMainStderr(
+    main(command, Bun.argv.slice(2)).pipe(
+      Effect.provide(
+        NodeRuntime.layer.pipe(Layer.provideMerge(BunServices.layer))
+      )
+    )
+  );
+};
+
+if (import.meta.main) {
+  runOracle("oracle-gaps");
+}

@@ -1,0 +1,18 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { ConfigProvider, Layer } from "effect";
+
+export { gatewayDomain } from "#cloudflare/access";
+
+export { checkHostname } from "#cloudflare/host";
+
+export { isAccessLogin } from "#cloudflare/login";
+
+// Why: Scope the profile override to Cloudflare, not the caller or stack.
+export const cloudflare: ReturnType<typeof Cloudflare.providers> = Cloudflare.providers().pipe(
+  Layer.provide(
+    ConfigProvider.layerAdd(
+      ConfigProvider.fromUnknown({ ALCHEMY_PROFILE: "{{profile}}" }),
+      { asPrimary: true }
+    )
+  )
+);

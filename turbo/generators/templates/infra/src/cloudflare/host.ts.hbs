@@ -1,0 +1,54 @@
+import { CloudflareEnvironment } from "@alchemy.run/cloudflare";
+import * as workers from "@distilled.cloud/cloudflare/workers";
+import * as zones from "@distilled.cloud/cloudflare/zones";
+import { Effect, Schema } from "effect";
+
+import { guardHostname, HostnameError, isBindingList } from "#cloudflare/binding";
+import type { Target } from "#deployment/target";
+import { zoneName } from "#deployment/target";
+
+const isActiveZone = Schema.is(Schema.Struct({
+  name: Schema.Literal(zoneName),
+  status: Schema.Literal("active"),
+  paused: Schema.optional(Schema.Literal(false)),
+  account: Schema.Struct({ id: Schema.NonEmptyString }),
+}));
+
+export const checkHostname = Effect.fn("Cloudflare.checkHostname")(
+  function* check(target: Target) {
+    const { accountId } = yield* yield* CloudflareEnvironment;
+
+    const { result } = yield* zones
+      .listZones({
+        name: zoneName,
+        status: "active",
+      })
+      .pipe(
+        Effect.timeout("15 seconds"),
+        Effect.mapError(
+          HostnameError.wrap(`Could not list Cloudflare zones for ${zoneName}.`)
+        )
+      );
+
+    if (!result?.some((zone) => isActiveZone(zone) && zone.account.id === accountId)) {
+      return yield* new HostnameError({
+        message: `Expected an active ${zoneName} zone in the configured Cloudflare account.`,
+      });
+    }
+
+    const domains = yield* workers.listDomains({ accountId }).pipe(
+      Effect.timeout("15 seconds"),
+      Effect.mapError(
+        HostnameError.wrap(`Could not list domains for ${target.worker}.`)
+      )
+    );
+
+    if (!isBindingList(domains.result)) {
+      return yield* new HostnameError({
+        message: `Could not read Worker bindings for ${target.hostname}.`,
+      });
+    }
+
+    return yield* guardHostname(target, domains.result);
+  }
+);

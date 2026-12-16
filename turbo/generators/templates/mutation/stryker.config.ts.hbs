@@ -1,0 +1,97 @@
+/// <reference types="bun" />
+
+import { availableParallelism } from "node:os";
+
+import { defineConfig } from "@systemfsoftware/stryker-js/config";
+
+import { discoverPackages, resolveScope } from "./tooling/mutation/scopes.ts";
+
+const scopes = discoverPackages(import.meta.dirname);
+const scope = process.env["MUTATION_SCOPE"]?.trim() || undefined;
+const matchedScopes = resolveScope(scopes, scope);
+
+if (scope !== undefined && matchedScopes.length === 0) {
+  throw new Error(
+    `Unknown MUTATION_SCOPE "${scope}". Available: ${scopes.join(", ")}`
+  );
+}
+
+if (scope !== undefined && matchedScopes.length > 1) {
+  throw new Error(
+    `Ambiguous MUTATION_SCOPE "${scope}". Specify one of: ${matchedScopes.join(", ")}`
+  );
+}
+
+const mutate = matchedScopes.flatMap((dir) => [
+  `${dir}/src/**/*.ts`,
+  `!${dir}/src/**/*.d.ts`,
+]);
+
+const canonicalScope = scope === undefined ? undefined : matchedScopes[0];
+const scopeSlug = canonicalScope?.replaceAll("/", "-");
+
+const reportDir =
+  canonicalScope === undefined
+    ? "reports/mutation"
+    : `reports/mutation/${canonicalScope}`;
+
+const defaultConcurrency = Math.max(
+  2,
+  Math.min(4, Math.floor(availableParallelism() / 4))
+);
+
+export default defineConfig(({ isCi }) => ({
+  // Why: In-process Vitest threads keep local loops fast and avoid Windows
+  // child-process console overhead; CI uses standard Vitest workers.
+  testRunner: {
+    plugin: "@systemfsoftware/stryker-js-vitest-runner",
+    options: isCi
+      ? { configFile: "tooling/mutation/vitest.config.ts", related: false }
+      : {
+          configFile: "tooling/mutation/vitest.config.ts",
+          pool: "threads",
+          related: false,
+        },
+  },
+  checkers: [
+    {
+      plugin: "@systemfsoftware/stryker-js-typescript-checker",
+    },
+  ],
+  plugins: [
+    "@systemfsoftware/stryker-js-vitest-runner",
+    "@systemfsoftware/stryker-js-typescript-checker",
+  ],
+  mutate,
+  ignorePatterns: [
+    "/.agents",
+    "/.codex",
+    ".env*",
+    ".dev.vars*",
+    ".wrangler",
+    "*.pem",
+    "*.key",
+    ".cache",
+    ".turbo",
+    ".alchemy",
+    "/.stryker-tmp",
+    "dist",
+    "coverage",
+    "/mutants.out*",
+    "/reports",
+  ],
+  concurrency: defaultConcurrency,
+  incremental: !isCi,
+  incrementalFile:
+    scopeSlug === undefined
+      ? "reports/stryker-incremental.json"
+      : `reports/stryker-incremental-${scopeSlug}.json`,
+  reporters: ["clear-text", "progress", "html", "json"],
+  htmlReporter: { fileName: `${reportDir}/mutation.html` },
+  jsonReporter: { fileName: `${reportDir}/mutation.json` },
+  thresholds: {
+    high: Math.max(95, {{breakThreshold}}),
+    low: {{breakThreshold}},
+    break: {{breakThreshold}},
+  },
+}));

@@ -1,0 +1,22 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": false,
+    "allowJs": true,
+    "incremental": false,
+    "noEmit": true,
+    "rootDir": "..",
+    "lib": ["ES2024"],
+    "types": ["bun"],
+    "allowImportingTsExtensions": true,
+    "rewriteRelativeImportExtensions": false
+  },
+  "include": [
+    "./**/*.ts",
+    "./**/*.mts",
+    "./**/*.mjs",
+    "../turbo/generators/**/*.ts",
+    "../oxlint.config.ts",
+    "../oxfmt.config.ts"
+  ]
+}

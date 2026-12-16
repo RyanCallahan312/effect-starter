@@ -1,9 +1,25 @@
-# HTTP Clients
+# HTTP Clients and Servers
 
-Read this only for outgoing HTTP from Effect code. Use `effect/http`; verify
-imports and Layer requirements against installed 4.1.7 source.
+## Choose a server
 
-## Choose
+- **Bun apps in `apps/*`:** use `HttpRouter` from `effect/http` for direct
+  routes or `HttpApi` from `effect/http-api` for schema-defined endpoints,
+  typed clients and OpenAPI. Compose routes with `HttpRouter.serve`, provide
+  `BunHttpServer.layer({ port })` from `@effect/platform-bun`, and launch
+  the server layer at the app entrypoint. (`@effect/platform-bun@4.2.1` defaults
+  to `idleTimeout: 0`, disabling the idle timeout. For public servers, set an
+  explicit `idleTimeout` or use a proxy that enforces one.)
+- **Cloudflare Workers:** build the handler once, then export its `handler`
+  as `fetch`. The web adapter is
+  `HttpRouter.toWebHandler(HttpRouter.addAll(routes), { disableLogger: true, routerConfig: FindMyWay.strictConfig, middleware })`.
+  Use that outer middleware for observation. For response policy, merge a
+  global `HttpRouter.middleware` layer with the routes before conversion, as in
+  the [Worker template](../../../../turbo/generators/templates/infra/src/cloudflare/worker.ts.hbs).
+  Reject unsupported methods with 405 and an `Allow` header before dispatch
+  (HEAD otherwise falls back to GET). Map `RouteNotFound` to 404. Set
+  `Cache-Control: no-store` on both responses.
+
+## Choose a client
 
 - Use `HttpClient` for Effect application and provider boundaries. Construct an
   immutable request, attach headers/auth, execute it, classify its status, then
@@ -16,11 +32,18 @@ imports and Layer requirements against installed 4.1.7 source.
 - Use `HttpClient.filterStatusOk` or `HttpClientResponse.filterStatusOk` only
   when non-2xx means failure for this operation. Classify provider-specific
   statuses explicitly otherwise.
-- Use `HttpClient.retryTransient` for an idempotent request with its standard
-  transient policy. Use operation-level retry when idempotency or retryability
-  depends on a typed provider error.
-- Use `HttpClient.withRateLimiter` when provider rate-limit headers should pace
-  the whole client; provide its required `RateLimiter` as runtime wiring.
+- Use `HttpClient.retryTransient` only for idempotent requests. Without a retry
+  count or schedule, it defaults to `Schedule.forever`. Always pass a bound:
+  `HttpClient.retryTransient({ times: 3 })` or a bounded schedule. Honoring
+  `Retry-After` may also require a separate delay cap or an overall
+  `Effect.timeout` deadline. Retry at the operation level when a typed provider
+  error determines whether a retry is safe.
+- To pace the whole client, import `RateLimiter` from `effect/persistence` and
+  capture `const limiter = yield* RateLimiter.RateLimiter` in the client layer.
+  Apply `HttpClient.withRateLimiter({ limiter, window, limit, key, times })`.
+  Set `times` to a finite non-negative integer to bound automatic `429` retries
+  (unlimited by default; `0` disables them). Provide `RateLimiter.layer` and
+  its backing store at the runtime boundary.
 
 ## Rules
 

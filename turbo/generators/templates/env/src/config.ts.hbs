@@ -1,0 +1,41 @@
+import { Config, ConfigProvider, Context, Effect, Layer, Schema } from "effect";
+
+const AppEnvironment = Schema.Literals(["development", "test", "production"]);
+
+export class AppConfig extends Schema.Class<
+  AppConfig,
+  { readonly brand: unique symbol }
+>("{{packageName}}/AppConfig")({
+  environment: AppEnvironment,
+  secret: Schema.Option(Schema.Redacted(Schema.String)),
+}) {}
+
+const invalidSetting = (key: string) =>
+  Config.orElse(() =>
+    Config.fail(
+      new ConfigProvider.SourceError({
+        message: `Invalid configuration: ${key}`,
+      })
+    )
+  );
+
+export const loadConfig = Effect.gen(function* readSettings() {
+  const environment = yield* Config.schema(AppEnvironment, "APP_ENV").pipe(
+    Config.withDefault("development"),
+    invalidSetting("APP_ENV")
+  );
+
+  const secret = yield* Config.option(Config.Redacted("APP_SECRET")).pipe(
+    invalidSetting("APP_SECRET")
+  );
+
+  return AppConfig.make({ environment, secret });
+}).pipe(Effect.withSpan("{{packageName}}/loadConfig"));
+
+export class AppConfigService extends Context.Service<
+  AppConfigService,
+  AppConfig
+>()("{{packageName}}/AppConfigService") {
+  static readonly make = loadConfig;
+  static readonly layer = Layer.effect(this, this.make);
+}

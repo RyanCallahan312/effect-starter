@@ -1,0 +1,56 @@
+import * as Cloudflare from "@alchemy.run/cloudflare";
+import { Config, ConfigProvider, Effect, Redacted, Schema } from "effect";
+
+import type { Target } from "#deployment/target";
+
+const Email = Schema.String.check(
+  Schema.isPattern(/^[^@\s,;*]+@[^@\s,;*]+\.[^@\s,;*]+$/u)
+);
+
+const emailKey = "{{envPrefix}}_ACCESS_EMAIL";
+const idpKey = "{{envPrefix}}_ACCESS_IDP_ID";
+
+const invalidSetting = (key: string) =>
+  Config.orElse(() =>
+    Config.fail(
+      new ConfigProvider.SourceError({
+        message: `Invalid configuration: ${key}`,
+      })
+    )
+  );
+
+// Safety: The deployer's identity must never select who can enter the stage.
+export const gatewayDomain = Effect.fn("Cloudflare.gatewayDomain")(
+  function* domain(target: Target) {
+    if (target.isProduction) {
+      return target.hostname;
+    }
+
+    const email = yield* Config.schema(Schema.Redacted(Email), emailKey).pipe(
+      invalidSetting(emailKey)
+    );
+
+    const pin = yield* Config.schema(
+      Schema.Redacted(Schema.String.check(Schema.isUUID())),
+      idpKey
+    ).pipe(invalidSetting(idpKey));
+
+    const application = yield* Cloudflare.Access.Application("Access", {
+      type: "self_hosted",
+      name: `{{appSlug}} ${target.stage}`,
+      domain: target.hostname,
+      appLauncherVisible: false,
+      allowedIdps: [Redacted.value(pin)],
+      policies: [
+        {
+          name: "{{appSlug}} owner",
+          decision: "allow",
+          include: [{ email: Redacted.value(email) }],
+        },
+      ],
+    });
+
+    // Invariant: The domain depends on Access so it is created last and removed first.
+    return application.domain;
+  }
+);

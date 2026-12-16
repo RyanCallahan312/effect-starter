@@ -1,0 +1,20 @@
+export const isAccessLogin = (
+  hostname: string,
+  status: number,
+  location: string | undefined
+) => {
+  if (status !== 302 || location === undefined || !URL.canParse(location)) {
+    return false;
+  }
+
+  const url = new URL(location);
+
+  return (
+    url.protocol === "https:" &&
+    url.username === "" &&
+    url.password === "" &&
+    url.port === "" &&
+    url.hostname.endsWith(".cloudflareaccess.com") &&
+    url.pathname === `/cdn-cgi/access/login/${hostname}`
+  );
+};

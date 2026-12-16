@@ -1,0 +1,64 @@
+diff --git a/dist/worker.mjs b/dist/worker.mjs
+index 541e49836f7fa73ceaa85df9884a4feb88c0a7ec..d6469d8f422b600ac2b717e49736bbd1d48542d2 100644
+--- a/dist/worker.mjs
++++ b/dist/worker.mjs
+@@ -65908,10 +65908,14 @@ const isSkippedMode = (mode) => match$6(fromNullishOr(mode), {
+ 	onNone: () => false,
+ 	onSome: (present) => SKIPPED_MODES[present] === true
+ });
+-const stripProjectRoot = (file, projectRoot) => match$1(file.startsWith(projectRoot), {
+-	onTrue: () => file.slice(projectRoot.length),
+-	onFalse: () => file
+-});
++const stripProjectRoot = (file, projectRoot) => {
++	const normalizedFile = file.replaceAll("\\", "/");
++	const normalizedRoot = projectRoot.replaceAll("\\", "/");
++	return match$1(normalizedFile.startsWith(normalizedRoot), {
++		onTrue: () => normalizedFile.slice(normalizedRoot.length),
++		onFalse: () => normalizedFile
++	});
++};
+ const projectRelativePath = (file) => file.replace(/^[/\\]+/, "").replaceAll("\\", "/");
+ const projectRelativeId = (id, projectRoot) => {
+ 	const hash = id.indexOf("#");
+@@ -66058,7 +66062,7 @@ const canonicalFileNameOf = decodeOption(Mutant_exports.CanonicalFileName);
+ const canonicalOf = (path) => getOrElse$1(canonicalFileNameOf(path), () => path);
+ const normalizeTestId = (id, projectRoot, pathService) => {
+ 	const { file, name } = fromTestId(id);
+-	return canonicalOf(pathService.relative(projectRoot, file)) + "#" + name;
++	return canonicalOf(pathService.relative(projectRoot, file).replaceAll("\\", "/")) + "#" + name;
+ };
+ /** Coverage keyed by project-relative test ids, as the report expects it. */
+ const normalizeCoverage = (rawCoverage, projectRoot, pathService) => ({
+@@ -66091,19 +66095,19 @@ const VITEST_ERROR_CODES = Object.freeze({ FILES_NOT_FOUND: "VITEST_FILES_NOT_FO
+ /** Vitest matches related files against absolute module ids, and only resolves them when the config is first built. */
+ const relatedFilesOf = (relatedValue, relatedFiles, projectRoot, pathService) => match$1(relatedValue !== false, {
+ 	onFalse: () => void 0,
+-	onTrue: () => getOrUndefined$1(map$9(fromNullishOr(relatedFiles), (files) => files.map((file) => canonicalOf(pathService.resolve(projectRoot, file)))))
++	onTrue: () => getOrUndefined$1(map$9(fromNullishOr(relatedFiles), (files) => files.map((file) => canonicalOf(pathService.resolve(projectRoot, file).replaceAll("\\", "/")))))
+ });
+ /** A run limited to specific test ids starts exactly those files under a name pattern. */
+ const testIdPlan = (testIds, projectRoot, pathService) => map$9(filter$1(fromNullishOr(testIds), (ids) => ids.length > 0), (ids) => ({
+ 	testNamePattern: new RegExp(ids.map((id) => RegExp.escape(fromTestId(id).name)).join("|")),
+-	testFiles: ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file))
++	testFiles: ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file).replaceAll("\\", "/"))
+ }));
+ const runFilterPlan = (filter, projectRoot, pathService) => {
+ 	const plan = testIdPlan(filter.testIds, projectRoot, pathService);
+ 	return {
+ 		testNamePattern: getOrUndefined$1(map$9(plan, (value) => value.testNamePattern)),
+ 		testFiles: match$6(plan, {
+-			onNone: () => getOrUndefined$1(map$9(fromNullishOr(filter.testFiles), (files) => [...files])),
++			onNone: () => getOrUndefined$1(map$9(fromNullishOr(filter.testFiles), (files) => files.map((file) => file.replaceAll("\\", "/")))),
+ 			onSome: (value) => value.testFiles
+ 		})
+ 	};
+@@ -66182,7 +66186,7 @@ const make = fn(SpanTaxonomy_exports.Spans.vitestRunnerMake.name)(function* (inp
+ 			order: filterFiles,
+ 			priority: match$1(filterFiles.length > 0, {
+ 				onTrue: () => [],
+-				onFalse: () => getOrElse$1(map$9(fromNullishOr(filter.priorKillerTestIds), (ids) => ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file))), () => [])
++				onFalse: () => getOrElse$1(map$9(fromNullishOr(filter.priorKillerTestIds), (ids) => ids.map((id) => pathService.resolve(projectRoot, fromTestId(id).file).replaceAll("\\", "/"))), () => [])
+ 			})
+ 		};
+ 		yield* applyRunFilter(self, {

@@ -1,0 +1,51 @@
+import { Effect, Layer, Schema } from "effect";
+import type { HttpServerError } from "effect/http";
+import {
+  FindMyWay,
+  HttpRouter,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
+
+const isGet = Schema.is(Schema.Literal("GET"));
+const headers = { "cache-control": "no-store" };
+const healthy = HttpServerResponse.json({ ok: true }, { headers });
+const missing = HttpServerResponse.empty({ status: 404, headers });
+
+const methodNotAllowed = HttpServerResponse.empty({
+  status: 405,
+  headers: { ...headers, allow: "GET" },
+});
+
+const policy = HttpRouter.middleware<{
+  readonly handles: HttpServerError.HttpServerError;
+}>()(
+  (route) =>
+    Effect.gen(function* enforcePolicy() {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+
+      // Why: The router otherwise falls back to GET for HEAD requests.
+      if (!isGet(request.method)) {
+        return methodNotAllowed;
+      }
+
+      return yield* route.pipe(
+        Effect.catchReason("HttpServerError", "RouteNotFound", () =>
+          Effect.succeed(missing)
+        )
+      );
+    }),
+  { global: true }
+);
+
+const routes = HttpRouter.addAll([
+  HttpRouter.route("GET", "/", healthy),
+  HttpRouter.route("GET", "/health", healthy),
+]);
+
+const app = HttpRouter.toWebHandler(Layer.merge(routes, policy), {
+  disableLogger: true,
+  routerConfig: FindMyWay.strictConfig,
+});
+
+export default { fetch: app.handler };

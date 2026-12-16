@@ -1,0 +1,22 @@
+import { Effect } from "effect";
+
+import { Commands } from "#platform/platform";
+
+export const prepare = Effect.fn("Verification.prepare")(function* prepare(
+  force: boolean
+) {
+  const { run, read } = yield* Commands;
+  const root = yield* read("git", ["rev-parse", "--show-toplevel"]);
+
+  yield* run(
+    force ? ["--cwd", root, "build", "--force"] : ["--cwd", root, "build"]
+  );
+
+  return root;
+});
+
+export const verify = Effect.fn("Verification.verify")(function* verify() {
+  const { run } = yield* Commands;
+  const root = yield* prepare(true);
+  yield* run(["--cwd", root, "check"], { TURBO_FORCE: "true" });
+});
