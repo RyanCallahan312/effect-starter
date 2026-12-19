@@ -1,12 +1,22 @@
-import { Console, Effect, FileSystem, Path, Schema } from "effect";
+import { Console, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { ChildProcess } from "effect/process";
 
 import { childOutput } from "#runtime/child-output";
 
-const Access = Schema.Literals(["public", "restricted"]);
+export const AccessSchema = Schema.Literals(["public", "restricted"]);
+
+export type Access = typeof AccessSchema.Type;
+
+export const ReleaseOptionsSchema = Schema.Struct({
+  dryRun: Schema.Boolean,
+  access: Schema.Option(AccessSchema),
+  tag: Schema.Option(Schema.String),
+});
+
+export type ReleaseOptions = typeof ReleaseOptionsSchema.Type;
 
 const decodeChangeset = Schema.decodeEffect(
-  Schema.fromJsonString(Schema.Struct({ access: Access }))
+  Schema.fromJsonString(Schema.Struct({ access: AccessSchema }))
 );
 
 export const tagArguments = ["run", "changeset", "git-tag"] as const;
@@ -27,55 +37,47 @@ const publishableDirectories = Effect.gen(function* publishableDirectories() {
   const path = yield* Path.Path;
   const directories: string[] = [];
 
-  for (const parent of ["apps", "packages"]) {
-    if (!(yield* fs.exists(parent))) {
-      continue;
-    }
+  const files = yield* fs.glob([
+    "apps/*/package.json",
+    "packages/*/package.json",
+  ]);
 
-    for (const entry of (yield* fs.readDirectory(parent)).toSorted()) {
-      const directory = path.resolve(parent, entry);
-      const file = path.join(directory, "package.json");
+  for (const file of files.toSorted()) {
+    const manifest = yield* decodeManifest(yield* fs.readFileString(file));
 
-      if (yield* fs.exists(file)) {
-        const manifest = yield* decodeManifest(yield* fs.readFileString(file));
-
-        if (manifest.private !== true) {
-          directories.push(directory);
-        }
-      }
+    if (manifest.private !== true) {
+      directories.push(path.resolve(path.dirname(file)));
     }
   }
 
   return directories;
 });
 
-// Bun's recursive publisher checks versions against the registry and orders
-// dependencies. Preview each public package separately to avoid registry I/O.
 export const publishArguments = (
-  args: readonly string[],
-  access: typeof Access.Type
-) => {
-  const flags = args.filter(
-    (arg) => arg !== "--dry-run" && arg !== "--recursive" && arg !== "-r"
-  );
+  options: ReleaseOptions,
+  defaultAccess: Access
+): string[] => {
+  const args = ["publish", options.dryRun ? "--dry-run" : "--recursive"];
 
-  if (!flags.some((arg) => arg === "--access" || arg.startsWith("--access="))) {
-    flags.push("--access", access);
+  if (Option.isSome(options.tag)) {
+    args.push("--tag", options.tag.value);
   }
 
-  return [
-    "publish",
-    args.includes("--dry-run") ? "--dry-run" : "--recursive",
-    ...flags,
-  ];
+  args.push(
+    "--access",
+    Option.getOrElse(options.access, () => defaultAccess)
+  );
+
+  return args;
 };
 
 const runBun = Effect.fn("Release.runBun")(function* runBun(
   args: readonly string[],
-  cwd: string
+  cwd: string,
+  dryRun?: boolean
 ) {
   // Compat: Bun requires an auth token even for local, non-publishing previews.
-  const env = args.includes("--dry-run") ? { NPM_CONFIG_TOKEN: "dry-run" } : {};
+  const env = dryRun === true ? { NPM_CONFIG_TOKEN: "dry-run" } : {};
 
   const { code, stdout, stderr } = yield* childOutput(
     ChildProcess.make(process.execPath, args, {
@@ -86,9 +88,9 @@ const runBun = Effect.fn("Release.runBun")(function* runBun(
     })
   );
 
-  if (code !== 0) {
-    return yield* new ReleaseFailed({ message: `${stdout}${stderr}` });
-  }
+  yield* code === 0
+    ? Effect.void
+    : new ReleaseFailed({ message: `${stdout}${stderr}` });
 
   if (stdout.trim() !== "") {
     yield* Console.log(stdout.trimEnd());
@@ -97,12 +99,10 @@ const runBun = Effect.fn("Release.runBun")(function* runBun(
   if (stderr.trim() !== "") {
     yield* Console.error(stderr.trimEnd());
   }
-
-  return yield* Effect.void;
 });
 
 export const release = Effect.fn("Release.main")(function* release(
-  args: readonly string[]
+  options: ReleaseOptions
 ) {
   const directories = yield* publishableDirectories;
 
@@ -118,11 +118,11 @@ export const release = Effect.fn("Release.main")(function* release(
     yield* fs.readFileString(".changeset/config.json")
   );
 
-  const command = publishArguments(args, access);
+  const command = publishArguments(options, access);
 
-  if (args.includes("--dry-run")) {
+  if (options.dryRun) {
     for (const directory of directories) {
-      yield* runBun(command, directory);
+      yield* runBun(command, directory, options.dryRun);
     }
 
     return;

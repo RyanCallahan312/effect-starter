@@ -1,4 +1,4 @@
-import { BunRuntime } from "@effect/platform-bun";
+import * as BunRuntime from "@effect/platform-bun/BunRuntime";
 import { Cause, Effect, Logger, Runtime } from "effect";
 
 // Why: runMain's default reporter runs after the local logger context is restored.

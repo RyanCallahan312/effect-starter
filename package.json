@@ -21,7 +21,6 @@
     "check:effect-skill": "turbo run skill:docs skill:examples skill:tests",
     "boundaries": "turbo boundaries",
     "check": "turbo run lint typecheck skill:docs skill:examples skill:tests && bun run boundaries && bun run test",
-    "worktree:warm": "bun tooling/bootstrap/warm-worktree.ts",
     "changeset": "changeset",
     "version-packages": "changeset version",
     "release": "bun run build && tooling release",
@@ -38,6 +37,7 @@
     "@turbo/gen": "catalog:tooling",
     "@types/bun": "catalog:typescript",
     "effect": "catalog:effect",
+    "oxc-parser": "catalog:quality",
     "oxfmt": "catalog:quality",
     "oxlint": "catalog:quality",
     "oxlint-tsgolint": "catalog:quality",
@@ -59,6 +59,7 @@
     },
     "quality": {
       "@rc312/oxlint-rules": "0.4.0",
+      "oxc-parser": "0.150.0",
       "oxfmt": "0.82.0",
       "oxlint": "1.97.0",
       "ultracite": "8.3.2",

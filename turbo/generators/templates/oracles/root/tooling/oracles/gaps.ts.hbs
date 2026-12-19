@@ -111,26 +111,6 @@ const main = Effect.fn("Oracle.main")(function* main(
   return yield* Effect.void;
 });
 
-// Keep Bun as the script runner, but give its Node subprocesses the same
-// executable search path and platform preload as oracle-gaps and replay.
-export const runOracleChild = Effect.fn("Oracle.runChild")(
-  function* runOracleChild(bun: string, args: readonly string[], cwd: string) {
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-    const { nodeChildEnv } = yield* NodeRuntime;
-
-    return yield* spawner.exitCode(
-      ChildProcess.make(bun, args, {
-        cwd,
-        env: nodeChildEnv(),
-        extendEnv: true,
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
-      })
-    );
-  }
-);
-
 export const runOracle = (command: typeof OracleCommand.Type) => {
   runMainStderr(
     main(command, Bun.argv.slice(2)).pipe(

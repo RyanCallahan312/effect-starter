@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
 import { BunServices } from "@effect/platform-bun";
-import { Console, Effect, Option, Path, Runtime } from "effect";
+import { Console, Effect, Option, Path, Runtime, Schema, Stdio } from "effect";
 import { ChildProcess } from "effect/process";
-import * as Schema from "effect/Schema";
 
 import { childOutput } from "#runtime/child-output";
 import { runMainStderr } from "#runtime/runtime-stderr";
@@ -13,7 +12,7 @@ const decodeReport = Schema.decodeUnknownOption(VitestReport, {
 });
 
 export const validateVitest = (
-  status: number | null,
+  status: number,
   stdout: string,
   stderr: string
 ): readonly string[] => {
@@ -171,25 +170,31 @@ export const runVitest = Effect.fn("Vitest.run")(function* runVitest(
 
   if (errors.length > 0) {
     return yield* new VitestFailed({
-      message: [...errors, report, result.stderr].join("\n"),
+      message: [...errors, report, result.stderr].filter(Boolean).join("\n"),
     });
   }
 
   return yield* Console.log(`Vitest passed cleanly: ${report.trim()}`);
 });
 
-export const main = (
-  args: readonly string[],
-  env?: Readonly<Record<string, string>>,
-  root?: URL
-) =>
-  runVitest(args, env, root).pipe(
-    Effect.provide(BunServices.layer),
-    Effect.tapErrorTag("VitestFailed", (failure) =>
-      Console.error(failure.message)
+export const runVitestCli = Effect.fn("Vitest.cli")(
+  function* runVitestCli(
+    prefixArgs: readonly string[],
+    env?: Readonly<Record<string, string>>,
+    root?: URL
+  ) {
+    const stdio = yield* Stdio.Stdio;
+
+    return yield* runVitest([...prefixArgs, ...(yield* stdio.args)], env, root);
+  },
+  (effect) =>
+    effect.pipe(
+      Effect.tapErrorTag("VitestFailed", (failure) =>
+        Console.error(failure.message)
+      )
     )
-  );
+);
 
 if (import.meta.main) {
-  runMainStderr(main(Bun.argv.slice(2)));
+  runMainStderr(runVitestCli([]).pipe(Effect.provide(BunServices.layer)));
 }

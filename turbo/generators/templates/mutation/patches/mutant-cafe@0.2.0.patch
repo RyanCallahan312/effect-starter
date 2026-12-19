@@ -1,0 +1,44 @@
+diff --git a/dist/bin.js b/dist/bin.js
+index d141c5ee7d7693cce458cacff8c6c7632f0c41c4..53ed1c06ac7a26d6fcd29ee5db4ea2deb50e2146 100644
+--- a/dist/bin.js
++++ b/dist/bin.js
+@@ -1653,4 +1653,6 @@
+ // packages/runner/src/Scratch.ts
++import { symlink as createLink } from "node:fs/promises";
++import { systemError as linkError } from "effect/PlatformError";
+ import * as Effect3 from "effect/Effect";
+ import * as Console from "effect/Console";
+ import * as FileSystem from "effect/FileSystem";
+@@ -1890,10 +1892,22 @@ var ScratchLive = Layer2.effect(Scratch, Effect3.gen(function* () {
+         ),
+         (dir2) => fs.remove(dir2, { recursive: true, force: true }).pipe(Effect3.interruptible, Effect3.timeout(3e4), Effect3.catch((error3) => Console.warn(`Warning: scratch removal did not complete within its cleanup budget: ${error3.message}`, { path: dir2 })))
+       );
++      const link = (target, destination, original = target) => Effect3.gen(function* () {
++        if (process.platform !== "win32") return yield* fs.symlink(target, destination);
++        // Workspace targets may not exist in the scratch tree until later in the copy.
++        if ((yield* fs.stat(original)).type === "File") return yield* fs.copyFile(original, destination);
++        yield* Effect3.tryPromise({
++          try: () => createLink(target, destination, "junction"),
++          catch: (cause) => linkError({
++            _tag: cause.code === "ENOENT" ? "NotFound" : cause.code === "EEXIST" ? "AlreadyExists" : cause.code === "EPERM" || cause.code === "EACCES" ? "PermissionDenied" : "Unknown",
++            module: "FileSystem", method: "symlink", pathOrDescriptor: destination, cause, description: cause.message
++          })
++        });
++      });
+       const copy = (from, to, ancestors, filter = true, ignored = false) => Effect3.gen(function* () {
+         if (unreadable.has(from)) return;
+         if (linked.has(from) && !selected?.has(from)) {
+-          yield* fs.symlink(from, to);
++          yield* link(from, to);
+           return;
+         }
+         const real = yield* fs.realPath(from);
+@@ -1925,7 +1939,7 @@ var ScratchLive = Layer2.effect(Scratch, Effect3.gen(function* () {
+                     const realDependency = yield* fs.realPath(dependency);
+                     const rel = path.relative(copyRoot, realDependency);
+                     const inside = rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel) && !rel.split(path.sep).includes("node_modules") && (!selected || selected.has(realDependency) || directories?.has(realDependency));
+-                    yield* fs.symlink(inside ? path.join(temp, rel) : realDependency, destination);
++                    yield* link(inside ? path.join(temp, rel) : realDependency, destination, realDependency);
+                   }).pipe(skipVanished(dependency, destination), skipUnreadable(dependency, destination, ignored2));
+                 }
+               });

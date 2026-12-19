@@ -1,16 +1,12 @@
-import assert from "node:assert/strict";
-import { existsSync, globSync, readdirSync, readFileSync } from "node:fs";
-import path from "node:path";
-
 import { BunServices } from "@effect/platform-bun";
-import { describe, it, test } from "@effect/vitest";
-import { Effect, Schema } from "effect";
+import { expect, layer } from "@effect/vitest";
+import { Effect, FileSystem, Path, Schema, Stream } from "effect";
 
 import toolsConfig from "../vitest.config.ts";
 import skillConfig from "../vitest.skill.config.ts";
-import { repoRoot, runChecked } from "./helpers.ts";
+import { parseToml, repoRoot, runChecked } from "./helpers.ts";
 
-const PackageJsonSchema = Schema.fromJsonString(
+const PackageSchema = Schema.fromJsonString(
   Schema.Struct({
     catalogs: Schema.optional(
       Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.String))
@@ -25,263 +21,386 @@ const PackageJsonSchema = Schema.fromJsonString(
   })
 );
 
-const TurboJsonSchema = Schema.fromJsonString(
+const decodePackage = Schema.decodeEffect(PackageSchema);
+
+const resolveCatalogSpec = (
+  manifest: typeof PackageSchema.Type,
+  name: string,
+  spec: string
+) =>
+  spec.startsWith("catalog:")
+    ? manifest.catalogs?.[spec.slice("catalog:".length)]?.[name]
+    : spec;
+
+const decodeTurbo = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      tasks: Schema.Record(Schema.String, Schema.Struct({})),
+    })
+  )
+);
+
+const decodeBunfig = Schema.decodeUnknownEffect(
   Schema.Struct({
-    tasks: Schema.Record(Schema.String, Schema.Struct({})),
+    env: Schema.Boolean,
+    install: Schema.Struct({
+      auto: Schema.String,
+      exact: Schema.Boolean,
+      linker: Schema.String,
+    }),
   })
 );
 
-const readPackage = (file: string) =>
-  Schema.decodeSync(PackageJsonSchema)(readFileSync(file, "utf-8"));
+const decodeMise = Schema.decodeUnknownEffect(
+  Schema.Struct({ tools: Schema.Struct({ bun: Schema.String }) })
+);
 
-describe("repository doc and metadata contracts", () => {
-  const rootManifest = readPackage(path.join(repoRoot, "package.json"));
+const docs = ["README.md", "AGENTS.md", ".changeset/README.md"] as const;
 
-  const docs = ["README.md", "AGENTS.md", ".changeset/README.md"];
+const readPackage = Effect.fn("DocContract.readPackage")(function* readPackage(
+  file: string
+) {
+  const fs = yield* FileSystem.FileSystem;
 
-  const workspacePackages = globSync(
-    (rootManifest.workspaces ?? []).map((glob) => `${glob}/package.json`),
-    { cwd: repoRoot }
-  ).map((file) => readPackage(path.join(repoRoot, file)));
+  return yield* decodePackage(yield* fs.readFileString(file));
+});
 
-  test("every turbo.json task resolves to a root or workspace script", () => {
-    const turbo = Schema.decodeSync(TurboJsonSchema)(
-      readFileSync(path.join(repoRoot, "turbo.json"), "utf-8")
-    );
+const readRootManifest = Effect.fn("DocContract.readRootManifest")(
+  function* readRootManifest() {
+    const path = yield* Path.Path;
+    const root = yield* repoRoot();
 
-    const rootScripts = new Set(Object.keys(rootManifest.scripts ?? {}));
+    return yield* readPackage(path.join(root, "package.json"));
+  }
+);
 
-    const workspaceScripts = new Set(
-      workspacePackages.flatMap((pkg) =>
-        Object.keys(pkg.scripts ?? {}).flatMap((script) => [
-          script,
-          `${pkg.name}#${script}`,
-        ])
-      )
-    );
+layer(BunServices.layer, { excludeTestServices: true })(
+  "repository doc and metadata contracts",
+  (it) => {
+    it.effect(
+      "every turbo.json task resolves to a root or workspace script",
+      () =>
+        Effect.gen(function* checkTurboTasks() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+          const rootManifest = yield* readRootManifest();
 
-    for (const task of Object.keys(turbo.tasks)) {
-      if (task.startsWith("//#")) {
-        const script = task.slice("//#".length);
-        assert.ok(
-          rootScripts.has(script),
-          `turbo.json root task "${task}" is missing from root package.json scripts`
-        );
-      } else {
-        assert.ok(
-          workspaceScripts.has(task),
-          `turbo.json task "${task}" is missing from workspace package scripts`
-        );
-      }
-    }
-  });
-
-  test("documented bun run commands resolve to real scripts or installed bins", () => {
-    const rootScripts = new Set(Object.keys(rootManifest.scripts ?? {}));
-    const binDir = path.join(repoRoot, "node_modules/.bin");
-    const bins = new Set(existsSync(binDir) ? readdirSync(binDir) : []);
-
-    for (const doc of docs) {
-      const text = readFileSync(path.join(repoRoot, doc), "utf-8");
-
-      assert.doesNotMatch(
-        text,
-        /\bbun run changeset tag\b/u,
-        `${doc}: use bun run changeset git-tag to create Git tags`
-      );
-
-      const documentsVarlock = /\bbun run gen (?:env|infra)\b/u.test(text);
-
-      for (const match of text.matchAll(
-        /\bbun run (?:--cwd (?<cwd>[\w./-]+) )?(?<script>[\w:.-]+)/gu
-      )) {
-        const cwd = match.groups?.["cwd"];
-        const script = match.groups?.["script"];
-
-        if (script === undefined || script.startsWith("-")) {
-          continue;
-        }
-
-        if (cwd !== undefined) {
-          const pkg = readPackage(path.join(repoRoot, cwd, "package.json"));
-          assert.ok(
-            (pkg.scripts?.[script] ?? "").length > 0,
-            `${doc}: missing ${script} script in ${cwd}`
+          const manifestPaths = yield* fs.glob(
+            (rootManifest.workspaces ?? []).map(
+              (glob) => `${glob}/package.json`
+            ),
+            { root }
           );
-          continue;
+
+          const workspacePackages = yield* Effect.forEach(
+            manifestPaths,
+            (file) => readPackage(path.join(root, file)),
+            { concurrency: "unbounded" }
+          );
+
+          const turbo = yield* decodeTurbo(
+            yield* fs.readFileString(path.join(root, "turbo.json"))
+          );
+
+          const rootScripts = new Set(Object.keys(rootManifest.scripts ?? {}));
+
+          const workspaceScripts = new Set(
+            workspacePackages.flatMap((pkg) =>
+              Object.keys(pkg.scripts ?? {}).flatMap((script) => [
+                script,
+                `${pkg.name}#${script}`,
+              ])
+            )
+          );
+
+          for (const task of Object.keys(turbo.tasks)) {
+            if (task.startsWith("//#")) {
+              const script = task.slice("//#".length);
+              expect(
+                rootScripts.has(script),
+                `turbo.json root task "${task}" is missing from root package.json scripts`
+              ).toBe(true);
+            } else {
+              expect(
+                workspaceScripts.has(task),
+                `turbo.json task "${task}" is missing from workspace package scripts`
+              ).toBe(true);
+            }
+          }
+        })
+    );
+
+    it.effect(
+      "documented bun run commands resolve to real scripts or installed bins",
+      () =>
+        Effect.gen(function* checkDocumentedCommands() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+          const rootManifest = yield* readRootManifest();
+          const rootScripts = new Set(Object.keys(rootManifest.scripts ?? {}));
+          const binDir = path.join(root, "node_modules/.bin");
+
+          const bins = new Set(
+            (yield* fs.exists(binDir)) ? yield* fs.readDirectory(binDir) : []
+          );
+
+          for (const doc of docs) {
+            const text = yield* fs
+              .stream(path.join(root, doc))
+              .pipe(Stream.decodeText(), Stream.mkString);
+
+            expect(
+              text,
+              `${doc}: use bun run changeset git-tag to create Git tags`
+            ).not.toMatch(/\bbun run changeset tag\b/u);
+
+            const documentsVarlock = /\bbun run gen (?:env|infra)\b/u.test(
+              text
+            );
+
+            for (const match of text.matchAll(
+              /\bbun run (?:--cwd (?<cwd>[\w./-]+) )?(?<script>[\w:.-]+)/gu
+            )) {
+              const cwd = match.groups?.["cwd"];
+              const script = match.groups?.["script"];
+
+              if (script === undefined || script.startsWith("-")) {
+                continue;
+              }
+
+              if (cwd !== undefined) {
+                const pkg = yield* readPackage(
+                  path.join(root, cwd, "package.json")
+                );
+
+                expect(
+                  (pkg.scripts?.[script] ?? "").length > 0,
+                  `${doc}: missing ${script} script in ${cwd}`
+                ).toBe(true);
+                continue;
+              }
+
+              expect(
+                rootScripts.has(script) ||
+                  (documentsVarlock &&
+                    (script === "env:check" || script === "env:run")) ||
+                  bins.has(script) ||
+                  (process.platform === "win32" &&
+                    (bins.has(`${script}.exe`) || bins.has(`${script}.cmd`))),
+                `${doc} references "bun run ${script}", which is not in root scripts or node_modules/.bin`
+              ).toBe(true);
+            }
+          }
+        })
+    );
+
+    it.effect(
+      "relative Markdown links and heading anchors in root docs resolve",
+      () =>
+        Effect.gen(function* checkDocs() {
+          const result = yield* runChecked("bun", [
+            ".agents/skills/effect-ts/scripts/check-links.ts",
+            ...docs,
+          ]);
+
+          expect(result.stderr).toBe("");
+          expect(result.stdout).toMatch(/all relative markdown links resolve/u);
+        })
+    );
+
+    it.effect("Effect skill documentation matches the workspace pins", () =>
+      Effect.gen(function* checkSkillPins() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* repoRoot();
+        const rootManifest = yield* readRootManifest();
+        const skill = path.join(root, ".agents/skills/effect-ts");
+
+        const versions = yield* fs.readFileString(
+          path.join(skill, "references/installed-version.md")
+        );
+
+        const overview = yield* fs.readFileString(path.join(skill, "SKILL.md"));
+        const { packageManager } = rootManifest;
+        expect(packageManager !== undefined && packageManager !== "").toBe(
+          true
+        );
+
+        if (packageManager !== undefined) {
+          expect(
+            versions.includes(packageManager),
+            `Missing pin: ${packageManager}`
+          ).toBe(true);
         }
 
-        assert.ok(
-          rootScripts.has(script) ||
-            (documentsVarlock &&
-              (script === "env:check" || script === "env:run")) ||
-            bins.has(script) ||
-            (process.platform === "win32" &&
-              (bins.has(`${script}.exe`) || bins.has(`${script}.cmd`))),
-          `${doc} references "bun run ${script}", which is not in root scripts or node_modules/.bin`
-        );
-      }
-    }
-  });
+        for (const name of [
+          "effect",
+          "@effect/platform-bun",
+          "@effect/vitest",
+          "@effect/tsgo",
+          "@rc312/oxlint-rules",
+          "oxfmt",
+          "oxlint",
+          "oxlint-tsgolint",
+          "typescript",
+          "ultracite",
+          "vitest",
+        ]) {
+          const spec = rootManifest.devDependencies?.[name];
+          expect(
+            spec !== undefined && spec !== "",
+            `root devDependencies must declare ${name}`
+          ).toBe(true);
 
-  it.live(
-    "relative Markdown links and heading anchors in root docs resolve",
-    () =>
-      Effect.gen(function* checkDocs() {
-        const result = yield* runChecked("bun", [
-          ".agents/skills/effect-ts/scripts/check-links.ts",
-          ...docs,
+          if (spec === undefined) {
+            continue;
+          }
+
+          const version = resolveCatalogSpec(rootManifest, name, spec);
+
+          expect(
+            version !== undefined && version !== "",
+            `Cannot resolve ${name} from ${spec}`
+          ).toBe(true);
+
+          if (version === undefined) {
+            continue;
+          }
+
+          const pin =
+            name === "typescript"
+              ? `TypeScript ${version}`
+              : `${name}@${version}`;
+
+          expect(
+            versions.includes(pin),
+            `installed-version.md should reference ${pin}`
+          ).toBe(true);
+
+          if (name === "effect") {
+            expect(
+              overview.includes(pin),
+              `SKILL.md should reference ${pin}`
+            ).toBe(true);
+          }
+        }
+      })
+    );
+
+    it.effect(
+      "Bun disables ambient .env loading and uses exact, isolated installs",
+      () =>
+        Effect.gen(function* checkBunfig() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+
+          const config = yield* fs.readFileString(
+            path.join(root, "bunfig.toml")
+          );
+
+          const settings = yield* decodeBunfig(yield* parseToml(config));
+
+          expect(settings.env).toBe(false);
+          expect(settings.install).toEqual({
+            auto: "disable",
+            exact: true,
+            linker: "isolated",
+          });
+        })
+    );
+
+    it.effect("tooling test runners disable ambient .env loading", () =>
+      Effect.sync(() => {
+        expect(toolsConfig.envDir).toBe(false);
+        expect(skillConfig.envDir).toBe(false);
+      })
+    );
+
+    it.effect(
+      "mise, packageManager and @types/bun pin the same Bun version",
+      () =>
+        Effect.gen(function* checkBunPins() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+          const rootManifest = yield* readRootManifest();
+
+          const { tools } = yield* decodeMise(
+            yield* parseToml(
+              yield* fs.readFileString(path.join(root, "mise.toml"))
+            )
+          );
+
+          expect(tools.bun).toMatch(/^\d+\.\d+\.\d+$/u);
+          expect(rootManifest.packageManager).toBe(`bun@${tools.bun}`);
+          const spec = rootManifest.devDependencies?.["@types/bun"];
+          expect(
+            spec !== undefined && spec !== "",
+            "root devDependencies must declare @types/bun"
+          ).toBe(true);
+
+          if (spec !== undefined) {
+            expect(resolveCatalogSpec(rootManifest, "@types/bun", spec)).toBe(
+              tools.bun
+            );
+          }
+        })
+    );
+
+    it.effect("Git ignores secrets but allows checking in .env.schema", () =>
+      Effect.gen(function* checkIgnore() {
+        const ignored = [
+          ".env",
+          ".env.local",
+          ".dev.vars",
+          ".dev.vars.local",
+          "packages/infra/.dev.vars",
+          ".wrangler/state/cache",
+          "certificate.pem",
+          "private.key",
+        ];
+
+        const result = yield* runChecked("git", [
+          "check-ignore",
+          "--no-index",
+          ...ignored,
+          ".env.schema",
+          ".dev.vars.example",
         ]);
 
-        assert.equal(result.stderr, "");
-        assert.match(result.stdout, /all relative markdown links resolve/u);
-      }).pipe(Effect.provide(BunServices.layer))
-  );
-
-  test("Effect skill documentation matches the workspace pins", () => {
-    const skill = path.join(repoRoot, ".agents/skills/effect-ts");
-
-    const versions = readFileSync(
-      path.join(skill, "references/installed-version.md"),
-      "utf-8"
-    );
-
-    const overview = readFileSync(path.join(skill, "SKILL.md"), "utf-8");
-
-    const { packageManager } = rootManifest;
-    assert.ok(packageManager !== undefined && packageManager !== "");
-    assert.ok(
-      versions.includes(packageManager),
-      `Missing pin: ${packageManager}`
-    );
-
-    for (const name of [
-      "effect",
-      "@effect/platform-bun",
-      "@effect/vitest",
-      "@effect/tsgo",
-      "@rc312/oxlint-rules",
-      "oxfmt",
-      "oxlint",
-      "oxlint-tsgolint",
-      "typescript",
-      "ultracite",
-      "vitest",
-    ]) {
-      const spec = rootManifest.devDependencies?.[name];
-      assert.ok(
-        spec !== undefined && spec !== "",
-        `root devDependencies must declare ${name}`
-      );
-
-      const version = spec.startsWith("catalog:")
-        ? rootManifest.catalogs?.[spec.slice("catalog:".length)]?.[name]
-        : spec;
-
-      assert.ok(
-        version !== undefined && version !== "",
-        `Cannot resolve ${name} from ${spec}`
-      );
-
-      const pin =
-        name === "typescript" ? `TypeScript ${version}` : `${name}@${version}`;
-
-      assert.ok(
-        versions.includes(pin),
-        `installed-version.md should reference ${pin}`
-      );
-
-      if (name === "effect") {
-        assert.ok(overview.includes(pin), `SKILL.md should reference ${pin}`);
-      }
-    }
-  });
-
-  test("Bun disables ambient .env loading and uses exact, isolated installs", () => {
-    const config = readFileSync(path.join(repoRoot, "bunfig.toml"), "utf-8");
-
-    const settings = Schema.decodeUnknownSync(
-      Schema.Struct({
-        env: Schema.Boolean,
-        install: Schema.Struct({
-          auto: Schema.String,
-          exact: Schema.Boolean,
-          linker: Schema.String,
-        }),
+        expect(result.stderr).toBe("");
+        expect(result.stdout.trim().split(/\r?\n/u)).toEqual(ignored);
       })
-    )(Bun.TOML.parse(config));
-
-    assert.equal(settings.env, false);
-    assert.deepEqual(settings.install, {
-      auto: "disable",
-      exact: true,
-      linker: "isolated",
-    });
-  });
-
-  test("tooling test runners disable ambient .env loading", () => {
-    assert.equal(toolsConfig.envDir, false);
-    assert.equal(skillConfig.envDir, false);
-  });
-
-  test("mise, packageManager and @types/bun pin the same Bun version", () => {
-    const { tools } = Schema.decodeUnknownSync(
-      Schema.Struct({ tools: Schema.Struct({ bun: Schema.String }) })
-    )(Bun.TOML.parse(readFileSync(path.join(repoRoot, "mise.toml"), "utf-8")));
-
-    assert.match(tools.bun, /^\d+\.\d+\.\d+$/u);
-    assert.equal(rootManifest.packageManager, `bun@${tools.bun}`);
-    const spec = rootManifest.devDependencies?.["@types/bun"];
-    assert.ok(
-      spec !== undefined && spec !== "",
-      "root devDependencies must declare @types/bun"
     );
-    assert.equal(
-      spec.startsWith("catalog:")
-        ? rootManifest.catalogs?.[spec.slice("catalog:".length)]?.["@types/bun"]
-        : spec,
-      tools.bun
+
+    it.effect("offline root scripts run without varlock", () =>
+      Effect.gen(function* checkOfflineScripts() {
+        const rootManifest = yield* readRootManifest();
+
+        for (const name of [
+          "check",
+          "lint",
+          "typecheck",
+          "test",
+          "build",
+          "dev",
+        ]) {
+          const script = rootManifest.scripts?.[name];
+          expect(
+            script !== undefined && script !== "",
+            `Missing root script: ${name}`
+          ).toBe(true);
+
+          if (script !== undefined) {
+            expect(script, `${name} must be runnable offline`).not.toMatch(
+              /\bvarlock\b/iu
+            );
+          }
+        }
+      })
     );
-  });
-
-  it.live("Git ignores secrets but allows checking in .env.schema", () =>
-    Effect.gen(function* checkIgnore() {
-      const ignored = [
-        ".env",
-        ".env.local",
-        ".dev.vars",
-        ".dev.vars.local",
-        "packages/infra/.dev.vars",
-        ".wrangler/state/cache",
-        "certificate.pem",
-        "private.key",
-      ];
-
-      const result = yield* runChecked("git", [
-        "check-ignore",
-        "--no-index",
-        ...ignored,
-        ".env.schema",
-        ".dev.vars.example",
-      ]);
-
-      assert.equal(result.stderr, "");
-      assert.deepEqual(result.stdout.trim().split(/\r?\n/u), ignored);
-    }).pipe(Effect.provide(BunServices.layer))
-  );
-
-  test("offline root scripts run without varlock", () => {
-    for (const name of ["check", "lint", "typecheck", "test", "build", "dev"]) {
-      const script = rootManifest.scripts?.[name];
-      assert.ok(
-        script !== undefined && script !== "",
-        `Missing root script: ${name}`
-      );
-      assert.doesNotMatch(
-        script,
-        /\bvarlock\b/iu,
-        `${name} must be runnable offline`
-      );
-    }
-  });
-});
+  }
+);

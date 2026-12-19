@@ -2,7 +2,6 @@
   "extends": "../tsconfig.base.json",
   "compilerOptions": {
     "composite": false,
-    "allowJs": true,
     "incremental": false,
     "noEmit": true,
     "rootDir": "..",
@@ -14,7 +13,6 @@
   "include": [
     "./**/*.ts",
     "./**/*.mts",
-    "./**/*.mjs",
     "../turbo/generators/**/*.ts",
     "../oxlint.config.ts",
     "../oxfmt.config.ts"

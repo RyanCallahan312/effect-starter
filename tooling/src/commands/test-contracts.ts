@@ -1,15 +1,18 @@
-import { devNull } from "node:os";
+import { BunServices } from "@effect/platform-bun";
+import { Effect } from "effect";
 
-import { main } from "#commands/run-vitest";
+import { runVitestCli } from "#commands/run-vitest";
 import { runMainStderr } from "#runtime/runtime-stderr";
 
+const devNull = process.platform === "win32" ? "\\\\.\\nul" : "/dev/null";
+
 runMainStderr(
-  main(
-    ["--config", "tooling/vitest.config.ts", ...Bun.argv.slice(2)],
+  runVitestCli(
+    ["--config", "tooling/vitest.config.ts"],
     {
       GIT_CONFIG_GLOBAL: devNull,
       GIT_CONFIG_NOSYSTEM: "1",
     },
     new URL("../../../", import.meta.url)
-  )
+  ).pipe(Effect.provide(BunServices.layer))
 );

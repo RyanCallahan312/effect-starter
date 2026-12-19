@@ -68,7 +68,6 @@ const starterScripts = new Set([
   "check:effect-skill",
   "boundaries",
   "check",
-  "worktree:warm",
   "changeset",
   "version-packages",
   "release",
@@ -85,6 +84,7 @@ const starterDependencies = new Set([
   "@turbo/gen",
   "@types/bun",
   "effect",
+  "oxc-parser",
   "oxfmt",
   "oxlint",
   "oxlint-tsgolint",
@@ -943,17 +943,17 @@ describe("offline Turborepo generators", () => {
       ".gitignore",
     ];
 
-    const mismatch = { "oxc-parser": "0.149.0" };
+    const mismatch = { "mutant-cafe": "0.1.0" };
 
     for (const [field, changes] of [
-      ["catalogs.testing.oxc-parser", { catalogs: { testing: mismatch } }],
+      ["catalogs.testing.mutant-cafe", { catalogs: { testing: mismatch } }],
       [
         `patchedDependencies.${patch}`,
         { patchedDependencies: { [patch]: "custom.patch" } },
       ],
-      ["dependencies.oxc-parser", { dependencies: mismatch }],
-      ["devDependencies.oxc-parser", { devDependencies: mismatch }],
-      ["peerDependencies.oxc-parser", { peerDependencies: mismatch }],
+      ["dependencies.mutant-cafe", { dependencies: mismatch }],
+      ["devDependencies.mutant-cafe", { devDependencies: mismatch }],
+      ["peerDependencies.mutant-cafe", { peerDependencies: mismatch }],
     ] as const) {
       repo.writeJson("package.json", { ...original, ...changes });
       const message = repo.rejectUnchanged(watched, "mutation", "90");
@@ -1495,7 +1495,6 @@ export { Invoice as InvalidReceipt, Invoice as OrderService } from "#billing/bil
       "@systemfsoftware/stryker-js-typescript-checker": "10.0.4",
       "@systemfsoftware/stryker-js-vitest-runner": "10.2.0",
       "mutant-cafe": "0.2.0",
-      "oxc-parser": "0.150.0",
     };
 
     const expectedPatches: Record<string, string> = {};
@@ -1508,17 +1507,15 @@ export { Invoice as InvalidReceipt, Invoice as OrderService } from "#billing/bil
       );
       assert.equal(pkg.catalogs?.["testing"]?.[name], version);
 
-      if (name.startsWith("@systemfsoftware/")) {
-        const key = `${name}@${version}`;
-        const patch = `patches/${key.replace("/", "%2F")}.patch`;
-        expectedPatches[key] = patch;
-        const template = `turbo/generators/templates/mutation/${patch}`;
-        assert.deepEqual(
-          readFileSync(repo.file(patch)),
-          readFileSync(path.join(root, template)),
-          patch
-        );
-      }
+      const key = `${name}@${version}`;
+      const patch = `patches/${key.replace("/", "%2F")}.patch`;
+      expectedPatches[key] = patch;
+      const template = `turbo/generators/templates/mutation/${patch}`;
+      assert.deepEqual(
+        readFileSync(repo.file(patch)),
+        readFileSync(path.join(root, template)),
+        patch
+      );
     }
 
     assert.deepEqual(pkg.patchedDependencies, expectedPatches);
@@ -1593,7 +1590,7 @@ export { Invoice as InvalidReceipt, Invoice as OrderService } from "#billing/bil
       "other-pkg@1.0.0": "patches/other-pkg@1.0.0.patch",
     };
 
-    const testing = { "oxc-parser": "0.150.0", custom: "1.0.0" };
+    const testing = { "mutant-cafe": "0.2.0", custom: "1.0.0" };
 
     const scripts = {
       "mutate:ci":
@@ -1609,7 +1606,7 @@ export { Invoice as InvalidReceipt, Invoice as OrderService } from "#billing/bil
       },
       devDependencies: {
         ...pkg.devDependencies,
-        "oxc-parser": "catalog:testing",
+        "mutant-cafe": "catalog:testing",
       },
       scripts: { ...pkg.scripts, ...scripts },
       patchedDependencies,

@@ -13,37 +13,46 @@ class SkillCheckFailed extends Schema.TaggedError<
 
 export const checkSkillDocs = Effect.fn("Tooling.checkSkillDocs")(
   function* checkSkillDocs() {
-    for (const [file, skill] of [
-      ["check-links.ts", "effect-ts"],
-      ["check-links.ts", "testing"],
-      ["verify-apis.ts", "effect-ts"],
-      ["verify-apis.ts", "testing"],
-    ] as const) {
-      const result = yield* childOutput(
-        ChildProcess.make(
-          process.execPath,
-          [`.agents/skills/effect-ts/scripts/${file}`],
-          {
-            env: {
-              EFFECT_SKILL_ROOT: `.agents/skills/${skill}`,
-            },
-            extendEnv: true,
-            stdin: "ignore",
-          }
-        )
-      );
+    const results = yield* Effect.forEach(
+      [
+        ["check-links.ts", "effect-ts"],
+        ["check-links.ts", "testing"],
+        ["verify-apis.ts", "effect-ts"],
+        ["verify-apis.ts", "testing"],
+      ] as const,
+      ([file, skill]) =>
+        childOutput(
+          ChildProcess.make(
+            process.execPath,
+            [`.agents/skills/effect-ts/scripts/${file}`],
+            {
+              env: {
+                EFFECT_SKILL_ROOT: `.agents/skills/${skill}`,
+              },
+              extendEnv: true,
+              stdin: "ignore",
+            }
+          )
+        ).pipe(Effect.map((result) => ({ file, skill, result }))),
+      { concurrency: 4 }
+    );
 
+    let failure: SkillCheckFailed | undefined;
+
+    for (const { file, skill, result } of results) {
       if (result.stdout.length > 0) {
         yield* Console.log(skill, result.stdout.trimEnd());
       }
 
       if (result.code !== 0 || result.stderr.length > 0) {
-        yield* Console.error(skill, file, result.stderr);
+        const stderr = result.stderr.trimEnd();
 
-        return yield* new SkillCheckFailed({ file, code: result.code });
+        yield* Console.error([skill, file, stderr].filter(Boolean).join(" "));
+
+        failure ??= new SkillCheckFailed({ file, code: result.code });
       }
     }
 
-    return yield* Effect.void;
+    yield* failure ?? Effect.void;
   }
 );

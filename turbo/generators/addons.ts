@@ -446,13 +446,12 @@ const Mutation = Schema.Struct({
   ),
 });
 
+// Compat: Stryker's patch reuses the workspace oxc-parser instead of experimental Node WASI.
 const mutationCatalog = {
   "@systemfsoftware/stryker-js": "23.3.0",
   "@systemfsoftware/stryker-js-typescript-checker": "10.0.4",
   "@systemfsoftware/stryker-js-vitest-runner": "10.2.0",
   "mutant-cafe": "0.2.0",
-  // Compat: the Stryker patch loads its matching native parser instead of experimental Node WASI.
-  "oxc-parser": "0.150.0",
 } as const;
 
 const mutationPatches = {
@@ -462,6 +461,7 @@ const mutationPatches = {
     "patches/@systemfsoftware%2Fstryker-js-typescript-checker@10.0.4.patch",
   "@systemfsoftware/stryker-js-vitest-runner@10.2.0":
     "patches/@systemfsoftware%2Fstryker-js-vitest-runner@10.2.0.patch",
+  "mutant-cafe@0.2.0": "patches/mutant-cafe@0.2.0.patch",
 } as const;
 
 const mutationScripts = {
@@ -590,7 +590,7 @@ const oraclesAgentsSection = `## Oracle-Owned Code (\`@tanstack/oracles\`)
 
 Use the \`.agents/skills/oracles-*\` skills (\`oracles-setup\`, \`oracles-explore\`, \`oracles-design\`, \`oracles-review\`, \`oracles-evaluate-review\`) when working on oracle files (\`{apps,packages}/*/test/**/*.oracle.ts\`) or oracle-owned \`src/\` files. Repo-specific constraints:
 
-- Use Node.js \`^24.13.1 || >=26.0.0\`.
+- Use Node.js \`^24.13.1 || >=26.0.0\` for \`oracle:gaps\`, \`oracle:gaps:changed\`, and \`oracle:replay\` (\`test:oracles\` runs on Bun).
 - Run package oracle suites with \`bun run test:oracles\` after setting \`ORACLE_SEED=42\` in your environment (PowerShell: \`$env:ORACLE_SEED="42"; bun run test:oracles\`), and check changed owned sources against a base ref with \`bun run oracle:gaps:changed\` (pass \`--base <ref>\` to override \`origin/main...HEAD\`).
 - Judge oracle work through the gap check—\`bun run oracle:gaps --package <apps|packages>/<pkg> --config vitest.oracle.config.ts --source <src/file.ts> --seed <n>\`—and run the exact replay command printed by a failing oracle, including the seed, path, property, and test file.
 - Production \`src/\` files cannot use \`process.env.NODE_ENV\` state probes (\`anti-slop/no-dev-env-branch\`, \`processEnvInEffect\`); use \`reached(...)\` or \`observe("reach", ...)\` in the oracle instead.

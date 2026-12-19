@@ -10,12 +10,10 @@ import {
   Runtime,
   Schema,
 } from "effect";
-import { ChildProcess } from "effect/process";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { childOutput } from "../src/runtime/child-output.ts";
-import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
-import { runOracleChild } from "./gaps.ts";
 
 class OracleGapsFailed extends Schema.TaggedError<
   OracleGapsFailed,
@@ -350,19 +348,26 @@ const main = Effect.fn("OracleGaps.main")(function* main(
     return yield* Effect.void;
   }
 
-  return yield* Effect.gen(function* runChecks() {
-    for (const command of commands) {
-      const code = yield* runOracleChild(bun, command, root);
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-      if (code !== 0) {
-        return yield* new OracleGapsFailed({
-          message: `Failed: bun ${command.join(" ")}`,
-        });
-      }
+  for (const command of commands) {
+    const code = yield* spawner.exitCode(
+      ChildProcess.make(bun, command, {
+        cwd: root,
+        stdin: "inherit",
+        stdout: "inherit",
+        stderr: "inherit",
+      })
+    );
+
+    if (code !== 0) {
+      return yield* new OracleGapsFailed({
+        message: `Failed: bun ${command.join(" ")}`,
+      });
     }
+  }
 
-    return yield* Effect.void;
-  }).pipe(Effect.provide(NodeRuntime.layer));
+  return yield* Effect.void;
 });
 
 if (import.meta.main) {

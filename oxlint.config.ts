@@ -3,23 +3,29 @@ import starterRules from "@rc312/oxlint-rules/configs/effect-starter";
 import effectStrict from "@rc312/oxlint-rules/configs/effect-strict";
 import strictRules from "@rc312/oxlint-rules/configs/strict";
 import { defineConfig } from "oxlint";
+import type { OxlintOverride } from "oxlint";
 import core from "ultracite/oxlint/core";
 
 // Why: The preset distinguishes product source from repository scripts. Its
 // legacy tooling glob predates the private workspace and its src/ directory.
 const workspaceStrict = {
   ...effectStrict,
-  overrides: effectStrict.overrides.map((override) => ({
-    ...override,
-    files: override.files.map((pattern) =>
-      pattern.replace("**/tools/", "tooling/")
-    ),
-    excludeFiles: override.files.some((pattern) =>
-      pattern.startsWith("**/src/")
-    )
-      ? ["tooling/**"]
-      : [],
-  })),
+  overrides: effectStrict.overrides.map((override: OxlintOverride) => {
+    const inherited = override.excludeFiles ?? [];
+    const excludeFiles = [...inherited];
+
+    if (override.files.some((pattern) => pattern.startsWith("**/src/"))) {
+      excludeFiles.push("tooling/**");
+    }
+
+    return {
+      ...override,
+      files: override.files.map((pattern) =>
+        pattern.replace("**/tools/", "tooling/")
+      ),
+      excludeFiles,
+    };
+  }),
 };
 
 const packageFiles = ["{apps,packages}/*/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
@@ -106,15 +112,17 @@ export default defineConfig({
     },
     {
       files: ["**/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
-      excludeFiles: [
-        "tooling/src/plugins/vitest-reporter.ts",
-        "tooling/src/runtime/windows-preload.mjs",
-        "tooling/src/commands/test-contracts.ts",
-      ],
       rules: {
         "package-tests/no-bun-env": "error",
         "no-console": "error",
         "node/no-process-env": "error",
+        "strict/no-node-builtins": "error",
+      },
+    },
+    {
+      files: ["**/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+      excludeFiles: ["tooling/src/plugins/vitest-reporter.ts"],
+      rules: {
         "no-restricted-imports": [
           "error",
           {
@@ -133,7 +141,6 @@ export default defineConfig({
             ],
           },
         ],
-        "strict/no-node-builtins": "error",
       },
     },
     {

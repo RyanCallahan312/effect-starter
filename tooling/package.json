@@ -14,7 +14,6 @@
   "exports": {
     "./oxlint-plugin": "./src/plugins/oxlint-package-tests.ts",
     "./vitest-reporter": "./src/plugins/vitest-reporter.ts",
-    "./windows-preload": "./src/runtime/windows-preload.mjs",
     "./package.json": "./package.json"
   },
   "scripts": {
@@ -24,6 +23,7 @@
   "dependencies": {
     "@effect/platform-bun": "catalog:effect",
     "effect": "catalog:effect",
+    "oxc-parser": "catalog:quality",
     "oxlint": "catalog:quality"
   },
   "devDependencies": {

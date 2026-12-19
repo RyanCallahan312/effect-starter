@@ -23,7 +23,6 @@ Run `init` once, before adding packages. It sets the root name, testing and tool
 - The private [tooling workspace](tooling/) (`@starter/tooling`) runs directly from TypeScript. Use `bun run tooling --help` for suppression checks, skill documentation, and releases. Bun links both `tooling` and `strict-vitest` at the root; package tests use `strict-vitest` to forward Vitest filters and enforce clean output.
 - `bun run check` runs formatting, type-aware Oxlint, TypeScript with Effect diagnostics, skill checks, `bun run boundaries`, Vitest, and tooling contracts. It runs offline after installation.
 - `bun run build` emits JavaScript and declarations in each buildable package’s `dist`. Use `bun run dev` for watch mode and `bun run fix` for formatting and lint fixes.
-- In a fresh Git worktree, run `bun run worktree:warm` first. With the same lockfile, it links installed dependencies from the main checkout. Remove shared links before installing dependency changes.
 - [Testing support](packages/testing/support/) (`@starter/testing`) provides log capture, virtual-time checkpoints, isolated environments, in-memory files, property checks, and module-graph assertions. See [the harness tests](packages/testing/test/harness.test.ts) for examples.
 
 ## Generators
@@ -62,9 +61,9 @@ After installation, `env:check` validates settings and `env:run` injects them in
 
 ### Mutation testing and oracles
 
-Both mutation testing (`bun run gen mutation`) and oracle verification (`bun run gen oracles`) require Node.js `^24.13.1 || >=26.0.0`.
+Mutation testing (`bun run gen mutation`) and `@tanstack/oracles` gap/replay checks (`oracle:gaps`, `oracle:gaps:changed`, `oracle:replay`) require Node.js `^24.13.1 || >=26.0.0`. The core workspace and `test:oracles` run on Bun alone.
 
-- **Mutation testing (`bun run gen mutation`):** Adds runners in `tooling/mutation/` and a typed `stryker.config.ts` powered by `@systemfsoftware/stryker-js` (Vitest runner + TypeScript checker), contract mutation via `mutant-cafe`, an MCP entry in `mcp.json`, and bundled Bun `patches/` applied automatically by `bun install`. Added scripts: `stryker` (raw CLI passthrough), `mutate:local` and `mutate:ci` (diff-scoped runs against `origin/main`), `mutate:contracts` and `mutate:contracts:list` (exported contract mutation across changed packages), `mutate:mcp` (Stryker MCP server), and `test:mutation` (sequential per-package runs; pass a package slug or `apps/<name>` / `packages/<name>` to target one scope).
+- **Mutation testing (`bun run gen mutation`):** Adds runners in `tooling/mutation/` and a typed `stryker.config.ts` powered by `@systemfsoftware/stryker-js` (Vitest runner + TypeScript checker), contract mutation via `mutant-cafe`, an MCP entry in `mcp.json`, and bundled Bun `patches/` applied automatically by `bun install`. On Windows, the patches use directory junctions for Stryker sandbox dependencies and mutant-cafe scratch links. Mutant-cafe copies individual files. Added scripts: `stryker` (raw CLI passthrough), `mutate:local` and `mutate:ci` (diff-scoped runs against `origin/main`), `mutate:contracts` and `mutate:contracts:list` (exported contract mutation across changed packages), `mutate:mcp` (Stryker MCP server), and `test:mutation` (sequential per-package runs; pass a package slug or `apps/<name>` / `packages/<name>` to target one scope).
 - **Oracle verification (`bun run gen oracles`):** Adds `vitest.oracle.config.ts` to the target package, root runners under `tooling/oracles/`, and the `.agents/skills/oracles-*` skills. Added scripts: `test:oracles`, `oracle:gaps`, `oracle:gaps:changed`, and `oracle:replay`.
 
 ## Publishing libraries

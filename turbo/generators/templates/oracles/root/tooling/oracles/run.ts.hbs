@@ -7,10 +7,9 @@ import {
   Runtime,
   Schema,
 } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
-import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
-import { runOracleChild } from "./gaps.ts";
 
 class OracleTestFailed extends Schema.TaggedError<
   OracleTestFailed,
@@ -25,6 +24,7 @@ const main = Effect.fn("OracleTests.main")(function* main(
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const root = path.resolve(import.meta.dirname, "../..");
 
   const configs = yield* fs.glob(
@@ -59,23 +59,35 @@ const main = Effect.fn("OracleTests.main")(function* main(
     return yield* Effect.void;
   }
 
-  return yield* Effect.gen(function* runSuites() {
-    for (const pkg of suites) {
-      const code = yield* runOracleChild(
+  for (const pkg of suites) {
+    const code = yield* spawner.exitCode(
+      ChildProcess.make(
         bun,
-        ["run", "--silent", "strict-vitest", "--config", "vitest.oracle.config.ts", ...extraArgs],
-        path.resolve(root, pkg)
-      );
+        [
+          "run",
+          "--silent",
+          "strict-vitest",
+          "--config",
+          "vitest.oracle.config.ts",
+          ...extraArgs,
+        ],
+        {
+          cwd: path.resolve(root, pkg),
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit",
+        }
+      )
+    );
 
-      if (code !== 0) {
-        return yield* new OracleTestFailed({
-          message: `test:oracles: ${pkg} failed (exit ${code}).`,
-        });
-      }
+    if (code !== 0) {
+      return yield* new OracleTestFailed({
+        message: `test:oracles: ${pkg} failed (exit ${code}).`,
+      });
     }
+  }
 
-    return yield* Effect.void;
-  }).pipe(Effect.provide(NodeRuntime.layer));
+  return yield* Effect.void;
 });
 
 if (import.meta.main) {

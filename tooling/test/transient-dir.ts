@@ -11,14 +11,15 @@ export const scopedTransientDir = Effect.fn("Contracts.scopedTransientDir")(
   function* scopedTransientDir(directory: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const root = yield* repoRoot();
     const parent = path.resolve(directory);
-    const relative = path.relative(repoRoot, parent);
+    const relative = path.relative(root, parent);
 
     if (path.isAbsolute(relative) || relative.split(path.sep).includes("..")) {
       return yield* new OutsideRepository({ parent });
     }
 
-    let current = repoRoot;
+    let current = root;
 
     for (const part of relative.split(path.sep).filter(Boolean)) {
       const dir = path.join(current, part);

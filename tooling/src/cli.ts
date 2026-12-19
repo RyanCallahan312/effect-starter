@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Option } from "effect";
+import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import { checkSuppressions } from "#commands/check-suppressions";
@@ -18,6 +18,8 @@ const publish = Command.make(
   "release",
   {
     dryRun: Flag.Boolean("dry-run").pipe(Flag.withDefault(false)),
+    // Compat: Accept --recursive and -r. Live releases always delegate recursion
+    // to Bun for dependency ordering. Dry runs preview each public package offline.
     recursive: Flag.Boolean("recursive").pipe(
       Flag.withAlias("r"),
       Flag.withDefault(true)
@@ -27,19 +29,7 @@ const publish = Command.make(
     ),
     tag: Flag.String("tag").pipe(Flag.optional),
   },
-  ({ dryRun, access, tag }) => {
-    const args = dryRun ? ["--dry-run"] : [];
-
-    if (Option.isSome(access)) {
-      args.push("--access", access.value);
-    }
-
-    if (Option.isSome(tag)) {
-      args.push("--tag", tag.value);
-    }
-
-    return release(args);
-  }
+  ({ dryRun, access, tag }) => release({ dryRun, access, tag })
 ).pipe(
   Command.withDescription("Publish public packages and tag their versions.")
 );

@@ -4,7 +4,6 @@ import {
   Effect,
   FileSystem,
   Layer,
-  Option,
   Path,
   Runtime,
   Schema,
@@ -59,13 +58,15 @@ const findNode = Effect.fn("NodeRuntime.findNode")(function* findNode(
   for (const directory of directories) {
     for (const binary of binaries) {
       const candidate = path.resolve(directory, binary);
-      const info = yield* Effect.option(fs.stat(candidate));
 
-      if (
-        Option.isSome(info) &&
-        info.value.type === "File" &&
-        (windows || isExecutable(info.value.mode))
-      ) {
+      const info = yield* fs.stat(candidate).pipe(
+        Effect.catchReasons("PlatformError", {
+          NotFound: () => Effect.void,
+          PermissionDenied: () => Effect.void,
+        })
+      );
+
+      if (info?.type === "File" && (windows || isExecutable(info.mode))) {
         return candidate;
       }
     }
@@ -76,7 +77,7 @@ const findNode = Effect.fn("NodeRuntime.findNode")(function* findNode(
 
 const make = Effect.gen(function* makeNodeRuntime() {
   const path = yield* Path.Path;
-  const windows = process.platform === "win32";
+  const windows = path.sep === "\\";
   const delimiter = windows ? ";" : ":";
 
   const ambientPath = yield* Config.String("PATH").pipe(
@@ -101,24 +102,14 @@ const make = Effect.gen(function* makeNodeRuntime() {
       ? yield* unwrapWindowsShim(candidate, searchPath)
       : candidate;
 
-  const preload = yield* path.toFileUrl(
-    path.resolve(import.meta.dirname, "windows-preload.mjs")
-  );
-
-  const flags = [options.trim()];
-
-  if (windows && !options.includes(preload.href)) {
-    flags.push(`--import ${preload.href}`);
-  }
-
   const nodeChildEnv = (
     extra: Readonly<Record<string, string | undefined>> = {}
   ): Record<string, string | undefined> => {
-    const nodeOptions = flags.filter(Boolean).join(" ");
+    const env = windows ? { Path: undefined, ...extra } : extra;
 
-    return nodeOptions === ""
-      ? { ...extra, PATH: searchPath }
-      : { ...extra, PATH: searchPath, NODE_OPTIONS: nodeOptions };
+    return options === ""
+      ? { ...env, PATH: searchPath }
+      : { ...env, PATH: searchPath, NODE_OPTIONS: options };
   };
 
   return { node, nodeChildEnv };

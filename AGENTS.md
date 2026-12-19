@@ -13,7 +13,6 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 ## Environment & Tooling
 
 - Install dependencies with `bun install --frozen-lockfile`. Run project scripts and installed binaries from the repository root with `bun run` rather than `bun x` or hardcoded `node_modules/.bin` paths.
-- In a fresh worktree with an unchanged `bun.lock`, run `bun run worktree:warm` before builds or tests to link main-checkout `node_modules` instead of cold-installing. Remove shared links before changing dependencies.
 - Prefer installed `node_modules/effect` source and declarations over upstream examples when APIs differ. Public APIs exported by installed `effect` and `@effect/*` packages—including APIs marked unstable—are permitted by the shared TypeScript config across app code, tests, tools, and skill examples.
 - Use `bun run gen` (`init`, `package`, `slice`, `infra`, `env`, `mutation`, `oracles`; see [generator examples](README.md#generators)), then `bun install` after adding packages or dependencies.
 - Follow the [workspace and slice conventions](.agents/skills/effect-ts/references/architecture.md) for Bun catalogs, library peers, app entrypoints, `allowedFacades` and `#` imports.

@@ -1,8 +1,8 @@
 diff --git a/dist/main.mjs b/dist/main.mjs
-index e72c22819e177e1aa89e5ba47518930c8da74951..d80dc489af8839336128cef2b7567616ec15ab34 100644
+index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda036b51c04a 100644
 --- a/dist/main.mjs
 +++ b/dist/main.mjs
-@@ -79711,7 +79711,7 @@
+@@ -79711,7 +79711,7 @@ var ParseFailed = class extends TaggedError("@systemfsoftware/stryker-js-instrum
  		return `Failed to parse ${this.fileName} at ${this.location.line}:${this.location.column}: ${this.message}`;
  	}
  };
@@ -38,7 +38,7 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..d80dc489af8839336128cef2b7567616
  const UNCLAIMED_LANGUAGE = "javascript";
  const determineLanguage = (fileName, registry) => match$8(registry.entryForExtension(Format_exports.extensionOf(fileName)), {
  	onNone: () => UNCLAIMED_LANGUAGE,
-@@ -107789,7 +107789,7 @@
+@@ -107789,7 +107789,7 @@ var GitDiff = class GitDiff extends Service$1()("@systemfsoftware/stryker-js/git
  var SourceParser = class extends Service$1()("@systemfsoftware/stryker-js/source-parser.service/SourceParser") {};
  //#endregion
  //#region src/oxc-source-parser.ts
@@ -90,7 +90,25 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..d80dc489af8839336128cef2b7567616
  			mutatorName: Mutant_exports.MutatorName.make(mutant.mutatorName),
  			replacement: mutant.replacement ?? mutant.mutatorName,
  			location: mutant.location,
-@@ -127285,7 +127286,7 @@ const tsconfigOf = (content, input, pathService) => match$2(parseTsConfig(conten
+@@ -126833,2 +126834,3 @@
+ });
++import { symlink as createLink } from "node:fs/promises";
+ const symlinkJunction = fn(SpanTaxonomy_exports.Spans.sandboxSymlinkJunction.name)(function* (to, from) {
+@@ -126838,2 +126840,12 @@ const symlinkJunction
+-	yield* fsService.symlink(to, from);
++	if (process.platform === "win32") {
++		yield* tryPromise({
++		  try: () => createLink(to, from, "junction"),
++		  catch: (cause) => systemError({
++		    _tag: cause.code === "ENOENT" ? "NotFound" : cause.code === "EEXIST" ? "AlreadyExists" : cause.code === "EPERM" || cause.code === "EACCES" ? "PermissionDenied" : "Unknown",
++		    module: "FileSystem", method: "symlink", pathOrDescriptor: from, cause, description: cause.message
++		  })
++		});
++	} else {
++		yield* fsService.symlink(to, from);
++	}
+ });
+@@ -127285,7 +127297,7 @@ const tsconfigOf = (content, input, pathService) => match$2(parseTsConfig(conten
  const readSandboxTsconfig = fnUntraced(function* (input) {
  	const pathService = yield* Path$1;
  	const files = yield* ProjectFiles;
@@ -99,3 +117,25 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..d80dc489af8839336128cef2b7567616
  	return {
  		_tag: "RewriteSandboxTsconfigCommand",
  		tsconfig: yield* match$8(file, {
+diff --git a/dist/run-stages-Dzln74o7.mjs b/dist/run-stages-Dzln74o7.mjs
+index 6eeaeb66fedd3d8176652eaf38eaca64315c7e7d..52a7960aa50952c60e4ec753767c4d7abf4a828c 100644
+--- a/dist/run-stages-Dzln74o7.mjs
++++ b/dist/run-stages-Dzln74o7.mjs
+@@ -22718,2 +22718,3 @@
+ });
++import { symlink as createLink } from "node:fs/promises";
+ const symlinkJunction = Effect$1.fn(SpanTaxonomy_exports.Spans.sandboxSymlinkJunction.name)(function* (to, from) {
+@@ -22723,2 +22724,12 @@ const symlinkJunction
+-	yield* fsService.symlink(to, from);
++	if (process.platform === "win32") {
++		yield* Effect$1.tryPromise({
++		  try: () => createLink(to, from, "junction"),
++		  catch: (cause) => PlatformError$1.systemError({
++		    _tag: cause.code === "ENOENT" ? "NotFound" : cause.code === "EEXIST" ? "AlreadyExists" : cause.code === "EPERM" || cause.code === "EACCES" ? "PermissionDenied" : "Unknown",
++		    module: "FileSystem", method: "symlink", pathOrDescriptor: from, cause, description: cause.message
++		  })
++		});
++	} else {
++		yield* fsService.symlink(to, from);
++	}
+ });
