@@ -1,0 +1,547 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { scopedTestDir } from "{{testingPackage}}/env";
+import { checkpoints } from "{{testingPackage}}/sync";
+import {
+  Brand,
+  DateTime,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Path,
+  Predicate,
+  Schema,
+} from "effect";
+import { SecureRandom } from "effect/crypto";
+import * as PlatformError from "effect/PlatformError";
+import { expect } from "vitest";
+
+import {
+  ArtifactAlreadyExists,
+  ArtifactId,
+  ArtifactMetadata,
+  ArtifactStore,
+  stagedTransaction,
+} from "../src/artifacts/artifacts.ts";
+import type { AtomicOperation } from "../src/artifacts/artifacts.ts";
+
+const platform = Layer.merge(BunServices.layer, SecureRandom.layerWebCrypto);
+
+const fixedUuid = Uint8Array.from([
+  0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0x4a, 0xaa, 0x8a, 0xaa, 0xaa, 0xaa, 0xaa,
+  0xaa, 0xaa, 0xaa,
+]);
+
+const fixedId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+
+const atomic: AtomicOperation<string> = (use) => use("transaction");
+
+it.effect("accepts only canonical lowercase artifact ids", () =>
+  Effect.gen(function* validateIds() {
+    const canonical = fixedId;
+    const value = yield* Schema.decodeEffect(ArtifactId)(canonical);
+
+    expect(value).toBe(canonical);
+    expect(Schema.is(ArtifactId)(canonical)).toBe(true);
+
+    for (const invalid of [
+      canonical.toUpperCase(),
+      "not-a-uuid",
+      `${canonical}/../escape`,
+    ]) {
+      const failure = yield* Effect.flip(
+        Schema.decodeEffect(ArtifactId)(invalid)
+      );
+
+      expect(Schema.isSchemaError(failure)).toBe(true);
+    }
+  })
+);
+
+it.live("stores text and binary artifacts with private sidecar metadata", () =>
+  Effect.gen(function* roundTrip() {
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    const dir = yield* scopedTestDir();
+    const store = yield* ArtifactStore.make(dir);
+    const secret = "\uFEFFpayload café 📦 text";
+    const text = yield* store.putText(secret, { mediaType: "text/plain" });
+
+    expect(Schema.is(ArtifactId)(text.id)).toBe(true);
+    expect(text.kind).toBe("text");
+    expect(text.mediaType).toBe("text/plain");
+    expect(text.byteLength).toBe(new TextEncoder().encode(secret).byteLength);
+    expect(DateTime.formatIso(text.createdAt)).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/u
+    );
+
+    const binaryBytes = new Uint8Array([0, 1, 128, 255]);
+    const binary = yield* store.putBinary(binaryBytes);
+
+    expect(binary.kind).toBe("binary");
+    expect(binary.mediaType).toBeNull();
+    expect(binary.byteLength).toBe(4);
+    expect([...(yield* store.readBinary(binary.id))]).toEqual([0, 1, 128, 255]);
+    expect([...(yield* store.readBinary(text.id))]).toEqual([
+      ...new TextEncoder().encode(secret),
+    ]);
+    expect(yield* store.readText(text.id)).toBe(secret);
+    expect(
+      (yield* store.list()).map((artifact) => artifact.id).toSorted()
+    ).toEqual([text.id, binary.id].toSorted());
+
+    const sidecar = paths.join(dir, "artifacts", text.id, "metadata.json");
+    const raw = yield* fs.readFileString(sidecar);
+
+    expect(raw).not.toContain(secret);
+
+    const decoded = yield* Schema.decodeEffect(
+      Schema.fromJsonString(ArtifactMetadata)
+    )(raw);
+
+    expect(decoded).toEqual(text);
+    expect(
+      (yield* fs.readDirectory(
+        paths.join(dir, "artifacts", text.id)
+      )).toSorted()
+    ).toEqual(["metadata.json", "payload"]);
+
+    const reopened = yield* ArtifactStore.make(dir);
+
+    expect(yield* reopened.inspect(text.id)).toEqual(text);
+    expect(yield* reopened.readText(text.id)).toBe(secret);
+    expect((yield* reopened.list()).length).toBe(2);
+  }).pipe(Effect.provide(platform))
+);
+
+it.live("provides the store through its layer", () =>
+  Effect.gen(function* layered() {
+    const dir = yield* scopedTestDir();
+
+    const metadata = yield* Effect.gen(function* useStore() {
+      const store = yield* ArtifactStore;
+
+      return yield* store.putText("through layer");
+    }).pipe(Effect.provide(ArtifactStore.layer(dir)));
+
+    expect(metadata.kind).toBe("text");
+
+    const reopened = yield* ArtifactStore.make(dir);
+
+    expect(yield* reopened.readText(metadata.id)).toBe("through layer");
+  }).pipe(Effect.provide(platform))
+);
+
+it.live(
+  "rejects non-canonical and traversing artifact ids without touching outside files",
+  () =>
+    Effect.gen(function* traversal() {
+      const fs = yield* FileSystem.FileSystem;
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const store = yield* ArtifactStore.make(dir);
+      const sentinelPath = paths.join(dir, "sentinel.txt");
+
+      yield* fs.writeFileString(sentinelPath, "keep");
+
+      const saved = yield* store.putText("saved payload");
+
+      type ArtifactIdValue = Parameters<typeof store.inspect>[0];
+
+      const nominal = Brand.nominal<ArtifactIdValue>();
+
+      const invalidIds = [
+        nominal("../sentinel.txt"),
+        nominal("..\\..\\outside"),
+        nominal(sentinelPath),
+        nominal("not-a-uuid"),
+        nominal(saved.id.toUpperCase()),
+      ];
+
+      for (const id of invalidIds) {
+        const failures = [
+          yield* Effect.flip(store.inspect(id)),
+          yield* Effect.flip(store.readBinary(id)),
+          yield* Effect.flip(store.readText(id)),
+          yield* Effect.flip(store.delete(id)),
+        ];
+
+        for (const failure of failures) {
+          expect(Predicate.isTagged(failure, "ArtifactInvalidId")).toBe(true);
+          expect(`${String(failure)} ${JSON.stringify(failure)}`).not.toContain(
+            sentinelPath
+          );
+        }
+      }
+
+      expect(yield* fs.readFileString(sentinelPath)).toBe("keep");
+      expect(yield* store.readText(saved.id)).toBe("saved payload");
+      expect((yield* store.list()).length).toBe(1);
+    }).pipe(Effect.provide(platform))
+);
+
+it.live("refuses to adopt an existing artifact directory on id collision", () =>
+  Effect.gen(function* collision() {
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    const dir = yield* scopedTestDir();
+    const deterministic = SecureRandom.make(() => Uint8Array.from(fixedUuid));
+
+    const store = yield* ArtifactStore.make(dir).pipe(
+      Effect.provideService(SecureRandom.SecureRandom, deterministic)
+    );
+
+    const first = yield* store.putText("first payload");
+
+    expect(first.id).toBe(fixedId);
+
+    const conflict = yield* Effect.flip(store.putText("second payload"));
+
+    expect(Predicate.isTagged(conflict, "ArtifactAlreadyExists")).toBe(true);
+    expect(conflict).toEqual(
+      new ArtifactAlreadyExists({ id: ArtifactId.make(fixedId) })
+    );
+    expect(yield* store.readText(first.id)).toBe("first payload");
+    expect((yield* store.list()).length).toBe(1);
+    expect(
+      (yield* fs.readDirectory(
+        paths.join(dir, "artifacts", first.id)
+      )).toSorted()
+    ).toEqual(["metadata.json", "payload"]);
+  }).pipe(Effect.provide(platform))
+);
+
+it.live(
+  "cleans staging when publication is interrupted before the metadata commit",
+  () =>
+    Effect.gen(function* interruptedPut() {
+      const base = yield* FileSystem.FileSystem;
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const entered = yield* Deferred.make<true>();
+      const release = yield* Deferred.make<true>();
+
+      const gated = FileSystem.FileSystem.of({
+        ...base,
+        rename: (from, to) =>
+          Effect.gen(function* waitForPayloadRename() {
+            if (to.endsWith("payload")) {
+              yield* Deferred.succeed(entered, true);
+              yield* Deferred.await(release);
+            }
+
+            return yield* base.rename(from, to);
+          }),
+      });
+
+      const interrupted = yield* Deferred.make<true>();
+
+      const store = yield* ArtifactStore.make(dir).pipe(
+        Effect.provideService(FileSystem.FileSystem, gated)
+      );
+
+      const writer = yield* Effect.forkChild(
+        store
+          .putText("interrupted payload")
+          .pipe(Effect.onInterrupt(() => Deferred.succeed(interrupted, true))),
+        { startImmediately: true }
+      );
+
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(writer);
+
+      expect(yield* Deferred.isDone(interrupted)).toBe(true);
+      expect(yield* base.readDirectory(paths.join(dir, "artifacts"))).toEqual(
+        []
+      );
+      expect(yield* store.list()).toEqual([]);
+    }).pipe(Effect.provide(platform))
+);
+
+it.live(
+  "keeps published bytes when interrupted as the metadata rename completes",
+  () =>
+    Effect.gen(function* interruptedCommit() {
+      const base = yield* FileSystem.FileSystem;
+      const dir = yield* scopedTestDir();
+      const sync = yield* checkpoints;
+      const renamed = yield* sync.gate("metadata renamed");
+
+      const gated = FileSystem.FileSystem.of({
+        ...base,
+        rename: (from, to) =>
+          base
+            .rename(from, to)
+            .pipe(
+              Effect.tap(() =>
+                to.endsWith("metadata.json") ? renamed.enter : Effect.void
+              )
+            ),
+      });
+
+      const store = yield* ArtifactStore.make(dir).pipe(
+        Effect.provideService(FileSystem.FileSystem, gated)
+      );
+
+      const writer = yield* Effect.forkChild(
+        store.putText("published payload"),
+        { startImmediately: true }
+      );
+
+      yield* renamed.entered;
+
+      const interrupt = yield* Effect.forkChild(Fiber.interrupt(writer), {
+        startImmediately: true,
+      });
+
+      yield* renamed.release;
+      yield* Fiber.join(interrupt);
+
+      expect(Exit.hasInterrupts(yield* Fiber.await(writer))).toBe(true);
+
+      const published = yield* store.list();
+
+      expect(published).toHaveLength(1);
+
+      for (const { id } of published) {
+        expect(yield* store.readText(id)).toBe("published payload");
+      }
+    }).pipe(Effect.provide(platform))
+);
+
+it.live("keeps a published artifact when an exists probe fails", () =>
+  Effect.gen(function* failedProbe() {
+    const base = yield* FileSystem.FileSystem;
+    const dir = yield* scopedTestDir();
+
+    const flaky = FileSystem.FileSystem.of({
+      ...base,
+      exists: (target) =>
+        target.endsWith("metadata.json")
+          ? Effect.fail(
+              PlatformError.badArgument({
+                module: "FileSystem",
+                method: "exists",
+              })
+            )
+          : base.exists(target),
+    });
+
+    const store = yield* ArtifactStore.make(dir).pipe(
+      Effect.provideService(FileSystem.FileSystem, flaky)
+    );
+
+    const stored = yield* store.putText("published payload");
+    const reopened = yield* ArtifactStore.make(dir);
+
+    expect(yield* reopened.readText(stored.id)).toBe("published payload");
+    expect(yield* reopened.inspect(stored.id)).toEqual(stored);
+  }).pipe(Effect.provide(platform))
+);
+
+it.live("removes partial artifacts when metadata publication fails", () =>
+  Effect.gen(function* failedPut() {
+    const base = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    const dir = yield* scopedTestDir();
+    let failMetadata = true;
+
+    const flaky = FileSystem.FileSystem.of({
+      ...base,
+      rename: (from, to) => {
+        if (failMetadata && to.endsWith("metadata.json")) {
+          failMetadata = false;
+
+          return Effect.fail(
+            PlatformError.badArgument({
+              module: "FileSystem",
+              method: "rename",
+            })
+          );
+        }
+
+        return base.rename(from, to);
+      },
+    });
+
+    const store = yield* ArtifactStore.make(dir).pipe(
+      Effect.provideService(FileSystem.FileSystem, flaky)
+    );
+
+    const payload = "private partial payload";
+    const failure = yield* Effect.flip(store.putText(payload));
+
+    expect(Predicate.isTagged(failure, "ArtifactIoError")).toBe(true);
+    expect(`${String(failure)} ${JSON.stringify(failure)}`).not.toContain(
+      payload
+    );
+    expect(yield* base.readDirectory(paths.join(dir, "artifacts"))).toEqual([]);
+    expect(yield* store.list()).toEqual([]);
+
+    const recovered = yield* store.putText("recovered payload");
+
+    expect(yield* store.readText(recovered.id)).toBe("recovered payload");
+  }).pipe(Effect.provide(platform))
+);
+
+it.live("cleans only newly staged artifacts when the transaction fails", () =>
+  Effect.gen(function* failedTransaction() {
+    const fs = yield* FileSystem.FileSystem;
+    const paths = yield* Path.Path;
+    const dir = yield* scopedTestDir();
+    const store = yield* ArtifactStore.make(dir);
+
+    const stage = yield* stagedTransaction().pipe(
+      Effect.provideService(ArtifactStore, store)
+    );
+
+    const old = yield* store.putText("old payload");
+    const unrelated = yield* store.putText("unrelated payload");
+    const newIds: string[] = [];
+    let replacedCalls = 0;
+
+    const failure = yield* Effect.flip(
+      stage(
+        (transaction, putText) =>
+          Effect.gen(function* failBody() {
+            expect(transaction).toBe("transaction");
+
+            const first = yield* putText("new staged payload");
+            const second = yield* putText("second staged payload");
+
+            newIds.push(first.id, second.id);
+            expect(yield* store.readText(first.id)).toBe("new staged payload");
+            expect(yield* store.readText(second.id)).toBe(
+              "second staged payload"
+            );
+
+            return yield* Effect.fail("transaction failed");
+          }),
+        atomic,
+        () => {
+          replacedCalls += 1;
+
+          return old.id;
+        }
+      )
+    );
+
+    expect(failure).toBe("transaction failed");
+    expect(replacedCalls).toBe(0);
+    expect(newIds).toHaveLength(2);
+
+    for (const newId of newIds) {
+      const missing = yield* Effect.flip(store.inspect(ArtifactId.make(newId)));
+
+      expect(Predicate.isTagged(missing, "ArtifactNotFound")).toBe(true);
+      expect(yield* fs.exists(paths.join(dir, "artifacts", newId))).toBe(false);
+    }
+
+    expect(yield* store.readText(old.id)).toBe("old payload");
+    expect(yield* store.readText(unrelated.id)).toBe("unrelated payload");
+    expect(
+      (yield* store.list()).map((artifact) => artifact.id).toSorted()
+    ).toEqual([old.id, unrelated.id].toSorted());
+  }).pipe(Effect.provide(platform))
+);
+
+it.live(
+  "supersedes the previous artifact only after the transaction succeeds",
+  () =>
+    Effect.gen(function* committedTransaction() {
+      const dir = yield* scopedTestDir();
+      const store = yield* ArtifactStore.make(dir);
+
+      const stage = yield* stagedTransaction().pipe(
+        Effect.provideService(ArtifactStore, store)
+      );
+
+      const old = yield* store.putText("old payload");
+      const unrelated = yield* store.putText("unrelated payload");
+
+      const outcome = yield* stage(
+        (transaction, putText) =>
+          Effect.gen(function* commitBody() {
+            expect(transaction).toBe("transaction");
+
+            const replacement = yield* putText("replacement payload");
+
+            expect(yield* store.readText(old.id)).toBe("old payload");
+            expect(yield* store.readText(replacement.id)).toBe(
+              "replacement payload"
+            );
+
+            return { replacement, previous: old.id };
+          }),
+        atomic,
+        (result) => result.previous
+      );
+
+      expect(outcome.replacement.id).not.toBe(old.id);
+      expect(yield* store.readText(outcome.replacement.id)).toBe(
+        "replacement payload"
+      );
+
+      const missingOld = yield* Effect.flip(store.inspect(old.id));
+
+      expect(Predicate.isTagged(missingOld, "ArtifactNotFound")).toBe(true);
+      expect(yield* store.readText(unrelated.id)).toBe("unrelated payload");
+      expect(
+        (yield* store.list()).map((artifact) => artifact.id).toSorted()
+      ).toEqual([outcome.replacement.id, unrelated.id].toSorted());
+    }).pipe(Effect.provide(platform))
+);
+
+it.live(
+  "cleans newly staged artifacts when the transaction is interrupted",
+  () =>
+    Effect.gen(function* interruptedTransaction() {
+      const dir = yield* scopedTestDir();
+      const store = yield* ArtifactStore.make(dir);
+
+      const stage = yield* stagedTransaction().pipe(
+        Effect.provideService(ArtifactStore, store)
+      );
+
+      const old = yield* store.putText("old payload");
+      const entered = yield* Deferred.make<true>();
+      const release = yield* Deferred.make<true>();
+      const newIds: string[] = [];
+
+      const writer = yield* Effect.forkChild(
+        stage(
+          (_transaction, putText) =>
+            Effect.gen(function* waitInTransaction() {
+              const staged = yield* putText("interrupted staged payload");
+
+              newIds.push(staged.id);
+              yield* Deferred.succeed(entered, true);
+              yield* Deferred.await(release);
+
+              return staged;
+            }),
+          atomic
+        ),
+        { startImmediately: true }
+      );
+
+      yield* Deferred.await(entered);
+      yield* Fiber.interrupt(writer);
+
+      expect(Exit.hasInterrupts(yield* Fiber.await(writer))).toBe(true);
+      expect(newIds).toHaveLength(1);
+
+      for (const newId of newIds) {
+        const missing = yield* Effect.flip(
+          store.inspect(ArtifactId.make(newId))
+        );
+
+        expect(Predicate.isTagged(missing, "ArtifactNotFound")).toBe(true);
+      }
+
+      expect(yield* store.readText(old.id)).toBe("old payload");
+    }).pipe(Effect.provide(platform))
+);

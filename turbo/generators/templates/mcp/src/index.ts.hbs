@@ -1,0 +1,106 @@
+import { Client, Item, Key, Missing } from "{{contractsPackage}}";
+import { Config, Effect, Layer, Schema, Stdio } from "effect";
+import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
+import type { RpcClientError } from "effect/rpc";
+
+class Unavailable extends Schema.TaggedError<
+  Unavailable,
+  { readonly brand: unique symbol }
+>()("Unavailable", {}) {}
+
+const ToolError = Schema.Union([Missing, Unavailable]);
+
+const safeFailure = Effect.mapError(
+  (issue: Missing | RpcClientError.RpcClientError) =>
+    Schema.is(Missing)(issue) ? issue : new Unavailable()
+);
+
+const readTools = Toolkit.make(
+  Tool.make("get_item", {
+    description: "Read an item by key.",
+    parameters: Schema.Struct({ key: Key }),
+    success: Item,
+    failure: ToolError,
+  }).annotate(Tool.Readonly, true)
+);
+
+const writeTools = Toolkit.make(
+  Tool.make("set_title", {
+    description: "Set the title of an item.",
+    parameters: Schema.Struct({ key: Key, title: Schema.NonEmptyString }),
+    success: Item,
+    failure: ToolError,
+  })
+    .annotate(Tool.Readonly, false)
+    .annotate(Tool.Destructive, true)
+);
+
+const encodeItem = Schema.encodeEffect(Schema.fromJsonString(Item));
+
+const registrations = (allowWrites: boolean) =>
+  Layer.unwrap(
+    Effect.gen(function* registerTools() {
+      const client = yield* Client;
+
+      const read = McpServer.toolkit(readTools).pipe(
+        Layer.provide(
+          readTools.toLayer({
+            get_item: ({ key }) => client.GetItem({ key }).pipe(safeFailure),
+          })
+        )
+      );
+
+      const resource = McpServer.resource({
+        uri: "catalog://items/first",
+        name: "First item",
+        description: "The stored item under the first key.",
+        mimeType: "application/json",
+        content: client
+          .GetItem({ key: "first" })
+          .pipe(safeFailure, Effect.flatMap(encodeItem)),
+      });
+
+      const base = Layer.merge(read, resource);
+
+      if (!allowWrites) {
+        return base;
+      }
+
+      const write = McpServer.toolkit(writeTools).pipe(
+        Layer.provide(
+          writeTools.toLayer({
+            set_title: ({ key, title }) =>
+              client.SetTitle({ key, title }).pipe(safeFailure),
+          })
+        )
+      );
+
+      return Layer.merge(base, write);
+    })
+  );
+
+export const server = (allowWrites = false) =>
+  McpServer.layerStdio({
+    name: "{{name}}",
+    version: "1.0.0",
+    protocols: [McpProtocol.v2025_11_25],
+    onStdinEnd: "interrupt",
+    registrations: registrations(allowWrites),
+  });
+
+const allowWrites = Effect.gen(function* resolvePolicy() {
+  const stdio = yield* Stdio.Stdio;
+  const args = yield* stdio.args;
+
+  if (args.includes("--allow-writes")) {
+    return true;
+  }
+
+  return yield* Config.Boolean("MCP_ALLOW_WRITES").pipe(
+    Config.withDefault(false)
+  );
+});
+
+export const main = allowWrites.pipe(
+  Effect.flatMap((writes) => Layer.launch(server(writes)))
+);

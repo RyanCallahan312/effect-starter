@@ -1,0 +1,64 @@
+import { Config, Context, Effect, Layer, Schema } from "effect";
+import type { Redacted } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
+import { Rpc, RpcClient, RpcGroup, RpcSerialization } from "effect/rpc";
+
+export const Key = Schema.Literals(["first", "second"]);
+
+export const Item = Schema.Struct({ key: Key, title: Schema.NonEmptyString });
+
+export class Missing extends Schema.TaggedError<
+  Missing,
+  { readonly brand: unique symbol }
+>()("Missing", { key: Key }) {}
+
+export const Api = RpcGroup.make(
+  Rpc.make("GetItem", { payload: { key: Key }, success: Item, error: Missing }),
+  Rpc.make("SetTitle", { payload: Item, success: Item, error: Missing }),
+  Rpc.make("WatchEvents", { success: Item, stream: true })
+);
+
+type Methods = RpcGroup.Rpcs<typeof Api>;
+
+type Method = Rpc.Tag<Methods>;
+
+export type Payload<K extends Method> = Rpc.PayloadConstructor<
+  Rpc.ExtractTag<Methods, K>
+>;
+
+export type Success<K extends Method> = Rpc.Success<Rpc.ExtractTag<Methods, K>>;
+
+const make = RpcClient.make(Api);
+
+export class Client extends Context.Service<
+  Client,
+  Effect.Success<typeof make>
+>()("{{packageName}}/Client") {
+  static readonly make = make;
+  static readonly layer = Layer.effect(this, this.make);
+}
+
+export const settings = Config.all({
+  port: Config.schema(
+    Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65_535 })),
+    "RPC_PORT"
+  ).pipe(Config.withDefault(3000)),
+  token: Config.schema(Schema.Redacted(Schema.NonEmptyString), "RPC_TOKEN"),
+});
+
+export const httpClient = (port: number, token: Redacted.Redacted) =>
+  Client.layer.pipe(
+    Layer.provide(
+      RpcClient.layerProtocolHttp({
+        url: `http://127.0.0.1:${port}/rpc`,
+        transformClient: (client) =>
+          HttpClient.mapRequest(client, HttpClientRequest.bearerToken(token)),
+      }).pipe(
+        Layer.provide([FetchHttpClient.layer, RpcSerialization.layerNdjson])
+      )
+    )
+  );
+
+export const liveClient = Layer.unwrap(
+  settings.pipe(Effect.map(({ port, token }) => httpClient(port, token)))
+);

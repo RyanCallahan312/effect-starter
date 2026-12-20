@@ -112,6 +112,21 @@ export default function configure(plop: PlopTypes.NodePlopAPI) {
     input("name", "Slice slug"),
     input("entity", "PascalCase entity name"),
   ]);
+  const project = [input("name", "Package slug"), description];
+  const contracts = input("contractsDir", "RPC contracts library directory");
+  register("sqlite", "Create a SQLite library", [
+    ...project,
+    input("group", "Optional library group", ""),
+  ]);
+  register("artifact-store", "Add private artifact storage to a library", [
+    input("packageDir", "Existing library directory"),
+  ]);
+  register("rpc-app", "Create an HTTP and WebSocket RPC server", [
+    ...project,
+    input("contractsDir", "RPC contracts library (blank to create)", ""),
+  ]);
+  register("cli", "Create an RPC command line client", [...project, contracts]);
+  register("mcp", "Create a local stdio MCP server", [...project, contracts]);
   register("infra", "Add an Alchemy Cloudflare deployment", [
     input("appSlug", "Application slug (up to 32 characters)"),
     input("domain", "Apex domain"),

@@ -1,0 +1,97 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { Api, Client, Item, Missing } from "{{contractsPackage}}";
+import { Effect, Layer, Runtime, Schema, Stream } from "effect";
+import { CliOutput } from "effect/cli";
+import { RpcTest } from "effect/rpc";
+import { TestConsole } from "effect/testing";
+import { expect } from "vitest";
+
+import { CliFailure, runWith } from "../src/index.ts";
+
+const TestClient = Layer.effect(Client, RpcTest.makeClient(Api)).pipe(
+  Layer.provide(
+    Api.toLayer({
+      GetItem: ({ key }) =>
+        key === "first"
+          ? Effect.succeed({ key, title: "Initial" })
+          : Effect.fail(new Missing({ key })),
+      SetTitle: ({ key, title }) =>
+        key === "first"
+          ? Effect.succeed({ key, title })
+          : Effect.fail(new Missing({ key })),
+      WatchEvents: () => Stream.make({ key: "first", title: "Initial" }),
+    })
+  )
+);
+
+const testLayer = Layer.mergeAll(
+  TestClient,
+  BunServices.layer,
+  TestConsole.layer,
+  CliOutput.layer(CliOutput.defaultFormatter({ colors: false }))
+);
+
+const run = (args: readonly string[]) =>
+  runWith(args).pipe(Effect.provide(testLayer));
+
+it.effect("prints one JSON record for a parsed key", () =>
+  Effect.gen(function* printJson() {
+    yield* run(["get", "--key", "first", "--json"]);
+    const lines = yield* TestConsole.logLines;
+    expect(lines).toEqual(['{"key":"first","title":"Initial"}']);
+
+    const decoded = yield* Schema.decodeUnknownEffect(
+      Schema.fromJsonString(Item)
+    )(lines[0]);
+
+    expect(decoded).toEqual({ key: "first", title: "Initial" });
+    expect(yield* TestConsole.errorLines).toEqual([]);
+  })
+);
+
+it.effect("prints a human-readable item by default", () =>
+  Effect.gen(function* printHuman() {
+    yield* run(["get", "--key", "first"]);
+    expect(yield* TestConsole.logLines).toEqual(["first: Initial"]);
+    expect(yield* TestConsole.errorLines).toEqual([]);
+  })
+);
+
+it.effect("replaces a title through the shared key flag", () =>
+  Effect.gen(function* replaceTitle() {
+    yield* run(["set", "--key", "first", "--title", "Updated", "--json"]);
+    expect(yield* TestConsole.logLines).toEqual([
+      '{"key":"first","title":"Updated"}',
+    ]);
+    expect(yield* TestConsole.errorLines).toEqual([]);
+  })
+);
+
+it.effect("streams item events as newline-delimited JSON", () =>
+  Effect.gen(function* watchItems() {
+    yield* run(["watch", "--json"]);
+    expect(yield* TestConsole.logLines).toEqual([
+      '{"key":"first","title":"Initial"}',
+    ]);
+    expect(yield* TestConsole.errorLines).toEqual([]);
+  })
+);
+
+it.effect("maps a contract failure to a safe diagnostic and exit code", () =>
+  Effect.gen(function* rejectMissing() {
+    const failure = yield* Effect.flip(run(["get", "--key", "second"]));
+    expect(Schema.is(CliFailure)(failure)).toBe(true);
+
+    if (Schema.is(CliFailure)(failure)) {
+      expect(failure.code).toBe(2);
+      expect(failure.message).toBe('Item "second" was not found.');
+      expect(failure[Runtime.errorExitCode]).toBe(2);
+    }
+
+    expect(yield* TestConsole.logLines).toEqual([]);
+    expect(yield* TestConsole.errorLines).toEqual([
+      '\nERROR\n  Item "second" was not found.',
+    ]);
+  })
+);

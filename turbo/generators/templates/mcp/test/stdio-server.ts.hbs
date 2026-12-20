@@ -1,0 +1,54 @@
+import { BunServices } from "@effect/platform-bun";
+import { Api, Client, Missing } from "{{contractsPackage}}";
+import type { Success } from "{{contractsPackage}}";
+import { Effect, Layer, Ref, Stream } from "effect";
+import { RpcTest } from "effect/rpc";
+
+import { main } from "../src/index.ts";
+import { runWith } from "../src/main.ts";
+
+const blocked = Bun.argv.includes("--gate");
+
+const handlers = Api.toLayer(
+  Effect.gen(function* makeHandlers() {
+    const current = yield* Ref.make<Success<"GetItem">>({
+      key: "first",
+      title: "Welcome",
+    });
+
+    return {
+      GetItem: ({ key }) =>
+        blocked
+          ? Effect.logInfo("MCP_TEST_BLOCKED").pipe(
+              Effect.andThen(Effect.never),
+              Effect.onInterrupt(() => Effect.logInfo("MCP_TEST_CANCELLED"))
+            )
+          : Ref.get(current).pipe(
+              Effect.filterOrFail(
+                (item) => item.key === key,
+                () => new Missing({ key })
+              )
+            ),
+      SetTitle: (item) =>
+        Ref.get(current).pipe(
+          Effect.filterOrFail(
+            (previous) => previous.key === item.key,
+            () => new Missing({ key: item.key })
+          ),
+          Effect.andThen(Ref.set(current, item)),
+          Effect.as(item)
+        ),
+      WatchEvents: () => Stream.fromEffect(Ref.get(current)),
+    };
+  })
+);
+
+const client = Layer.unwrap(
+  RpcTest.makeClient(Api).pipe(
+    Effect.map((service) => Layer.succeed(Client, service))
+  )
+).pipe(Layer.provide(handlers));
+
+const program = main.pipe(Effect.provide([client, BunServices.layer]));
+
+runWith(program);

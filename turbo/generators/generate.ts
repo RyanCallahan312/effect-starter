@@ -3,6 +3,7 @@ import { Console, Effect, Layer, Schema, Stdio, Stream } from "effect";
 
 import { runMainStderr } from "../../tooling/src/runtime/runtime-stderr.ts";
 import { env, infra, mutation, oracles } from "./addons.ts";
+import { artifactStore, cli, mcp, rpcApp, sqlite } from "./backend.ts";
 import { createPackage, init, slice } from "./projects.ts";
 import { generatorError, Workspace } from "./workspace.ts";
 
@@ -10,6 +11,11 @@ const actions = {
   init,
   package: createPackage,
   slice,
+  sqlite,
+  "artifact-store": artifactStore,
+  "rpc-app": rpcApp,
+  cli,
+  mcp,
   env,
   infra,
   mutation,
@@ -24,6 +30,11 @@ const main = Effect.fn("Generator.main")(function* main(
       "init",
       "package",
       "slice",
+      "sqlite",
+      "artifact-store",
+      "rpc-app",
+      "cli",
+      "mcp",
       "env",
       "infra",
       "mutation",

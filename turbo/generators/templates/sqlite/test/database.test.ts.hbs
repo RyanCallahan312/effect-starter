@@ -1,0 +1,386 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { scopedTestDir } from "{{testingPackage}}/env";
+import { checkpoints } from "{{testingPackage}}/sync";
+import { Effect, Fiber, FileSystem, Layer, Path, Schema, Stream } from "effect";
+import { Digest, SecureRandom } from "effect/crypto";
+import { SqlClient } from "effect/sql";
+import { expect } from "vitest";
+
+import { DatabaseConfig, Database } from "../src/database.ts";
+import { acquire, DatabaseError, open } from "../src/driver.ts";
+import { verifyFile } from "../src/recovery.ts";
+
+const platform = Layer.mergeAll(
+  BunServices.layer,
+  SecureRandom.layerWebCrypto,
+  Digest.layerWebCrypto
+);
+
+const configFor = (paths: Path.Path, dir: string) =>
+  DatabaseConfig.make({
+    filename: paths.join(dir, "data.sqlite"),
+    backupDirectory: paths.join(dir, "backups"),
+  });
+
+it.effect(
+  "acquires one persistent client per layer lifetime and configures SQLite pragmas",
+  () =>
+    Effect.gen(function* persistentClient() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+      let acquisitions = 0;
+
+      const counted = Layer.effect(
+        SqlClient.SqlClient,
+        Effect.gen(function* countAcquisition() {
+          acquisitions += 1;
+
+          return yield* acquire(config.filename);
+        })
+      );
+
+      const layer = Layer.effect(Database, Database.make(config)).pipe(
+        Layer.provide(counted)
+      );
+
+      yield* Effect.gen(function* exercise() {
+        const database = yield* Database;
+
+        const pragmas = yield* database.read((query) =>
+          Effect.gen(function* readPragmas() {
+            const journal = yield* query("PRAGMA journal_mode");
+            const foreignKeys = yield* query("PRAGMA foreign_keys");
+            const tempStore = yield* query("PRAGMA temp_store");
+            const busyTimeout = yield* query("PRAGMA busy_timeout");
+
+            return { journal, foreignKeys, tempStore, busyTimeout };
+          })
+        );
+
+        expect(pragmas.journal).toEqual([{ journal_mode: "wal" }]);
+        expect(pragmas.foreignKeys).toEqual([{ foreign_keys: 1 }]);
+        expect(pragmas.tempStore).toEqual([{ temp_store: 2 }]);
+        expect(pragmas.busyTimeout).toEqual([{ timeout: 5000 }]);
+
+        yield* database.read((query) =>
+          query("CREATE TEMP TABLE scratch (id TEXT)")
+        );
+
+        for (const [index, id] of ["a", "b", "c"].entries()) {
+          yield* database.transaction((query) =>
+            query(
+              "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+              ["items", id, "{}"]
+            ).pipe(Effect.asVoid)
+          );
+          expect(
+            yield* database.read((query) =>
+              query(
+                "SELECT count(*) AS count FROM records WHERE collection = ?",
+                ["items"]
+              )
+            )
+          ).toEqual([{ count: index + 1 }]);
+        }
+
+        yield* database.transaction((query) =>
+          query("INSERT INTO scratch VALUES (?)", ["kept"]).pipe(Effect.asVoid)
+        );
+        expect(
+          yield* database.read((query) => query("SELECT id FROM scratch"))
+        ).toEqual([{ id: "kept" }]);
+        expect(acquisitions).toBe(1);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+  "keeps reads outside transactions and rolls back failed transactions",
+  () =>
+    Effect.gen(function* readsAndTransactions() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+
+      yield* Effect.gen(function* exercise() {
+        const database = yield* Database;
+
+        const nested = yield* Effect.flip(
+          database.transaction(() =>
+            database.read((query) => query("SELECT 1"))
+          )
+        );
+
+        expect(nested.operation).toBe("nested");
+
+        const failed = yield* Effect.flip(
+          database.transaction((query) =>
+            Effect.gen(function* abort() {
+              yield* query(
+                "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+                ["items", "rolled-back", "{}"]
+              );
+
+              return yield* Effect.fail("abort");
+            })
+          )
+        );
+
+        expect(failed).toBe("abort");
+        expect(
+          yield* database.read((query) =>
+            query("SELECT id FROM records WHERE collection = ?", ["items"])
+          )
+        ).toEqual([]);
+
+        const readFailure = yield* Effect.flip(
+          database.read((query) =>
+            Effect.gen(function* autocommit() {
+              yield* query(
+                "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+                ["items", "autocommit", "{}"]
+              );
+
+              return yield* Effect.fail("read-failed");
+            })
+          )
+        );
+
+        expect(readFailure).toBe("read-failed");
+        expect(
+          yield* database.read((query) =>
+            query("SELECT id FROM records WHERE collection = ?", ["items"])
+          )
+        ).toEqual([{ id: "autocommit" }]);
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+  "serializes reads behind writes and releases the gate after interruption",
+  () =>
+    Effect.gen(function* interruptedWrite() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+
+      yield* Effect.gen(function* exercise() {
+        const database = yield* Database;
+        yield* database.read((query) =>
+          query("CREATE TEMP TABLE scratch (id TEXT)")
+        );
+
+        const sync = yield* checkpoints;
+        const pause = yield* sync.gate("after-insert");
+
+        const writer = yield* Effect.forkChild(
+          database.transaction((query) =>
+            query("INSERT INTO scratch VALUES (?)", ["uncommitted"]).pipe(
+              Effect.andThen(pause.enter)
+            )
+          )
+        );
+
+        yield* pause.entered;
+
+        const reader = yield* Effect.forkChild(
+          database.read((query) => query("SELECT id FROM scratch")),
+          { startImmediately: true }
+        );
+
+        expect(reader.pollUnsafe()).toBeUndefined();
+        yield* Fiber.interrupt(writer);
+        expect(yield* Fiber.join(reader)).toEqual([]);
+
+        yield* database.transaction((query) =>
+          query("INSERT INTO scratch VALUES (?)", ["committed"]).pipe(
+            Effect.asVoid
+          )
+        );
+        expect(
+          yield* database.read((query) =>
+            query("SELECT id FROM scratch ORDER BY id")
+          )
+        ).toEqual([{ id: "committed" }]);
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+  "reopens an existing database without duplicating the records migration",
+  () =>
+    Effect.gen(function* reopenExisting() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+
+      yield* Effect.scoped(
+        Effect.gen(function* first() {
+          const database = yield* Database;
+          yield* database.transaction((query) =>
+            query(
+              "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+              ["items", "kept", '{"ok":true}']
+            ).pipe(Effect.asVoid)
+          );
+        }).pipe(Effect.provide(Database.layer(config)))
+      );
+
+      yield* Effect.gen(function* second() {
+        const database = yield* Database;
+        expect(
+          yield* database.read((query) =>
+            query("SELECT id, payload FROM records WHERE collection = ?", [
+              "items",
+            ])
+          )
+        ).toEqual([{ id: "kept", payload: '{"ok":true}' }]);
+        expect(
+          yield* database.read((query) =>
+            query("SELECT count(*) AS count FROM effect_sql_migrations")
+          )
+        ).toEqual([{ count: 1 }]);
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+  "backs up committed WAL data, rehearses rollback, and restores transactionally",
+  () =>
+    Effect.gen(function* recovery() {
+      const paths = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+
+      yield* Effect.gen(function* lifecycle() {
+        const database = yield* Database;
+        yield* database.transaction((query) =>
+          query(
+            "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?), (?, ?, ?)",
+            [
+              "items",
+              "a",
+              '{"title":"alpha"}',
+              "items",
+              "b",
+              '{"title":"beta"}',
+            ]
+          ).pipe(Effect.asVoid)
+        );
+
+        expect(
+          yield* database.read((query) => query("PRAGMA journal_mode"))
+        ).toEqual([{ journal_mode: "wal" }]);
+        expect(yield* fs.exists(`${config.filename}-wal`)).toBe(true);
+
+        const backup = yield* database.backup();
+        expect(backup.verified).toBe(true);
+        expect(backup.records).toBe(2);
+
+        const backupPath = paths.join(
+          paths.resolve(config.backupDirectory),
+          `${backup.id}.sqlite`
+        );
+
+        expect(
+          yield* fs
+            .stream(`${backupPath}.json`)
+            .pipe(Stream.decodeText(), Stream.mkString)
+        ).not.toContain("alpha");
+        expect(yield* verifyFile(backupPath)).toMatchObject({
+          totals: { records: 2 },
+        });
+
+        const freshRows = yield* Effect.scoped(
+          Effect.gen(function* freshRead() {
+            const fresh = yield* open(backupPath, true);
+
+            return yield* fresh.query(
+              "SELECT id, payload FROM records WHERE collection = ? ORDER BY id",
+              ["items"]
+            );
+          })
+        );
+
+        expect(freshRows).toEqual([
+          { id: "a", payload: '{"title":"alpha"}' },
+          { id: "b", payload: '{"title":"beta"}' },
+        ]);
+        expect(yield* database.rehearse(backup.id)).toBe(true);
+
+        yield* database.transaction((query) =>
+          query(
+            "CREATE TRIGGER block_restore BEFORE INSERT ON records BEGIN SELECT RAISE(ABORT, 'blocked'); END"
+          ).pipe(Effect.asVoid)
+        );
+
+        const blocked = yield* Effect.flip(database.restore(backup.id));
+        expect(Schema.is(DatabaseError)(blocked)).toBe(true);
+        expect(
+          yield* database.read((query) =>
+            query("SELECT id FROM records WHERE collection = ? ORDER BY id", [
+              "items",
+            ])
+          )
+        ).toEqual([{ id: "a" }, { id: "b" }]);
+
+        yield* database.transaction((query) =>
+          query("DROP TRIGGER block_restore").pipe(Effect.asVoid)
+        );
+        yield* database.transaction((query) =>
+          Effect.gen(function* changeLive() {
+            yield* query(
+              "DELETE FROM records WHERE collection = ? AND id = ?",
+              ["items", "b"]
+            );
+            yield* query(
+              "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+              ["items", "c", "{}"]
+            );
+          })
+        );
+
+        const restored = yield* database.restore(backup.id);
+        expect(restored.id).toBe(backup.id);
+        expect(
+          yield* database.read((query) =>
+            query("SELECT id FROM records WHERE collection = ? ORDER BY id", [
+              "items",
+            ])
+          )
+        ).toEqual([{ id: "a" }, { id: "b" }]);
+        expect(yield* database.listBackups()).toHaveLength(1);
+
+        yield* Effect.scoped(
+          Effect.gen(function* tamper() {
+            const copy = yield* open(backupPath, false);
+            yield* copy.transaction((query) =>
+              query(
+                "UPDATE records SET payload = ? WHERE collection = ? AND id = ?",
+                ['{"title":"changed"}', "items", "a"]
+              ).pipe(Effect.asVoid)
+            );
+          })
+        );
+
+        const tampered = yield* Effect.flip(database.restore(backup.id));
+        expect(Schema.is(DatabaseError)(tampered)).toBe(true);
+        expect(
+          Schema.is(DatabaseError)(
+            yield* Effect.flip(database.rehearse(backup.id))
+          )
+        ).toBe(true);
+        expect(
+          yield* database.read((query) =>
+            query(
+              "SELECT id, payload FROM records WHERE collection = ? AND id = ?",
+              ["items", "a"]
+            )
+          )
+        ).toEqual([{ id: "a", payload: '{"title":"alpha"}' }]);
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);

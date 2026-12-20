@@ -1,0 +1,159 @@
+import * as BunHttpServer from "@effect/platform-bun/BunHttpServer";
+import * as BunSocket from "@effect/platform-bun/BunSocket";
+import { Api, Client, Missing, settings } from "{{contractsPackage}}";
+import type { Success } from "{{contractsPackage}}";
+import {
+  Console,
+  Context,
+  Effect,
+  Layer,
+  Redacted,
+  Ref,
+  Schema,
+  Stream,
+} from "effect";
+import { Mac, SecureRandom } from "effect/crypto";
+import {
+  HttpRouter,
+  HttpServer,
+  HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
+import { RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
+
+const handlers = Api.toLayer(
+  Effect.gen(function* makeHandlers() {
+    const current = yield* Ref.make<Success<"GetItem">>({
+      key: "first",
+      title: "Welcome",
+    });
+
+    return {
+      GetItem: ({ key }) =>
+        Ref.get(current).pipe(
+          Effect.filterOrFail(
+            (item) => item.key === key,
+            () => new Missing({ key })
+          )
+        ),
+      SetTitle: (item) =>
+        Ref.get(current).pipe(
+          Effect.filterOrFail(
+            (previous) => previous.key === item.key,
+            () => new Missing({ key: item.key })
+          ),
+          Effect.andThen(Ref.set(current, item)),
+          Effect.as(item)
+        ),
+      WatchEvents: () => Stream.fromEffect(Ref.get(current)),
+    };
+  })
+);
+
+const encoder = new TextEncoder();
+const sameSite = Schema.is(Schema.Literal("same-origin"));
+const denied = HttpServerResponse.empty({ status: 403 });
+
+const routes = (token: Redacted.Redacted) =>
+  HttpRouter.use((router) =>
+    Effect.gen(function* register() {
+      const { address } = yield* HttpServer.HttpServer;
+
+      const origin = HttpServer.formatAddress(address);
+      const host = origin.slice("http://".length);
+      const expected = encoder.encode(`Bearer ${Redacted.value(token)}`);
+      const random = yield* SecureRandom.SecureRandom;
+      const session = yield* random.uuidV4();
+      const browserKey = encoder.encode(`Bearer ${session}`);
+      const post = yield* RpcServer.toHttpEffect(Api);
+      const upgrade = yield* RpcServer.toHttpEffectWebsocket(Api);
+
+      const local = ({ headers }: HttpServerRequest.HttpServerRequest) =>
+        headers["host"] === host &&
+        (headers["origin"] === undefined || headers["origin"] === origin);
+
+      const authorized = Effect.gen(function* authorized() {
+        const req = yield* HttpServerRequest.HttpServerRequest;
+        const supplied = encoder.encode(req.headers["authorization"] ?? "");
+
+        return (
+          local(req) &&
+          (Mac.timingSafeEqual(expected, supplied) ||
+            (sameSite(req.headers["sec-fetch-site"]) &&
+              Mac.timingSafeEqual(browserKey, supplied)))
+        );
+      });
+
+      yield* router.add(
+        "GET",
+        "/api/identity",
+        Effect.gen(function* identity() {
+          const req = yield* HttpServerRequest.HttpServerRequest;
+
+          if (
+            !local(req) ||
+            !sameSite(req.headers["sec-fetch-site"]) ||
+            !Schema.is(Schema.Literal("web"))(req.headers["x-rpc-client"])
+          ) {
+            return denied;
+          }
+
+          return yield* HttpServerResponse.json(
+            { session },
+            { headers: { "cache-control": "no-store" } }
+          );
+        })
+      );
+      yield* router.add(
+        "POST",
+        "/rpc",
+        authorized.pipe(
+          Effect.flatMap((ok) => (ok ? post : Effect.succeed(denied)))
+        )
+      );
+      yield* router.add(
+        "GET",
+        "/rpc/ws",
+        authorized.pipe(
+          Effect.flatMap((ok) => (ok ? upgrade : Effect.succeed(denied)))
+        )
+      );
+    })
+  ).pipe(
+    Layer.provide([
+      SecureRandom.layerWebCrypto,
+      handlers,
+      RpcSerialization.layerNdjson,
+    ])
+  );
+
+export const server = ({ port, token }: Effect.Success<typeof settings>) =>
+  HttpRouter.serve(routes(token), {
+    disableLogger: true,
+    disableListenLog: true,
+  }).pipe(
+    Layer.provideMerge(BunHttpServer.layer({ hostname: "127.0.0.1", port }))
+  );
+
+export const websocketClient = (port: number, token: Redacted.Redacted) =>
+  Client.layer.pipe(
+    Layer.provide(
+      RpcClient.layerProtocolSocket().pipe(
+        Layer.provide([
+          BunSocket.layerWebSocket(`ws://127.0.0.1:${port}/rpc/ws`, {
+            headers: { authorization: `Bearer ${Redacted.value(token)}` },
+          }),
+          RpcSerialization.layerNdjson,
+        ])
+      )
+    )
+  );
+
+export const main = Effect.gen(function* serve() {
+  const config = yield* settings;
+  const services = yield* Layer.build(server(config));
+  const { address } = Context.get(services, HttpServer.HttpServer);
+  yield* Console.log(HttpServer.formatAddress(address));
+
+  return yield* Effect.never;
+}).pipe(Effect.scoped, Effect.withSpan("Server.serve"));

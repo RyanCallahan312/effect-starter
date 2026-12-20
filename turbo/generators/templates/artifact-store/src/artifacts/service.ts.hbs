@@ -1,0 +1,361 @@
+import {
+  Bytes,
+  Channel,
+  Stream,
+  Context,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Redacted,
+  Schema,
+} from "effect";
+import { SecureRandom } from "effect/crypto";
+
+import {
+  ArtifactAlreadyExists,
+  ArtifactCorrupt,
+  ArtifactId,
+  ArtifactInvalidId,
+  ArtifactIoError,
+  ArtifactKindMismatch,
+  ArtifactMetadata,
+  ArtifactNotFound,
+} from "#artifacts/model";
+import type {
+  ArtifactKind,
+  ArtifactOperation,
+  ArtifactPutOptions,
+} from "#artifacts/model";
+
+const ARTIFACTS_DIRECTORY = "artifacts";
+const PAYLOAD_FILE = "payload";
+const METADATA_FILE = "metadata.json";
+const METADATA_VERSION = 1;
+const BinaryKind = Schema.Literal("binary");
+
+const ArtifactMetadataJson = Schema.fromJsonString(ArtifactMetadata, {
+  space: 2,
+});
+
+const encodeUtf8 = (text: string) =>
+  Stream.make(text).pipe(
+    Stream.encodeText,
+    Stream.runCollect,
+    Effect.map(Bytes.concat)
+  );
+
+const decodeUtf8 = (bytes: Uint8Array) =>
+  Stream.make(bytes).pipe(
+    Stream.pipeThroughChannel(
+      Channel.decodeText<never, unknown>("utf-8", { ignoreBOM: true })
+    ),
+    Stream.mkString
+  );
+
+const ioError = (operation: typeof ArtifactOperation.Type, cause: unknown) =>
+  new ArtifactIoError({ operation, cause: Redacted.make(cause) });
+
+const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
+  const root = paths.resolve(dataDir, ARTIFACTS_DIRECTORY);
+
+  yield* fs
+    .makeDirectory(root, { recursive: true, mode: 0o700 })
+    .pipe(Effect.mapError((cause) => ioError("initialize", cause)));
+
+  const metadataPath = (dir: string) => paths.join(dir, METADATA_FILE);
+  const payloadPath = (dir: string) => paths.join(dir, PAYLOAD_FILE);
+
+  const resolve = Effect.fnUntraced(function* resolve(
+    input: typeof ArtifactId.Type
+  ) {
+    const decoded = Schema.decodeOption(ArtifactId)(input);
+
+    if (Option.isNone(decoded)) {
+      return yield* new ArtifactInvalidId({ reason: "invalid_id" });
+    }
+
+    const within = paths.resolveWithin(root, decoded.value);
+
+    return yield* Option.match(within, {
+      onNone: () =>
+        Effect.fail(new ArtifactInvalidId({ reason: "escapes_root" })),
+      onSome: (dir) => Effect.succeed({ id: decoded.value, dir }),
+    });
+  });
+
+  const stage = Effect.fnUntraced(function* stage(
+    dir: string,
+    name: string,
+    bytes: Uint8Array
+  ) {
+    const temp = paths.join(dir, `.${name}.${yield* random.uuidV4()}.tmp`);
+
+    yield* Effect.scoped(
+      Effect.gen(function* writeStaged() {
+        const file = yield* fs.open(temp, { flag: "wx", mode: 0o600 });
+
+        yield* file.writeAll(bytes);
+        yield* file.sync;
+      })
+    ).pipe(Effect.mapError((cause) => ioError("put", cause)));
+
+    return temp;
+  });
+
+  const readMetadata = Effect.fnUntraced(function* readMetadata(
+    id: typeof ArtifactId.Type,
+    dir: string,
+    operation: typeof ArtifactOperation.Type
+  ) {
+    const raw = yield* fs.readFileString(metadataPath(dir)).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () =>
+        Effect.fail(new ArtifactNotFound({ id }))
+      ),
+      Effect.catchTag("PlatformError", (cause) =>
+        Effect.fail(ioError(operation, cause))
+      )
+    );
+
+    const decoded = Schema.decodeOption(ArtifactMetadataJson)(raw);
+
+    if (Option.isNone(decoded)) {
+      return yield* new ArtifactCorrupt({ id, reason: "metadata_invalid" });
+    }
+
+    const metadata = decoded.value;
+
+    if (metadata.id !== id) {
+      return yield* new ArtifactCorrupt({ id, reason: "metadata_mismatch" });
+    }
+
+    return metadata;
+  });
+
+  const readPayload = Effect.fnUntraced(function* readPayload(
+    id: typeof ArtifactId.Type,
+    dir: string,
+    metadata: typeof ArtifactMetadata.Type,
+    operation: typeof ArtifactOperation.Type
+  ) {
+    const bytes = yield* fs.readFile(payloadPath(dir)).pipe(
+      Effect.catchReason("PlatformError", "NotFound", () =>
+        Effect.fail(new ArtifactCorrupt({ id, reason: "payload_missing" }))
+      ),
+      Effect.catchTag("PlatformError", (cause) =>
+        Effect.fail(ioError(operation, cause))
+      )
+    );
+
+    if (bytes.byteLength !== metadata.byteLength) {
+      return yield* new ArtifactCorrupt({
+        id,
+        reason: "payload_size_mismatch",
+      });
+    }
+
+    return bytes;
+  });
+
+  const putBytes = Effect.fnUntraced(function* putBytes(
+    kind: typeof ArtifactKind.Type,
+    input: Uint8Array,
+    options: typeof ArtifactPutOptions.Type
+  ) {
+    const bytes = new Uint8Array(input);
+    const id = ArtifactId.make(yield* random.uuidV4());
+    const located = yield* resolve(id);
+
+    const metadata: typeof ArtifactMetadata.Type = {
+      schemaVersion: METADATA_VERSION,
+      id: located.id,
+      kind,
+      mediaType: options.mediaType ?? null,
+      byteLength: bytes.byteLength,
+      createdAt: yield* DateTime.now,
+    };
+
+    const encoded = yield* Schema.encodeEffect(ArtifactMetadataJson)(
+      metadata
+    ).pipe(Effect.mapError((cause) => ioError("put", cause)));
+
+    const sidecarBytes = yield* encodeUtf8(encoded);
+    let committed = false;
+
+    yield* Effect.acquireUseRelease(
+      fs.makeDirectory(located.dir, { mode: 0o700 }).pipe(
+        Effect.catchReason("PlatformError", "AlreadyExists", () =>
+          Effect.fail(new ArtifactAlreadyExists({ id: located.id }))
+        ),
+        Effect.catchTag("PlatformError", (cause) =>
+          Effect.fail(ioError("put", cause))
+        ),
+        Effect.as(located.dir)
+      ),
+      (dir) =>
+        Effect.gen(function* publish() {
+          const payload = yield* stage(dir, PAYLOAD_FILE, bytes);
+
+          yield* fs
+            .rename(payload, payloadPath(dir))
+            .pipe(Effect.mapError((cause) => ioError("put", cause)));
+
+          const sidecar = yield* stage(dir, METADATA_FILE, sidecarBytes);
+
+          yield* Effect.uninterruptible(
+            Effect.gen(function* commit() {
+              yield* fs.rename(sidecar, metadataPath(dir));
+              committed = true;
+            })
+          ).pipe(Effect.mapError((cause) => ioError("put", cause)));
+        }),
+      () =>
+        committed
+          ? Effect.void
+          : fs
+              .remove(located.dir, { recursive: true, force: true })
+              .pipe(Effect.mapError((cause) => ioError("delete", cause)))
+    );
+
+    return metadata;
+  });
+
+  const putBinary = Effect.fn("ArtifactStore.putBinary")(function* putBinary(
+    data: Uint8Array,
+    options: typeof ArtifactPutOptions.Type = {}
+  ) {
+    return yield* putBytes("binary", data, options);
+  });
+
+  const putText = Effect.fn("ArtifactStore.putText")(function* putText(
+    text: string,
+    options: typeof ArtifactPutOptions.Type = {}
+  ) {
+    return yield* putBytes("text", yield* encodeUtf8(text), options);
+  });
+
+  const readBinary = Effect.fn("ArtifactStore.readBinary")(function* readBinary(
+    input: typeof ArtifactId.Type
+  ) {
+    const located = yield* resolve(input);
+    const metadata = yield* readMetadata(located.id, located.dir, "read");
+
+    return yield* readPayload(located.id, located.dir, metadata, "read");
+  });
+
+  const readText = Effect.fn("ArtifactStore.readText")(function* readText(
+    input: typeof ArtifactId.Type
+  ) {
+    const located = yield* resolve(input);
+    const metadata = yield* readMetadata(located.id, located.dir, "read");
+
+    if (Schema.is(BinaryKind)(metadata.kind)) {
+      return yield* new ArtifactKindMismatch({
+        id: located.id,
+        expected: "text",
+        actual: metadata.kind,
+      });
+    }
+
+    const bytes = yield* readPayload(located.id, located.dir, metadata, "read");
+    const text = yield* decodeUtf8(bytes);
+    const encoded = yield* encodeUtf8(text);
+
+    if (
+      encoded.length !== bytes.length ||
+      !bytes.every((value, index) => value === encoded[index])
+    ) {
+      return yield* new ArtifactCorrupt({
+        id: located.id,
+        reason: "text_invalid",
+      });
+    }
+
+    return text;
+  });
+
+  const inspect = Effect.fn("ArtifactStore.inspect")(function* inspect(
+    input: typeof ArtifactId.Type
+  ) {
+    const located = yield* resolve(input);
+
+    return yield* readMetadata(located.id, located.dir, "inspect");
+  });
+
+  const list = Effect.fn("ArtifactStore.list")(function* list() {
+    const names = yield* fs
+      .readDirectory(root)
+      .pipe(Effect.mapError((cause) => ioError("list", cause)));
+
+    const entries: (typeof ArtifactMetadata.Type)[] = [];
+
+    for (const name of names) {
+      if (!Schema.is(ArtifactId)(name)) {
+        continue;
+      }
+
+      const id = ArtifactId.make(name);
+      const located = yield* resolve(id);
+
+      const metadata = yield* readMetadata(id, located.dir, "list").pipe(
+        Effect.catchTag("ArtifactNotFound", () => Effect.succeed(null))
+      );
+
+      if (metadata !== null) {
+        entries.push(metadata);
+      }
+    }
+
+    entries.sort((left, right) => {
+      const order =
+        DateTime.toEpochMillis(left.createdAt) -
+        DateTime.toEpochMillis(right.createdAt);
+
+      return order === 0 ? left.id.localeCompare(right.id) : order;
+    });
+
+    return entries;
+  });
+
+  const deleteArtifact = Effect.fn("ArtifactStore.delete")(
+    function* deleteArtifact(input: typeof ArtifactId.Type) {
+      const located = yield* resolve(input);
+      const metadata = yield* readMetadata(located.id, located.dir, "delete");
+
+      yield* fs.remove(located.dir, { recursive: true }).pipe(
+        Effect.catchReason("PlatformError", "NotFound", () =>
+          Effect.fail(new ArtifactNotFound({ id: located.id }))
+        ),
+        Effect.catchTag("PlatformError", (cause) =>
+          Effect.fail(ioError("delete", cause))
+        )
+      );
+
+      return metadata;
+    }
+  );
+
+  return {
+    putBinary,
+    putText,
+    readBinary,
+    readText,
+    inspect,
+    list,
+    delete: deleteArtifact,
+  };
+});
+
+export class ArtifactStore extends Context.Service<
+  ArtifactStore,
+  Effect.Success<ReturnType<typeof make>>
+>()("{{packageName}}/ArtifactStore") {
+  static readonly make = make;
+  static readonly layer = (dataDir: string) =>
+    Layer.effect(this, this.make(dataDir));
+}

@@ -1,0 +1,147 @@
+import { Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Reactivity } from "effect/reactivity";
+import { SqlClient, SqlError } from "effect/sql";
+
+import * as SqliteClient from "#sqlite";
+
+export class DatabaseError extends Schema.TaggedError<
+  DatabaseError,
+  { readonly brand: unique symbol }
+>()("DatabaseError", {
+  operation: Schema.String,
+  cause: Schema.Redacted(Schema.Unknown),
+}) {}
+
+export const failure = (operation: string) => (cause: unknown) =>
+  new DatabaseError({ operation, cause: Redacted.make(cause) });
+
+type Parameter = string | number | boolean | null;
+
+export type Query = (
+  sql: string,
+  params?: readonly Parameter[]
+) => Effect.Effect<
+  readonly Readonly<Record<string, Schema.Json>>[],
+  DatabaseError
+>;
+
+export type Transaction = <A, E, R>(
+  use: (query: Query) => Effect.Effect<A, E, R>
+) => Effect.Effect<A, E | DatabaseError, R>;
+
+const makeQuery = (sql: SqlClient.SqlClient): Query =>
+  Effect.fn("Database.query")(function* query(
+    text: string,
+    params?: readonly Parameter[]
+  ) {
+    const values = params?.map((value) =>
+      Schema.is(Schema.Boolean)(value) ? Number(value) : value
+    );
+
+    // Safety: SQL text is fixed by the owning module; all values are bound separately.
+    return yield* sql
+      .unsafe<Readonly<Record<string, Schema.Json>>>(text, values)
+      .pipe(Effect.mapError(failure("query")));
+  });
+
+export const connectionFrom = (sql: SqlClient.SqlClient) => {
+  const query = makeQuery(sql);
+
+  const transaction: Transaction = Effect.fn("Database.transaction")(
+    function* transaction<A, E, R>(
+      use: (query: Query) => Effect.Effect<A, E, R>
+    ) {
+      const run = Effect.gen(function* runInTransaction() {
+        const owner = yield* Effect.serviceOption(sql.transactionService);
+
+        if (Option.isNone(owner)) {
+          return yield* failure("transaction")("Transaction is not active");
+        }
+
+        const transactionalQuery: Query = Effect.fn(
+          "Database.transactionalQuery"
+        )(function* transactionalQuery(
+          text: string,
+          params?: readonly Parameter[]
+        ) {
+          const current = yield* Effect.serviceOption(sql.transactionService);
+
+          if (Option.isNone(current) || current.value !== owner.value) {
+            return yield* failure("transaction")(
+              "Transaction handle has escaped its owner"
+            );
+          }
+
+          yield* SqlClient.activeTransactionConnection(current.value).pipe(
+            Effect.mapError(failure("transaction"))
+          );
+
+          return yield* query(text, params);
+        });
+
+        return yield* use(transactionalQuery);
+      });
+
+      return yield* sql
+        .withTransaction(run)
+        .pipe(
+          Effect.mapError((error) =>
+            SqlError.isSqlError(error) ? failure("transaction")(error) : error
+          )
+        );
+    }
+  );
+
+  return { query, transaction };
+};
+
+export type Connection = ReturnType<typeof connectionFrom>;
+
+export const acquire = Effect.fn("Database.acquire")(function* acquire(
+  filename: string,
+  readOnly?: boolean
+) {
+  const client: SqlClient.SqlClient = yield* SqliteClient.make({
+    filename,
+    readonly: readOnly === true,
+    busyTimeout: "5 seconds",
+  }).pipe(
+    Effect.provideService(Reactivity.Reactivity, yield* Reactivity.make),
+    Effect.mapError(failure("open"))
+  );
+
+  return client;
+});
+
+export const clientLayer = (filename: string, readOnly?: boolean) =>
+  Layer.effect(SqlClient.SqlClient, acquire(filename, readOnly));
+
+export const configure = Effect.fn("Database.configure")(function* configure(
+  query: Query,
+  readOnly: boolean
+) {
+  yield* query("PRAGMA foreign_keys = ON");
+  yield* query("PRAGMA busy_timeout = 5000");
+  yield* query("PRAGMA temp_store = MEMORY");
+
+  if (!readOnly) {
+    yield* query("PRAGMA journal_mode = WAL");
+    yield* query("PRAGMA synchronous = NORMAL");
+  }
+});
+
+export const open = Effect.fn("Database.open")(function* open(
+  filename: string,
+  readOnly?: boolean
+) {
+  const valid = yield* Schema.decodeEffect(Schema.NonEmptyString)(
+    filename
+  ).pipe(Effect.mapError(failure("config")));
+
+  const readOnlyFlag = readOnly === true;
+  const sql = yield* acquire(valid, readOnlyFlag);
+  const connection = connectionFrom(sql);
+  yield* configure(connection.query, readOnlyFlag);
+
+  return connection;
+});

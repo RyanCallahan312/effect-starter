@@ -1,0 +1,190 @@
+import { Effect, Option, Schema } from "effect";
+import { SqlSchema } from "effect/sql";
+
+import { Database } from "#database";
+import { failure } from "#driver";
+import type { DatabaseError, Query } from "#driver";
+
+export type Transaction = <A, E>(
+  use: (query: Query) => Effect.Effect<A, E>
+) => Effect.Effect<A, E | DatabaseError>;
+
+export interface Access {
+  readonly read: Transaction;
+  readonly transaction: Transaction;
+}
+
+const row = <A>(id: string, value: A) => ({ id, value });
+
+export type Row<A> = Readonly<ReturnType<typeof row<A>>>;
+
+export class RecordNotFound extends Schema.TaggedError<
+  RecordNotFound,
+  { readonly brand: unique symbol }
+>()("RecordNotFound", {
+  collection: Schema.String,
+  id: Schema.String,
+}) {}
+
+export interface Collection<A> {
+  readonly find: (
+    id: string
+  ) => Effect.Effect<Row<A> | undefined, DatabaseError>;
+  readonly get: (
+    id: string
+  ) => Effect.Effect<Row<A>, DatabaseError | RecordNotFound>;
+  readonly list: Effect.Effect<readonly Row<A>[], DatabaseError>;
+  readonly insert: (value: A) => Effect.Effect<void, DatabaseError>;
+  readonly remove: (id: string) => Effect.Effect<void, DatabaseError>;
+}
+
+const readError = (error: Schema.SchemaError | DatabaseError) =>
+  Schema.isSchemaError(error) ? failure("decode")(error) : error;
+
+const encodeError = (error: Schema.SchemaError | DatabaseError) =>
+  Schema.isSchemaError(error) ? failure("encode")(error) : error;
+
+export const collection = <A, I>(
+  access: Access,
+  name: string,
+  model: Schema.Codec<A, I>,
+  identify: (value: A) => string
+): Collection<A> => {
+  const codec = Schema.fromJsonString(model);
+
+  const Stored = Schema.Struct({
+    id: Schema.String,
+    payload: codec,
+  });
+
+  const Put = Schema.Struct({
+    collection: Schema.String,
+    id: Schema.String,
+    payload: codec,
+  });
+
+  const read = Effect.fn("Repository.read")(function* read(
+    query: Query,
+    id: string
+  ) {
+    const found = yield* SqlSchema.findOneOption({
+      Request: Schema.String,
+      Result: Stored,
+      execute: (key) =>
+        query(
+          "SELECT id, payload FROM records WHERE collection = ? AND id = ?",
+          [name, key]
+        ),
+    })(id).pipe(Effect.mapError(readError));
+
+    return found.pipe(
+      Option.map((entry) => row(entry.id, entry.payload)),
+      Option.getOrUndefined
+    );
+  });
+
+  const listRows = Effect.fn("Repository.listRows")(function* listRows(
+    query: Query
+  ) {
+    const entries = yield* SqlSchema.findAll({
+      Request: Schema.Void,
+      Result: Stored,
+      execute: () =>
+        query(
+          "SELECT id, payload FROM records WHERE collection = ? ORDER BY id",
+          [name]
+        ),
+    })(undefined).pipe(Effect.mapError(readError));
+
+    return entries.map((entry) => row(entry.id, entry.payload));
+  });
+
+  const insertRow = Effect.fn("Repository.insertRow")(function* insertRow(
+    query: Query,
+    id: string,
+    value: A
+  ) {
+    const insert = SqlSchema.void({
+      Request: Put,
+      execute: (request) =>
+        query(
+          "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+          [request.collection, request.id, request.payload]
+        ),
+    });
+
+    yield* insert({ collection: name, id, payload: value }).pipe(
+      Effect.mapError(encodeError)
+    );
+  });
+
+  const removeRow = Effect.fn("Repository.removeRow")(function* removeRow(
+    query: Query,
+    id: string
+  ) {
+    yield* query("DELETE FROM records WHERE collection = ? AND id = ?", [
+      name,
+      id,
+    ]);
+  });
+
+  return {
+    find: Effect.fn("Repository.find")(function* find(id: string) {
+      return yield* access.read((query) => read(query, id));
+    }),
+    get: Effect.fn("Repository.get")(function* get(id: string) {
+      const found = yield* access.read((query) => read(query, id));
+
+      if (found === undefined) {
+        return yield* RecordNotFound.make({ collection: name, id });
+      }
+
+      return found;
+    }),
+    list: access.read(listRows).pipe(Effect.withSpan("Repository.list")),
+    insert: Effect.fn("Repository.insert")(function* insert(value: A) {
+      return yield* access.transaction((query) =>
+        insertRow(query, identify(value), value)
+      );
+    }),
+    remove: Effect.fn("Repository.remove")(function* remove(id: string) {
+      return yield* access.transaction((query) => removeRow(query, id));
+    }),
+  };
+};
+
+export interface UnitOfWork<Repositories> {
+  readonly repositories: Repositories;
+  readonly atomic: <A, E>(
+    use: (repositories: Repositories) => Effect.Effect<A, E>
+  ) => Effect.Effect<A, E | DatabaseError>;
+}
+
+export const makeUnitOfWork = Effect.fn("UnitOfWork.make")(
+  function* makeUnitOfWork<Repositories>(
+    build: (access: Access) => Repositories
+  ): Effect.fn.Return<UnitOfWork<Repositories>, never, Database> {
+    const database = yield* Database;
+
+    const access: Access = {
+      read: database.read,
+      transaction: database.transaction,
+    };
+
+    return {
+      repositories: build(access),
+      atomic: Effect.fn("UnitOfWork.atomic")(function* atomic<A, E>(
+        use: (repositories: Repositories) => Effect.Effect<A, E>
+      ) {
+        return yield* database.transaction((query) => {
+          const direct: Access = {
+            read: (run) => run(query),
+            transaction: (run) => run(query),
+          };
+
+          return use(build(direct));
+        });
+      }),
+    };
+  }
+);

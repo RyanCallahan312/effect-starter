@@ -1,0 +1,99 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { Client, httpClient, Missing, settings } from "{{contractsPackage}}";
+import {
+  ConfigProvider,
+  Schema,
+  Effect,
+  Option,
+  Path,
+  Redacted,
+  Stream,
+} from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { expect } from "vitest";
+
+import { websocketClient } from "../src/index.ts";
+
+const exercise = Effect.fn("Transport.exercise")(function* exercise(
+  title: string
+) {
+  const client = yield* Client;
+  const item = yield* client.GetItem({ key: "first" });
+  expect(item).toEqual({ key: "first", title });
+  expect([...(yield* Stream.runCollect(client.WatchEvents()))]).toEqual([item]);
+  const failure = yield* Effect.flip(client.GetItem({ key: "second" }));
+  expect(failure).toBeInstanceOf(Missing);
+  yield* client.SetTitle({ key: "first", title: "Updated" });
+});
+
+it.live("binds once on port zero and authenticates both RPC transports", () =>
+  Effect.gen(function* checkTransports() {
+    const config = yield* settings.pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown({ RPC_PORT: "0", RPC_TOKEN: "test-key" })
+      )
+    );
+
+    expect(config.port).toBe(0);
+    expect(Redacted.isRedacted(config.token)).toBe(true);
+    expect(JSON.stringify(config)).not.toContain("test-key");
+
+    const path = yield* Path.Path;
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+    const child = yield* spawner.spawn(
+      ChildProcess.make("bun", ["run", "src/main.ts"], {
+        env: { RPC_PORT: "0", RPC_TOKEN: "test-key" },
+        extendEnv: true,
+        cwd: path.resolve(import.meta.dirname, ".."),
+        stderr: "inherit",
+      })
+    );
+
+    const line = yield* child.stdout.pipe(
+      Stream.decodeText(),
+      Stream.splitLines,
+      Stream.runHead
+    );
+
+    const origin = Option.getOrThrow(line);
+    expect(origin).toMatch(/^http:/u);
+    const url = yield* Schema.decodeEffect(Schema.URLFromString)(origin);
+    expect(url.hostname).toBe("127.0.0.1");
+    const port = Number(url.port);
+    expect(port).toBeGreaterThan(0);
+    const client = yield* HttpClient.HttpClient;
+
+    const headers = {
+      "sec-fetch-site": "same-origin",
+      "x-rpc-client": "web",
+      origin,
+    };
+
+    const identity = yield* client.get(`${origin}/api/identity`, { headers });
+    expect(identity.status).toBe(200);
+
+    const identityData = yield* Schema.decodeUnknownEffect(
+      Schema.Struct({ session: Schema.NonEmptyString })
+    )(yield* identity.json);
+
+    expect(identityData.session).not.toBe("test-key");
+    expect(
+      (yield* client.get(`${origin}/api/identity`, {
+        headers: { ...headers, origin: "https://example.org" },
+      })).status
+    ).toBe(403);
+    expect((yield* client.post(`${origin}/rpc`)).status).toBe(403);
+    expect((yield* client.get(`${origin}/rpc/ws`)).status).toBe(403);
+    yield* exercise("Welcome").pipe(
+      Effect.provide(httpClient(port, config.token))
+    );
+
+    return yield* exercise("Updated").pipe(
+      Effect.provide(websocketClient(port, config.token))
+    );
+  }).pipe(Effect.provide([FetchHttpClient.layer, BunServices.layer]))
+);

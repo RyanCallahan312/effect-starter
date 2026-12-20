@@ -1,0 +1,73 @@
+import { Effect, Exit } from "effect";
+
+import type { ArtifactId } from "#artifacts/model";
+import { ArtifactStore } from "#artifacts/service";
+
+export type { ArtifactFailure } from "#artifacts/model";
+
+export {
+  ArtifactAlreadyExists,
+  ArtifactCorrupt,
+  ArtifactId,
+  ArtifactInvalidId,
+  ArtifactIoError,
+  ArtifactKind,
+  ArtifactKindMismatch,
+  ArtifactMetadata,
+  ArtifactNotFound,
+  ArtifactOperation,
+  ArtifactPutOptions,
+  ArtifactStoreFailure,
+} from "#artifacts/model";
+
+export { ArtifactStore } from "#artifacts/service";
+
+export type StageText = ArtifactStore["Service"]["putText"];
+
+export type AtomicOperation<Transaction, BoundaryError = never> = <A, E>(
+  use: (transaction: Transaction) => Effect.Effect<A, E>
+) => Effect.Effect<A, E | BoundaryError>;
+
+export const stagedTransaction = Effect.fn("Artifacts.stagedTransaction")(
+  function* stagedTransaction() {
+    const store = yield* ArtifactStore;
+
+    return <Transaction, Result, Failure, BoundaryError>(
+      use: (
+        transaction: Transaction,
+        putText: StageText
+      ) => Effect.Effect<Result, Failure>,
+      atomic: AtomicOperation<Transaction, BoundaryError>,
+      replaced?: (result: Result) => typeof ArtifactId.Type
+    ) =>
+      // Invariant: only the body is interruptible; release must see the authoritative commit exit.
+      Effect.uninterruptibleMask((restore) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => new Set<typeof ArtifactId.Type>()),
+          (staged) => {
+            const putText: StageText = (text, options) =>
+              store.putText(text, options).pipe(
+                Effect.tap((artifact) =>
+                  Effect.sync(() => staged.add(artifact.id))
+                ),
+                Effect.uninterruptible
+              );
+
+            return atomic((transaction) => restore(use(transaction, putText)));
+          },
+          (staged, exit) => {
+            if (Exit.isSuccess(exit)) {
+              return replaced === undefined
+                ? Effect.void
+                : store.delete(replaced(exit.value)).pipe(Effect.asVoid);
+            }
+
+            return Effect.validate(staged, (id) => store.delete(id), {
+              concurrency: 1,
+              discard: true,
+            }).pipe(Effect.mapError(([first]) => first));
+          }
+        )
+      );
+  }
+);

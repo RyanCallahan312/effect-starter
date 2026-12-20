@@ -1,0 +1,208 @@
+import { Bytes, Effect, Equal, Schema, Stream } from "effect";
+import { Digest } from "effect/crypto";
+
+import { failure, open } from "#driver";
+import type { Connection, Query } from "#driver";
+import { latestMigration } from "#migrations";
+
+export const BackupIdSchema = Schema.String.check(
+  Schema.isPattern(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu
+  )
+).pipe(Schema.brand("{{packageName}}/BackupId"));
+
+export type BackupId = typeof BackupIdSchema.Type;
+
+export class BackupInfo extends Schema.Class<
+  BackupInfo,
+  { readonly brand: unique symbol }
+>("{{packageName}}/BackupInfo")({
+  id: BackupIdSchema,
+  createdAt: Schema.NonEmptyString,
+  verified: Schema.Literal(true),
+  records: Schema.Int,
+}) {}
+
+const inventoryEntry = Schema.Struct({
+  name: Schema.NonEmptyString,
+  rows: Schema.Int,
+  sha256: Schema.NonEmptyString,
+});
+
+const InventorySchema = Schema.Array(inventoryEntry);
+
+export type Inventory = typeof InventorySchema.Type;
+
+export const manifest = Schema.fromJsonString(
+  Schema.Struct({
+    backup: BackupInfo,
+    inventory: InventorySchema,
+  })
+);
+
+const tables = [
+  { name: "records", order: "collection, id" },
+  { name: "effect_sql_migrations", order: "migration_id" },
+] as const;
+
+const encodeRows = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.Array(Schema.Record(Schema.String, Schema.Json)))
+);
+
+const counts = Schema.Struct({ records: Schema.Int });
+
+const containsExpectedMigration = Schema.Struct({
+  migration_id: Schema.Literal(latestMigration.id),
+  name: Schema.Literal(latestMigration.name),
+});
+
+export const verify = Effect.fn("Recovery.verify")(function* verify(
+  query: Query
+) {
+  const integrity = yield* query("PRAGMA main.integrity_check");
+
+  if (
+    integrity.length !== 1 ||
+    !Schema.is(Schema.Struct({ integrity_check: Schema.Literal("ok") }))(
+      integrity[0]
+    )
+  ) {
+    return yield* failure("verify")("SQLite integrity check failed");
+  }
+
+  if ((yield* query("PRAGMA main.foreign_key_check")).length > 0) {
+    return yield* failure("verify")("Foreign key check failed");
+  }
+
+  const latest = yield* query(
+    "SELECT migration_id, name FROM main.effect_sql_migrations ORDER BY migration_id DESC LIMIT 1"
+  );
+
+  if (!Schema.is(containsExpectedMigration)(latest[0])) {
+    return yield* failure("verify")("Unexpected migration history");
+  }
+
+  const [summary] = yield* query(
+    "SELECT (SELECT count(*) FROM main.records) AS records"
+  );
+
+  const totals = yield* Schema.decodeUnknownEffect(counts)(summary).pipe(
+    Effect.mapError(failure("verify"))
+  );
+
+  const digest = yield* Digest.Digest;
+
+  const inventory = yield* Effect.forEach(
+    tables,
+    ({ name, order }) =>
+      Effect.gen(function* snapshot() {
+        const rows = yield* query(
+          `SELECT * FROM main.${name} ORDER BY ${order}`
+        );
+
+        const encoded = yield* encodeRows([...rows]).pipe(
+          Effect.mapError(failure("verify"))
+        );
+
+        const sha256 = yield* digest.digestHex(
+          Digest.sha256,
+          Bytes.concat(
+            yield* Stream.make(encoded).pipe(
+              Stream.encodeText,
+              Stream.runCollect
+            )
+          )
+        );
+
+        return { name, rows: rows.length, sha256 };
+      }),
+    { concurrency: 1 }
+  );
+
+  return { totals, inventory };
+});
+
+export const verifyFile = Effect.fn("Recovery.verifyFile")(function* verifyFile(
+  filename: string
+) {
+  return yield* Effect.scoped(
+    Effect.gen(function* verifyFresh() {
+      const fresh = yield* open(filename, true);
+
+      return yield* verify(fresh.query);
+    })
+  );
+});
+
+export const backupTo = Effect.fn("Recovery.backupTo")(function* backupTo(
+  query: Query,
+  target: string
+) {
+  const source = yield* verify(query);
+  yield* query("VACUUM INTO ?", [target]);
+  const copy = yield* verifyFile(target);
+
+  if (
+    source.totals.records !== copy.totals.records ||
+    !Equal.equals(source.inventory, copy.inventory)
+  ) {
+    return yield* failure("verify")("Backup differs from source");
+  }
+
+  return copy;
+});
+
+const detachStaged = Effect.fn("Recovery.detachStaged")(function* detachStaged(
+  query: Query
+) {
+  const attached = yield* query(
+    "SELECT name FROM pragma_database_list WHERE name = ?",
+    ["staged"]
+  );
+
+  if (attached.length > 0) {
+    yield* query("DETACH DATABASE staged");
+  }
+});
+
+export const restoreData = Effect.fn("Recovery.restoreData")(
+  function* restoreData(
+    connection: Connection,
+    staged: string,
+    before: Inventory,
+    expected: Inventory
+  ) {
+    yield* connection
+      .transaction((query) =>
+        Effect.gen(function* replace() {
+          const current = yield* verify(query);
+
+          if (!Equal.equals(current.inventory, before)) {
+            return yield* failure("restore")(
+              "Database changed after verification"
+            );
+          }
+
+          yield* query("ATTACH DATABASE ? AS staged", [staged]);
+          yield* query("DELETE FROM main.records");
+          yield* query("DELETE FROM main.effect_sql_migrations");
+          yield* query("INSERT INTO main.records SELECT * FROM staged.records");
+          yield* query(
+            "INSERT INTO main.effect_sql_migrations SELECT * FROM staged.effect_sql_migrations"
+          );
+
+          const restored = yield* verify(query);
+
+          if (!Equal.equals(restored.inventory, expected)) {
+            return yield* failure("restore")("Restored rows differ");
+          }
+
+          return yield* Effect.void;
+        })
+      )
+      .pipe(
+        // Why: ATTACH survives rollback and SQLite cannot detach inside a transaction.
+        Effect.onExit(() => detachStaged(connection.query))
+      );
+  }
+);

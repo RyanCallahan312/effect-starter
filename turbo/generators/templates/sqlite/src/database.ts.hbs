@@ -1,0 +1,294 @@
+import {
+  Context,
+  DateTime,
+  Effect,
+  Equal,
+  FileSystem,
+  Layer,
+  Path,
+  Schema,
+  Semaphore,
+} from "effect";
+import { Digest, SecureRandom } from "effect/crypto";
+import { SqlClient } from "effect/sql";
+
+import { clientLayer, configure, connectionFrom, failure, open } from "#driver";
+import type { Query } from "#driver";
+import { migrate } from "#migrations";
+import {
+  backupTo,
+  BackupIdSchema,
+  BackupInfo,
+  manifest,
+  restoreData,
+  verify,
+  verifyFile,
+} from "#recovery";
+import type { BackupId } from "#recovery";
+
+export class DatabaseConfig extends Schema.Class<
+  DatabaseConfig,
+  { readonly brand: unique symbol }
+>("{{packageName}}/DatabaseConfig")({
+  filename: Schema.NonEmptyString,
+  backupDirectory: Schema.NonEmptyString,
+}) {}
+
+class RehearsalSignal extends Schema.TaggedError<
+  RehearsalSignal,
+  { readonly brand: unique symbol }
+>()("RehearsalSignal", {}) {}
+
+const held = Context.Reference<ReadonlySet<Semaphore.Semaphore>>(
+  "{{packageName}}/DatabaseLease",
+  { defaultValue: () => new Set() }
+);
+
+const make = Effect.fn("Database.make")(function* make(config: DatabaseConfig) {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
+  const sql = yield* SqlClient.SqlClient;
+  const withDigest = Effect.provideService(Digest.Digest, yield* Digest.Digest);
+  const gate = yield* Semaphore.make(1);
+  const connection = connectionFrom(sql);
+
+  // Invariant: a nested acquisition would wait on its own permit. Use the callback's handles instead.
+  const exclusive = Effect.fn("Database.exclusive")(function* exclusive<
+    A,
+    E,
+    R,
+  >(operation: Effect.Effect<A, E, R>) {
+    const leases = yield* held;
+
+    if (leases.has(gate)) {
+      return yield* failure("nested")("Use the current database handle");
+    }
+
+    return yield* gate.withPermits(1)(
+      operation.pipe(Effect.provideService(held, new Set(leases).add(gate)))
+    );
+  });
+
+  yield* configure(connection.query, false);
+  yield* migrate.pipe(Effect.mapError(failure("migrate")));
+  yield* fs
+    .makeDirectory(config.backupDirectory, { recursive: true })
+    .pipe(Effect.mapError(failure("prepare")));
+
+  const backupDirectory = paths.resolve(config.backupDirectory);
+
+  const stageBackup = Effect.fnUntraced(function* stageBackup(id: BackupId) {
+    const key = yield* Schema.decodeEffect(BackupIdSchema)(id).pipe(
+      Effect.mapError(failure("backup id"))
+    );
+
+    const target = paths.join(backupDirectory, `${key}.sqlite`);
+    const manifestFile = `${target}.json`;
+
+    const content = yield* fs
+      .readFileString(manifestFile)
+      .pipe(Effect.mapError(failure("manifest")));
+
+    const metadata = yield* Schema.decodeEffect(manifest)(content).pipe(
+      Effect.mapError(failure("manifest"))
+    );
+
+    const staging = yield* fs
+      .makeTempDirectoryScoped({ prefix: "sqlite-backup-" })
+      .pipe(Effect.mapError(failure("stage")));
+
+    const staged = paths.join(staging, "snapshot.sqlite");
+    yield* fs.copyFile(target, staged).pipe(Effect.mapError(failure("stage")));
+    const copy = yield* verifyFile(staged).pipe(withDigest);
+
+    if (
+      metadata.backup.id !== key ||
+      metadata.backup.records !== copy.totals.records ||
+      !Equal.equals(metadata.inventory, copy.inventory)
+    ) {
+      return yield* failure("verify")("Backup differs from manifest");
+    }
+
+    return { staged, backup: metadata.backup, inventory: metadata.inventory };
+  });
+
+  const read = Effect.fn("Database.read")(function* read<A, E>(
+    use: (query: Query) => Effect.Effect<A, E>
+  ) {
+    return yield* exclusive(use(connection.query));
+  });
+
+  const transaction = Effect.fn("Database.transaction")(function* transaction<
+    A,
+    E,
+  >(use: (query: Query) => Effect.Effect<A, E>) {
+    return yield* exclusive(connection.transaction(use));
+  });
+
+  const backup = Effect.fn("Database.backup")(function* backup() {
+    return yield* exclusive(
+      Effect.scoped(
+        Effect.gen(function* snapshot() {
+          const id = BackupIdSchema.make(yield* random.uuidV4());
+          const target = paths.join(backupDirectory, `${id}.sqlite`);
+
+          const copy = yield* backupTo(connection.query, target).pipe(
+            withDigest
+          );
+
+          const info = BackupInfo.make({
+            id,
+            createdAt: DateTime.formatIso(yield* DateTime.now),
+            verified: true,
+            records: copy.totals.records,
+          });
+
+          const encoded = yield* Schema.encodeEffect(manifest)({
+            backup: info,
+            inventory: copy.inventory,
+          }).pipe(Effect.mapError(failure("manifest")));
+
+          const staged = yield* fs
+            .makeTempFileScoped({
+              directory: backupDirectory,
+              prefix: ".manifest-",
+            })
+            .pipe(Effect.mapError(failure("manifest")));
+
+          yield* fs
+            .writeFileString(staged, encoded)
+            .pipe(Effect.mapError(failure("manifest")));
+          yield* fs
+            .rename(staged, `${target}.json`)
+            .pipe(Effect.mapError(failure("manifest")));
+
+          return info;
+        })
+      )
+    );
+  });
+
+  const listBackups = Effect.fn("Database.listBackups")(
+    function* listBackups() {
+      return yield* exclusive(
+        Effect.gen(function* list() {
+          const names = yield* fs
+            .readDirectory(backupDirectory)
+            .pipe(Effect.mapError(failure("backups")));
+
+          const manifests = names.filter((name) =>
+            name.endsWith(".sqlite.json")
+          );
+
+          return yield* Effect.forEach(
+            manifests,
+            (name) =>
+              Effect.gen(function* readBackup() {
+                const manifestFile = paths.join(backupDirectory, name);
+
+                const content = yield* fs.readFileString(manifestFile);
+                const decoded = yield* Schema.decodeEffect(manifest)(content);
+
+                return decoded.backup;
+              }).pipe(Effect.mapError(failure("manifest"))),
+            { concurrency: 1 }
+          );
+        })
+      );
+    }
+  );
+
+  const rehearse = Effect.fn("Database.rehearse")(function* rehearse(
+    id: BackupId
+  ) {
+    return yield* exclusive(
+      Effect.scoped(
+        Effect.gen(function* rehearseBackup() {
+          const { staged, inventory } = yield* stageBackup(id);
+          const rehearsal = yield* open(staged, false);
+          yield* verify(rehearsal.query).pipe(withDigest);
+
+          const probe = yield* random.uuidV4();
+
+          const failed = yield* Effect.flip(
+            rehearsal.transaction((query) =>
+              Effect.gen(function* abort() {
+                yield* query(
+                  "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+                  ["__rehearsal__", probe, "{}"]
+                );
+
+                const inserted = yield* query(
+                  "SELECT count(*) AS count FROM records WHERE collection = ? AND id = ?",
+                  ["__rehearsal__", probe]
+                );
+
+                if (
+                  !Schema.is(Schema.Struct({ count: Schema.Literal(1) }))(
+                    inserted[0]
+                  )
+                ) {
+                  return yield* failure("rehearsal")(
+                    "Rehearsal insert did not become visible"
+                  );
+                }
+
+                return yield* RehearsalSignal.make({});
+              })
+            )
+          );
+
+          if (!Schema.is(RehearsalSignal)(failed)) {
+            return yield* failure("rehearsal")(failed);
+          }
+
+          const after = yield* verify(rehearsal.query).pipe(withDigest);
+
+          return Equal.equals(after.inventory, inventory);
+        })
+      )
+    );
+  });
+
+  const restore = Effect.fn("Database.restore")(function* restore(
+    id: BackupId
+  ) {
+    return yield* exclusive(
+      Effect.scoped(
+        Effect.gen(function* restoreBackup() {
+          const { staged, backup: info, inventory } = yield* stageBackup(id);
+          const before = yield* verify(connection.query).pipe(withDigest);
+          yield* restoreData(
+            connection,
+            staged,
+            before.inventory,
+            inventory
+          ).pipe(withDigest);
+
+          return info;
+        })
+      )
+    );
+  });
+
+  return {
+    read,
+    transaction,
+    backup,
+    listBackups,
+    rehearse,
+    restore,
+  };
+});
+
+export class Database extends Context.Service<
+  Database,
+  Effect.Success<ReturnType<typeof make>>
+>()("{{packageName}}/Database") {
+  static readonly make = make;
+  static readonly layer = (config: DatabaseConfig) =>
+    Layer.effect(this, this.make(config)).pipe(
+      Layer.provide(clientLayer(config.filename))
+    );
+}

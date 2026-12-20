@@ -1,0 +1,25 @@
+import { Effect } from "effect";
+import { Migrator, SqlClient } from "effect/sql";
+
+export const latestMigration = {
+  id: 1,
+  name: "records",
+} as const;
+
+const migrations = Migrator.fromRecord({
+  "0001_records": Effect.gen(function* createRecords() {
+    const sql = yield* SqlClient.SqlClient;
+
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS records (
+        collection TEXT NOT NULL,
+        id TEXT NOT NULL,
+        payload TEXT NOT NULL CHECK (json_valid(payload)),
+        updated_at TEXT NOT NULL DEFAULT current_timestamp,
+        PRIMARY KEY (collection, id)
+      )
+    `;
+  }),
+});
+
+export const migrate = Migrator.make({})({ loader: migrations });

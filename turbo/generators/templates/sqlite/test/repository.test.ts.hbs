@@ -1,0 +1,266 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { scopedTestDir } from "{{testingPackage}}/env";
+import { checkpoints } from "{{testingPackage}}/sync";
+import { Effect, Fiber, Layer, Path, Redacted, Schema } from "effect";
+import { Digest, SecureRandom } from "effect/crypto";
+import { expect } from "vitest";
+
+import { DatabaseConfig, Database } from "../src/database.ts";
+import { DatabaseError } from "../src/driver.ts";
+import {
+  collection,
+  makeUnitOfWork,
+  RecordNotFound,
+} from "../src/repository.ts";
+
+const platform = Layer.mergeAll(
+  BunServices.layer,
+  SecureRandom.layerWebCrypto,
+  Digest.layerWebCrypto
+);
+
+class Item extends Schema.Class<Item, { readonly brand: unique symbol }>(
+  "{{packageName}}/Item"
+)({
+  id: Schema.NonEmptyString,
+  title: Schema.NonEmptyString,
+  tags: Schema.Array(Schema.NonEmptyString),
+}) {}
+
+class AuditEntry extends Schema.Class<
+  AuditEntry,
+  { readonly brand: unique symbol }
+>("{{packageName}}/AuditEntry")({
+  id: Schema.NonEmptyString,
+  action: Schema.NonEmptyString,
+}) {}
+
+const configFor = (paths: Path.Path, dir: string) =>
+  DatabaseConfig.make({
+    filename: paths.join(dir, "data.sqlite"),
+    backupDirectory: paths.join(dir, "backups"),
+  });
+
+const makeTools = () =>
+  makeUnitOfWork((access) => ({
+    items: collection(access, "items", Item, (item) => item.id),
+    audit: collection(access, "audit", AuditEntry, (entry) => entry.id),
+  }));
+
+it.effect(
+  "round-trips typed JSON records and maps storage and decode failures",
+  () =>
+    Effect.gen(function* typedRecords() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+
+      yield* Effect.gen(function* exercise() {
+        const database = yield* Database;
+
+        const items = collection(
+          {
+            read: database.read,
+            transaction: database.transaction,
+          },
+          "items",
+          Item,
+          (item) => item.id
+        );
+
+        const item = Item.make({
+          id: "item-1",
+          title: "Alpha",
+          tags: ["one", "two"],
+        });
+
+        yield* items.insert(item);
+
+        const found = yield* items.find(item.id);
+        expect(found?.id).toBe(item.id);
+        expect(Schema.is(Item)(found?.value)).toBe(true);
+        expect(found?.value.tags).toEqual(["one", "two"]);
+
+        const raw = yield* database.read((query) =>
+          query("SELECT payload FROM records WHERE collection = ? AND id = ?", [
+            "items",
+            item.id,
+          ])
+        );
+
+        const stored = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ payload: Schema.String })
+        )(raw[0]);
+
+        expect(JSON.parse(stored.payload)).toEqual({
+          id: "item-1",
+          title: "Alpha",
+          tags: ["one", "two"],
+        });
+
+        const listed = yield* items.list;
+        expect(listed).toHaveLength(1);
+        expect(listed[0]?.id).toBe(item.id);
+
+        const duplicate = yield* Effect.flip(items.insert(item));
+        expect(Schema.is(DatabaseError)(duplicate)).toBe(true);
+        expect(Redacted.isRedacted(duplicate.cause)).toBe(true);
+
+        const missing = yield* Effect.flip(items.get("missing"));
+        expect(Schema.is(RecordNotFound)(missing)).toBe(true);
+        expect(missing).toMatchObject({ collection: "items", id: "missing" });
+
+        const sentinel = "private-decode-sentinel";
+        yield* database.transaction((query) =>
+          query(
+            "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
+            [
+              "items",
+              "bad",
+              JSON.stringify({ id: "bad", title: 123, tags: [sentinel] }),
+            ]
+          ).pipe(Effect.asVoid)
+        );
+        const malformed = yield* Effect.flip(items.find("bad"));
+        expect(Schema.is(DatabaseError)(malformed)).toBe(true);
+        expect(malformed.operation).toBe("decode");
+        expect(Redacted.isRedacted(malformed.cause)).toBe(true);
+        expect(Schema.isSchemaError(Redacted.value(malformed.cause))).toBe(
+          true
+        );
+        expect(String(malformed)).not.toContain(sentinel);
+        expect(JSON.stringify(malformed)).not.toContain(sentinel);
+
+        yield* items.remove(item.id);
+        expect(yield* items.find(item.id)).toBeUndefined();
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+  "commits cross-repository writes atomically and rolls back the second write",
+  () =>
+    Effect.gen(function* atomicWrites() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+      yield* Effect.gen(function* exercise() {
+        const unit = yield* makeTools();
+
+        const item = Item.make({
+          id: "item-1",
+          title: "Alpha",
+          tags: ["one"],
+        });
+
+        const entry = AuditEntry.make({ id: "entry-1", action: "created" });
+
+        yield* unit.atomic(({ items, audit }) =>
+          Effect.gen(function* commit() {
+            yield* items.insert(item);
+            yield* audit.insert(entry);
+          })
+        );
+
+        expect((yield* unit.repositories.items.get(item.id)).value).toEqual(
+          item
+        );
+        expect((yield* unit.repositories.audit.get(entry.id)).value).toEqual(
+          entry
+        );
+
+        const conflicting = Item.make({
+          id: "item-2",
+          title: "Beta",
+          tags: [],
+        });
+
+        const duplicate = AuditEntry.make({
+          id: entry.id,
+          action: "changed",
+        });
+
+        const failed = yield* Effect.flip(
+          unit.atomic(({ items: itemWrites, audit: auditWrites }) =>
+            itemWrites
+              .insert(conflicting)
+              .pipe(Effect.andThen(auditWrites.insert(duplicate)))
+          )
+        );
+
+        expect(Schema.is(DatabaseError)(failed)).toBe(true);
+        expect(
+          yield* unit.repositories.items.find(conflicting.id)
+        ).toBeUndefined();
+        expect((yield* unit.repositories.audit.get(entry.id)).value).toEqual(
+          entry
+        );
+
+        const sync = yield* checkpoints;
+        const pause = yield* sync.gate("after-writes");
+
+        const interruptedItem = Item.make({
+          id: "item-3",
+          title: "Gamma",
+          tags: [],
+        });
+
+        const interruptedEntry = AuditEntry.make({
+          id: "entry-2",
+          action: "created",
+        });
+
+        const writer = yield* Effect.forkChild(
+          unit.atomic(({ items: itemWrites, audit: auditWrites }) =>
+            Effect.gen(function* paused() {
+              yield* itemWrites.insert(interruptedItem);
+              yield* auditWrites.insert(interruptedEntry);
+              yield* pause.enter;
+            })
+          )
+        );
+
+        yield* pause.entered;
+        yield* Fiber.interrupt(writer);
+        expect(
+          yield* unit.repositories.items.find(interruptedItem.id)
+        ).toBeUndefined();
+        expect(
+          yield* unit.repositories.audit.find(interruptedEntry.id)
+        ).toBeUndefined();
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);
+
+it.effect(
+  "rejects escaped transaction handles outside and inside another transaction",
+  () =>
+    Effect.gen(function* escapedHandles() {
+      const paths = yield* Path.Path;
+      const dir = yield* scopedTestDir();
+      const config = configFor(paths, dir);
+      yield* Effect.gen(function* exercise() {
+        const unit = yield* makeTools();
+
+        const item = Item.make({
+          id: "escaped",
+          title: "Escape",
+          tags: ["one"],
+        });
+
+        const escaped = yield* unit.atomic(({ items }) =>
+          Effect.succeed(items.insert(item))
+        );
+
+        const outside = yield* Effect.flip(escaped);
+        expect(Schema.is(DatabaseError)(outside)).toBe(true);
+        expect(Redacted.isRedacted(outside.cause)).toBe(true);
+        expect(yield* unit.repositories.items.find(item.id)).toBeUndefined();
+
+        const second = yield* Effect.flip(unit.atomic(() => escaped));
+        expect(Schema.is(DatabaseError)(second)).toBe(true);
+        expect(yield* unit.repositories.items.find(item.id)).toBeUndefined();
+      }).pipe(Effect.provide(Database.layer(config)));
+    }).pipe(Effect.provide(platform))
+);

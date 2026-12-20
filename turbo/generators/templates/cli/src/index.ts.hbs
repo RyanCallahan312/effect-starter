@@ -1,0 +1,119 @@
+import { Client, Item, Key, liveClient } from "{{contractsPackage}}";
+import { Console, Effect, Redacted, Runtime, Schema, Stream } from "effect";
+import { CliError, Command, Flag } from "effect/cli";
+
+const exitCodes = {
+  missing: 2,
+  unavailable: 3,
+  encoding: 4,
+} as const;
+
+export class CliFailure extends Schema.TaggedError<
+  CliFailure,
+  { readonly brand: unique symbol }
+>("{{packageName}}/CliFailure")("CliFailure", {
+  code: Schema.Int,
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
+}) {
+  override get [CliError.userMessage]() {
+    return this.message;
+  }
+
+  override get [Runtime.errorExitCode]() {
+    return this.code;
+  }
+}
+
+const notFound = (key: typeof Key.Type) =>
+  new CliFailure({
+    code: exitCodes.missing,
+    message: `Item "${key}" was not found.`,
+  });
+
+const unavailable = () =>
+  new CliFailure({
+    code: exitCodes.unavailable,
+    message: "The service is unavailable.",
+  });
+
+const encodeItem = Schema.encodeEffect(Schema.fromJsonString(Item));
+
+const encodingFailure = (error: Schema.SchemaError) =>
+  new CliFailure({
+    code: exitCodes.encoding,
+    message: "The item could not be encoded.",
+    cause: Redacted.make(error),
+  });
+
+const printItem = (item: typeof Item.Type, json: boolean) =>
+  json
+    ? encodeItem(item).pipe(
+        Effect.mapError(encodingFailure),
+        Effect.flatMap((line) => Console.log(line))
+      )
+    : Console.log(`${item.key}: ${item.title}`);
+
+const keyFlag = Flag.Literals("key", Key.literals).pipe(
+  Flag.withDescription("Item key.")
+);
+
+const jsonFlag = Flag.Boolean("json").pipe(
+  Flag.withDescription("Print one JSON record per item."),
+  Flag.withDefault(false)
+);
+
+const get = Command.make(
+  "get",
+  { key: keyFlag, json: jsonFlag },
+  ({ json, key }) =>
+    Client.use((client) => client.GetItem({ key })).pipe(
+      Effect.catchTags({
+        Missing: (error) => Effect.fail(notFound(error.key)),
+        RpcClientError: () => Effect.fail(unavailable()),
+      }),
+      Effect.flatMap((item) => printItem(item, json))
+    )
+).pipe(Command.withDescription("Print one item."));
+
+const set = Command.make(
+  "set",
+  {
+    key: keyFlag,
+    title: Flag.String("title").pipe(
+      Flag.withDescription("Replacement title."),
+      Flag.withSchema(Schema.NonEmptyString)
+    ),
+    json: jsonFlag,
+  },
+  ({ json, key, title }) =>
+    Client.use((client) => client.SetTitle({ key, title })).pipe(
+      Effect.catchTags({
+        Missing: (error) => Effect.fail(notFound(error.key)),
+        RpcClientError: () => Effect.fail(unavailable()),
+      }),
+      Effect.flatMap((item) => printItem(item, json))
+    )
+).pipe(Command.withDescription("Replace an item's title."));
+
+const watch = Command.make("watch", { json: jsonFlag }, ({ json }) =>
+  Effect.gen(function* watchItems() {
+    const client = yield* Client;
+
+    yield* client.WatchEvents().pipe(
+      Stream.catchTag("RpcClientError", () => Stream.fail(unavailable())),
+      Stream.runForEach((item) => printItem(item, json))
+    );
+  })
+).pipe(Command.withDescription("Print item events as they arrive."));
+
+const cli = Command.make("{{name}}").pipe(
+  Command.withDescription("Item client."),
+  Command.withSubcommands([get, set, watch])
+);
+
+export const program = Command.run(Command.provide(cli, liveClient), {
+  version: "0.0.0",
+});
+
+export const runWith = Command.runWith(cli, { version: "0.0.0" });

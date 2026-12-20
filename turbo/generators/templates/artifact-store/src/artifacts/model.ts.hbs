@@ -1,0 +1,97 @@
+import { Schema } from "effect";
+
+export const ArtifactId = Schema.String.check(
+  Schema.isUUID(),
+  Schema.isPattern(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
+  )
+).pipe(Schema.brand("ArtifactId"));
+
+export const ArtifactKind = Schema.Literals(["binary", "text"]);
+
+export const ArtifactPutOptions = Schema.Struct({
+  mediaType: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export const ArtifactOperation = Schema.Literals([
+  "initialize",
+  "put",
+  "read",
+  "inspect",
+  "list",
+  "delete",
+]);
+
+const ByteLength = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+export const ArtifactMetadata = Schema.Struct({
+  schemaVersion: Schema.Literal(1),
+  id: ArtifactId,
+  kind: ArtifactKind,
+  mediaType: Schema.NullOr(Schema.NonEmptyString),
+  byteLength: ByteLength,
+  createdAt: Schema.DateTimeUtcFromString,
+});
+
+export class ArtifactInvalidId extends Schema.TaggedError<
+  ArtifactInvalidId,
+  { readonly brand: unique symbol }
+>()("ArtifactInvalidId", {
+  reason: Schema.Literals(["invalid_id", "escapes_root"]),
+}) {}
+
+export class ArtifactNotFound extends Schema.TaggedError<
+  ArtifactNotFound,
+  { readonly brand: unique symbol }
+>()("ArtifactNotFound", {
+  id: ArtifactId,
+}) {}
+
+export class ArtifactKindMismatch extends Schema.TaggedError<
+  ArtifactKindMismatch,
+  { readonly brand: unique symbol }
+>()("ArtifactKindMismatch", {
+  id: ArtifactId,
+  expected: ArtifactKind,
+  actual: ArtifactKind,
+}) {}
+
+export class ArtifactAlreadyExists extends Schema.TaggedError<
+  ArtifactAlreadyExists,
+  { readonly brand: unique symbol }
+>()("ArtifactAlreadyExists", {
+  id: ArtifactId,
+}) {}
+
+export class ArtifactCorrupt extends Schema.TaggedError<
+  ArtifactCorrupt,
+  { readonly brand: unique symbol }
+>()("ArtifactCorrupt", {
+  id: ArtifactId,
+  reason: Schema.Literals([
+    "metadata_invalid",
+    "metadata_mismatch",
+    "payload_missing",
+    "payload_size_mismatch",
+    "text_invalid",
+  ]),
+}) {}
+
+export class ArtifactIoError extends Schema.TaggedError<
+  ArtifactIoError,
+  { readonly brand: unique symbol }
+>()("ArtifactIoError", {
+  operation: ArtifactOperation,
+  cause: Schema.Redacted(Schema.Unknown),
+}) {}
+
+export const ArtifactStoreFailure = Schema.Union([
+  ArtifactInvalidId,
+  ArtifactNotFound,
+  ArtifactKindMismatch,
+  ArtifactAlreadyExists,
+  ArtifactCorrupt,
+  ArtifactIoError,
+]);
+
+export type ArtifactFailure = typeof ArtifactStoreFailure.Type;

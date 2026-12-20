@@ -1,0 +1,403 @@
+import * as BunServices from "@effect/platform-bun/BunServices";
+import { it } from "@effect/vitest";
+import { Item, Key } from "{{contractsPackage}}";
+import { Deferred, Effect, Fiber, Path, Queue, Schema, Stream } from "effect";
+import type { Cause } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { expect } from "vitest";
+
+const JsonRpcMessage = Schema.Struct({
+  jsonrpc: Schema.Literal("2.0"),
+  id: Schema.optional(Schema.Union([Schema.Int, Schema.String])),
+  method: Schema.optional(Schema.String),
+  result: Schema.optional(Schema.Json),
+  error: Schema.optional(
+    Schema.Struct({ code: Schema.Int, message: Schema.String })
+  ),
+});
+
+const JsonRpcRequest = Schema.Struct({
+  id: Schema.optional(Schema.Int),
+  jsonrpc: Schema.Literal("2.0"),
+  method: Schema.String,
+  params: Schema.optional(Schema.Json),
+});
+
+const encodeRequest = Schema.encodeEffect(
+  Schema.fromJsonString(JsonRpcRequest)
+);
+
+const InitializeResult = Schema.Struct({
+  protocolVersion: Schema.String,
+  serverInfo: Schema.Struct({
+    name: Schema.String,
+    version: Schema.String,
+  }),
+});
+
+const ToolSummary = Schema.Struct({
+  name: Schema.String,
+  annotations: Schema.Struct({
+    readOnlyHint: Schema.Boolean,
+    destructiveHint: Schema.Boolean,
+    idempotentHint: Schema.Boolean,
+    openWorldHint: Schema.Boolean,
+  }),
+});
+
+const ToolListResult = Schema.Struct({
+  tools: Schema.Array(ToolSummary),
+});
+
+const ResourceListResult = Schema.Struct({
+  resources: Schema.Array(
+    Schema.Struct({
+      uri: Schema.String,
+      name: Schema.String,
+      mimeType: Schema.String,
+    })
+  ),
+});
+
+const ResourceReadResult = Schema.Struct({
+  contents: Schema.Array(
+    Schema.Struct({
+      uri: Schema.String,
+      mimeType: Schema.String,
+      text: Schema.String,
+    })
+  ),
+});
+
+const TextContent = Schema.Struct({
+  type: Schema.Literal("text"),
+  text: Schema.String,
+});
+
+const ToolCallResult = Schema.Struct({
+  content: Schema.Array(TextContent),
+  structuredContent: Schema.optional(Item),
+  isError: Schema.Boolean,
+});
+
+const ToolFailure = Schema.TaggedStruct("Missing", { key: Key });
+
+const startSession = Effect.fn("McpTest.startSession")(function* startSession(
+  args: readonly string[]
+) {
+  const paths = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const input = yield* Queue.unbounded<string, Cause.Done>();
+
+  const child = yield* spawner.spawn(
+    ChildProcess.make("bun", ["test/stdio-server.ts", ...args], {
+      cwd: paths.resolve(import.meta.dirname, ".."),
+      env: { MCP_ALLOW_WRITES: "false" },
+      extendEnv: true,
+      stdin: Stream.fromQueue(input).pipe(Stream.encodeText),
+    })
+  );
+
+  const blocked = yield* Deferred.make<true>();
+
+  const diagnostics = yield* child.stderr.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.tap((line) =>
+      line.includes("MCP_TEST_BLOCKED")
+        ? Deferred.succeed(blocked, true)
+        : Effect.void
+    ),
+    Stream.runCollect,
+    Effect.forkScoped
+  );
+
+  const replies = yield* child.stdout.pipe(
+    Stream.decodeText(),
+    Stream.splitLines,
+    Stream.mapEffect((line) =>
+      Schema.decodeEffect(Schema.fromJsonString(JsonRpcMessage))(line)
+    ),
+    Stream.toQueue({ capacity: 16 })
+  );
+
+  let nextId = 0;
+
+  const send = Effect.fn("McpTest.send")(function* send(
+    method: string,
+    params?: Schema.Json,
+    id?: number
+  ) {
+    const line = yield* encodeRequest({ jsonrpc: "2.0", id, method, params });
+    yield* Queue.offer(input, `${line}\n`);
+  });
+
+  const sendRequest = Effect.fn("McpTest.sendRequest")(function* sendRequest(
+    method: string,
+    params?: Schema.Json
+  ) {
+    nextId += 1;
+    yield* send(method, params, nextId);
+
+    return nextId;
+  });
+
+  // Invariant: this fixture makes one request at a time; an unexpected reply is a test failure.
+  const request = Effect.fn("McpTest.request")(function* request(
+    method: string,
+    params?: Schema.Json
+  ) {
+    const id = yield* sendRequest(method, params);
+
+    const message = yield* Queue.take(replies).pipe(
+      Effect.timeout("5 seconds")
+    );
+
+    expect(message.id).toBe(id);
+
+    return message;
+  });
+
+  const finish = Effect.gen(function* finish() {
+    yield* Queue.end(input);
+    expect(yield* child.exitCode).toBe(0);
+    const trailing = yield* Stream.fromQueue(replies).pipe(Stream.runCollect);
+    expect(trailing).toEqual([]);
+
+    return yield* Fiber.join(diagnostics);
+  }).pipe(Effect.timeout("5 seconds"));
+
+  return { request, sendRequest, notify: send, blocked, finish };
+}, Effect.provide(BunServices.layer));
+
+const initialize = Effect.fn("McpTest.initialize")(function* initialize(
+  session: Effect.Success<ReturnType<typeof startSession>>
+) {
+  const initialized = yield* session.request("initialize", {
+    protocolVersion: "2025-11-25",
+    capabilities: {},
+    clientInfo: { name: "vitest", version: "1.0.0" },
+  });
+
+  expect(initialized.error).toBeUndefined();
+
+  const result = yield* Schema.decodeUnknownEffect(InitializeResult)(
+    initialized.result
+  );
+
+  expect(result.protocolVersion).toBe("2025-11-25");
+  expect(result.serverInfo).toEqual({ name: "{{name}}", version: "1.0.0" });
+  yield* session.notify("notifications/initialized");
+});
+
+const itemText = Schema.fromJsonString(Item);
+const failureText = Schema.fromJsonString(ToolFailure);
+
+it.live("serves the read allowlist, resource and read tool over stdio", () =>
+  Effect.gen(function* testReadStdio() {
+    const session = yield* startSession([]);
+    yield* initialize(session);
+
+    const listed = yield* session.request("tools/list", {});
+    expect(listed.error).toBeUndefined();
+
+    const tools = yield* Schema.decodeUnknownEffect(ToolListResult)(
+      listed.result
+    );
+
+    expect(tools.tools.map((tool) => tool.name)).toEqual(["get_item"]);
+    expect(tools.tools[0]?.annotations).toEqual({
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
+
+    const resources = yield* session.request("resources/list", {});
+
+    const resourceList = yield* Schema.decodeUnknownEffect(ResourceListResult)(
+      resources.result
+    );
+
+    expect(resourceList.resources).toEqual([
+      {
+        uri: "catalog://items/first",
+        name: "First item",
+        mimeType: "application/json",
+      },
+    ]);
+
+    const readResource = yield* session.request("resources/read", {
+      uri: "catalog://items/first",
+    });
+
+    const contents = yield* Schema.decodeUnknownEffect(ResourceReadResult)(
+      readResource.result
+    );
+
+    expect(contents.contents).toHaveLength(1);
+    expect(contents.contents[0]?.uri).toBe("catalog://items/first");
+    expect(contents.contents[0]?.mimeType).toBe("application/json");
+    expect(
+      yield* Schema.decodeEffect(itemText)(contents.contents[0]?.text ?? "")
+    ).toEqual({ key: "first", title: "Welcome" });
+
+    const read = yield* session.request("tools/call", {
+      name: "get_item",
+      arguments: { key: "first" },
+    });
+
+    const readResult = yield* Schema.decodeUnknownEffect(ToolCallResult)(
+      read.result
+    );
+
+    expect(readResult.isError).toBe(false);
+    expect(readResult.structuredContent).toEqual({
+      key: "first",
+      title: "Welcome",
+    });
+    expect(readResult.content).toHaveLength(1);
+    expect(
+      yield* Schema.decodeEffect(itemText)(readResult.content[0]?.text ?? "")
+    ).toEqual({ key: "first", title: "Welcome" });
+
+    const missing = yield* session.request("tools/call", {
+      name: "get_item",
+      arguments: { key: "second" },
+    });
+
+    const missingResult = yield* Schema.decodeUnknownEffect(ToolCallResult)(
+      missing.result
+    );
+
+    expect(missingResult.isError).toBe(true);
+
+    const failure = yield* Schema.decodeEffect(failureText)(
+      missingResult.content[0]?.text ?? ""
+    );
+
+    expect(failure.key).toBe("second");
+
+    const refused = yield* session.request("tools/call", {
+      name: "set_title",
+      arguments: { key: "first", title: "Updated" },
+    });
+
+    expect(refused.result).toBeUndefined();
+    expect(refused.error?.code).toBe(-32_602);
+    expect(refused.error?.message).toBe("Tool 'set_title' not found");
+
+    const unchanged = yield* session.request("tools/call", {
+      name: "get_item",
+      arguments: { key: "first" },
+    });
+
+    const unchangedResult = yield* Schema.decodeUnknownEffect(ToolCallResult)(
+      unchanged.result
+    );
+
+    expect(unchangedResult.structuredContent).toEqual({
+      key: "first",
+      title: "Welcome",
+    });
+    expect(yield* session.finish).toEqual([]);
+  })
+);
+
+it.live("enables the mutation tool only through trusted startup policy", () =>
+  Effect.gen(function* testWriteStdio() {
+    const session = yield* startSession(["--allow-writes"]);
+    yield* initialize(session);
+
+    const listed = yield* session.request("tools/list", {});
+
+    const tools = yield* Schema.decodeUnknownEffect(ToolListResult)(
+      listed.result
+    );
+
+    expect(tools.tools.map((tool) => tool.name)).toEqual([
+      "get_item",
+      "set_title",
+    ]);
+    expect(tools.tools[1]?.annotations).toEqual({
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: true,
+    });
+
+    const written = yield* session.request("tools/call", {
+      name: "set_title",
+      arguments: { key: "first", title: "Updated" },
+    });
+
+    const writeResult = yield* Schema.decodeUnknownEffect(ToolCallResult)(
+      written.result
+    );
+
+    expect(writeResult.isError).toBe(false);
+    expect(writeResult.structuredContent).toEqual({
+      key: "first",
+      title: "Updated",
+    });
+
+    const read = yield* session.request("tools/call", {
+      name: "get_item",
+      arguments: { key: "first" },
+    });
+
+    const readResult = yield* Schema.decodeUnknownEffect(ToolCallResult)(
+      read.result
+    );
+
+    expect(readResult.structuredContent).toEqual({
+      key: "first",
+      title: "Updated",
+    });
+
+    const readResource = yield* session.request("resources/read", {
+      uri: "catalog://items/first",
+    });
+
+    const contents = yield* Schema.decodeUnknownEffect(ResourceReadResult)(
+      readResource.result
+    );
+
+    expect(
+      yield* Schema.decodeEffect(itemText)(contents.contents[0]?.text ?? "")
+    ).toEqual({ key: "first", title: "Updated" });
+
+    const missing = yield* session.request("tools/call", {
+      name: "set_title",
+      arguments: { key: "second", title: "Nope" },
+    });
+
+    const missingResult = yield* Schema.decodeUnknownEffect(ToolCallResult)(
+      missing.result
+    );
+
+    expect(missingResult.isError).toBe(true);
+
+    const failure = yield* Schema.decodeEffect(failureText)(
+      missingResult.content[0]?.text ?? ""
+    );
+
+    expect(failure.key).toBe("second");
+    expect(yield* session.finish).toEqual([]);
+  })
+);
+
+it.live("interrupts an active request and exits promptly on stdin EOF", () =>
+  Effect.gen(function* testEof() {
+    const session = yield* startSession(["--gate"]);
+    yield* initialize(session);
+
+    yield* session.sendRequest("tools/call", {
+      name: "get_item",
+      arguments: { key: "first" },
+    });
+    yield* Deferred.await(session.blocked).pipe(Effect.timeout("5 seconds"));
+    const stderr = yield* session.finish;
+    expect(stderr.join("\n")).toContain("MCP_TEST_CANCELLED");
+  })
+);

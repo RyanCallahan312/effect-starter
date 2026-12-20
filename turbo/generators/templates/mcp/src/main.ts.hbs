@@ -1,0 +1,25 @@
+import { BunRuntime, BunServices } from "@effect/platform-bun";
+import { liveClient } from "{{contractsPackage}}";
+import { Cause, Effect, Logger } from "effect";
+
+import { main } from "#index";
+
+const liveProgram = main.pipe(Effect.provide([liveClient, BunServices.layer]));
+
+export const runWith = <E>(program: Effect.Effect<void, E>) => {
+  BunRuntime.runMain(
+    program.pipe(
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logError("{{packageName}}: MCP server failed")
+      ),
+      Effect.provideService(Logger.LogToStderr, true)
+    ),
+    { disableErrorReporting: true }
+  );
+};
+
+if (import.meta.main) {
+  runWith(liveProgram);
+}
