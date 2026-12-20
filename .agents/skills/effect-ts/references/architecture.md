@@ -23,8 +23,9 @@ workspace. Use package exports across workspaces, never a relative path into
 another package's source.
 
 Use flat `packages/*` for independent libraries. Group related packages under
-`packages/<group>/*` with `gen package`'s `--group` option; the group directory
-is organizational, not a workspace or an import boundary. Discover manifests
+`packages/<group>/*` by passing the group as the fourth argument after `--args`
+to `bun run gen package`. The group directory is organizational, not a workspace
+or an import boundary. Discover manifests
 from the workspace globs, key by package name and derive relative config paths
 from the discovered directory. Don't assume `../../`, enumerate packages in
 lint overrides, or maintain root project references by hand. Re-sync after

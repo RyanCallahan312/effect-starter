@@ -31,10 +31,9 @@ below from the repository root, not from this reference directory.
 - Source root: `node_modules/effect/src/`.
 - Documentation index: installed `effect/AGENTS.md`; examples: `effect/ai-docs/src/`.
 - Public exports: installed `effect/package.json`; declarations: `effect/dist/`.
-- Check the root catalog and prepare script together. The migration moves from
-  TypeScript 7.0.2 with `@effect/tsgo@0.76.2` to `tsrs@7.1.0` with
-  `@effect/tsgo@0.79.0`. Use `bun run typecheck` so the workspace selects the
-  patched compiler. Don't assume a global `tsc` or the TypeScript 5 compiler API.
+- Compiler: `tsrs@7.1.0` with `@effect/tsgo@0.79.0`. Installation runs
+  `effect-tsgo patch --tsrs --no-typescript` via the root `prepare` script.
+  Use `bun run typecheck` to select the patched compiler.
 
 ```sh
 bun -e 'console.log((await Bun.file("node_modules/effect/package.json").json()).version)'

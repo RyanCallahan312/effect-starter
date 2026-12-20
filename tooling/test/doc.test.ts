@@ -241,6 +241,18 @@ layer(BunServices.layer, { excludeTestServices: true })(
           path.join(skill, "references/installed-version.md")
         );
 
+        const pins = versions.match(/`[^`\s]+`/gu) ?? [];
+
+        const expectPin = (name: string, pin: string) => {
+          const documented = pins.filter((value) =>
+            value.startsWith(`\`${name}@`)
+          );
+
+          expect(new Set(documented), `Expected pin: ${pin}`).toEqual(
+            new Set([`\`${pin}\``])
+          );
+        };
+
         const overview = yield* fs.readFileString(path.join(skill, "SKILL.md"));
         const { packageManager } = rootManifest;
         expect(packageManager !== undefined && packageManager !== "").toBe(
@@ -248,10 +260,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
         );
 
         if (packageManager !== undefined) {
-          expect(
-            versions.includes(packageManager),
-            `Missing pin: ${packageManager}`
-          ).toBe(true);
+          expectPin("bun", packageManager);
         }
 
         for (const name of [
@@ -289,23 +298,11 @@ layer(BunServices.layer, { excludeTestServices: true })(
           }
 
           const pin = `${name}@${version}`;
-          const compiler = name === "tsrs" || name === "@effect/tsgo";
-
-          // Compat: only the pre-tsrs skill reference predates the documented compiler pins.
-          const pins =
-            compiler &&
-            versions.includes("TypeScript 7.0.2 and `@effect/tsgo@0.76.2`") &&
-            !versions.includes("tsrs@")
-              ? yield* fs.readFileString(path.join(root, "README.md"))
-              : versions;
-
-          expect(pins.includes(pin), `Missing documented pin: ${pin}`).toBe(
-            true
-          );
+          expectPin(name, pin);
 
           if (name === "effect") {
             expect(
-              overview.includes(pin),
+              overview.includes(`\`${pin}\``),
               `SKILL.md should reference ${pin}`
             ).toBe(true);
           }
