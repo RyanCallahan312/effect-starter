@@ -4,7 +4,7 @@ export default defineConfig({
   envDir: false,
   test: {
     include: ["test/**/*.test.ts"],
-    setupFiles: ["../../packages/testing/support/setup.ts"],
+    setupFiles: ["{{rootDir}}/packages/testing/support/setup.ts"],
     testTimeout: 15_000,
   },
 });

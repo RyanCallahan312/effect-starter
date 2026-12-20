@@ -32,7 +32,7 @@ const parseDiagnostics = Effect.fnUntraced(function* parseDiagnostics(
 const compile = Effect.fnUntraced(function* compile(tsconfig: string) {
   const result = yield* runCommand("bun", [
     "run",
-    "tsc",
+    "tsrs",
     "--noEmit",
     "--pretty",
     "false",
@@ -51,7 +51,7 @@ const compile = Effect.fnUntraced(function* compile(tsconfig: string) {
 const baseTsconfig = "tsconfig.base.json";
 const packageTestTsconfig = "packages/testing/tsconfig.test.json";
 
-const runTsc = Effect.fnUntraced(function* runTsc(
+const runTsrs = Effect.fnUntraced(function* runTsrs(
   extendsConfig: string,
   files: readonly (readonly [relativePath: string, content: string])[],
   parentDir?: string
@@ -92,10 +92,11 @@ layer(BunServices.layer, { excludeTestServices: true })(
   (it) => {
     it.effect("exits 0 with zero diagnostics on a clean Effect fixture", () =>
       Effect.gen(function* clean() {
-        const result = yield* runTsc(baseTsconfig, [
+        const result = yield* runTsrs(baseTsconfig, [
           [
             "clean.ts",
             [
+              'export { Component } from "effect/ui";',
               'import * as Effect from "effect/Effect";',
               'import * as Schema from "effect/Schema";',
               "",
@@ -126,7 +127,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
 
     it.effect("enforces core Effect LS error diagnostics", () =>
       Effect.gen(function* core() {
-        const result = yield* runTsc(baseTsconfig, [
+        const result = yield* runTsrs(baseTsconfig, [
           [
             "violations.ts",
             [
@@ -189,7 +190,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
           ];
 
           for (const config of [baseTsconfig, packageTestTsconfig]) {
-            const result = yield* runTsc(config, fixture);
+            const result = yield* runTsrs(config, fixture);
             expect(
               result.exitCode,
               `expected suggestion to fail exit code for ${config}`
@@ -226,7 +227,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
             file: string,
             parent?: string
           ) {
-            const result = yield* runTsc(
+            const result = yield* runTsrs(
               packageTestTsconfig,
               [[file, timing]],
               parent
@@ -263,12 +264,15 @@ layer(BunServices.layer, { excludeTestServices: true })(
           expect(
             yield* rulesFor("src/timing.ts", path.join(root, "packages"))
           ).toEqual(new Set([...source, "strictEffectProvide"]));
+          expect(
+            yield* rulesFor("nested/src/timing.ts", path.join(root, "packages"))
+          ).toEqual(new Set([...source, "strictEffectProvide"]));
         })
     );
 
     it.effect("enforces noUncheckedSideEffectImports", () =>
       Effect.gen(function* sideEffects() {
-        const sideEffect = yield* runTsc(baseTsconfig, [
+        const sideEffect = yield* runTsrs(baseTsconfig, [
           ["side-effect.ts", 'import "./does-not-exist.ts";\n'],
         ]);
 

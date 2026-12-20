@@ -9,7 +9,7 @@ import { discoverPackages, resolveScope, strykerCli } from "./scopes.ts";
 // Why: Keep each package isolated so mutation suites stay local to their
 // owning tests and report independent scores.
 const Scope = Schema.String.check(
-  Schema.isPattern(/^(?:apps|packages)\/[\w-][\w.-]*$/u)
+  Schema.isPattern(/^(?:apps|packages(?:\/[\w-][\w.-]*)?)\/[\w-][\w.-]*$/u)
 );
 
 class MutationFailed extends Schema.TaggedError<
@@ -71,7 +71,7 @@ const main = Effect.fn("Mutation.main")(function* main(
   if (scopes.length === 0) {
     return yield* new UnknownScope({
       message:
-        "No source packages found under apps/*/src or packages/*/src. Create one with `bun run gen package` first.",
+        "No registered source packages found. Create one with `bun run gen package` first.",
     });
   }
 

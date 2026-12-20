@@ -18,6 +18,10 @@
       ]
     },
     "test": {
+      "dependsOn": ["test:contracts", "@starter/testing#build"],
+      "outputs": []
+    },
+    "test:contracts": {
       "dependsOn": ["@starter/testing#build"],
       "inputs": [
         "$TURBO_DEFAULT$",
@@ -35,11 +39,44 @@
         "$TURBO_ROOT$/.agents/skills/**",
         "$TURBO_ROOT$/packages/**",
         "$TURBO_ROOT$/apps/**",
-        "!$TURBO_ROOT$/{apps,packages}/*/.cache/**",
-        "!$TURBO_ROOT$/{apps,packages}/*/.turbo/**",
-        "!$TURBO_ROOT$/{apps,packages}/*/node_modules/**",
-        "!$TURBO_ROOT$/{apps,packages}/*/dist/**"
-      ]
+        "!$TURBO_ROOT$/{apps,packages}/**/.cache/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/.turbo/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/node_modules/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/dist/**"
+      ],
+      "outputs": []
+    },
+    "test:workspace": {
+      "dependsOn": [
+        "test:contracts",
+        "//#test:build",
+        "@starter/testing#build"
+      ],
+      "outputs": []
+    },
+    "test:generators": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/turbo/generators/**",
+        "$TURBO_ROOT$/oxlint.config.ts",
+        "$TURBO_ROOT$/oxfmt.config.ts",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/bun.lock",
+        "$TURBO_ROOT$/README.md",
+        "$TURBO_ROOT$/AGENTS.md",
+        "$TURBO_ROOT$/.changeset/**",
+        "$TURBO_ROOT$/.gitignore",
+        "$TURBO_ROOT$/mise.toml",
+        "$TURBO_ROOT$/turbo.json",
+        "$TURBO_ROOT$/.agents/skills/**",
+        "$TURBO_ROOT$/packages/**",
+        "$TURBO_ROOT$/apps/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/.cache/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/.turbo/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/node_modules/**",
+        "!$TURBO_ROOT$/{apps,packages}/**/dist/**"
+      ],
+      "outputs": []
     }
   }
 }

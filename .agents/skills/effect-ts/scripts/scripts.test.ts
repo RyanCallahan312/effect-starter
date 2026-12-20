@@ -1,3 +1,4 @@
+import { symlinkSync } from "node:fs";
 import nodePath from "node:path";
 
 import * as BunServices from "@effect/platform-bun/BunServices";
@@ -7,6 +8,11 @@ import { ChildProcess } from "effect/process";
 
 import { childOutput } from "../../../../tooling/src/runtime/child-output.ts";
 import { repoRoot } from "./_shared.ts";
+
+// Compat: FileSystem.symlink cannot request a Windows junction without symlink privileges.
+const linkDirectory = (target: string, link: string) => {
+  symlinkSync(target, link, process.platform === "win32" ? "junction" : "dir");
+};
 
 const runScript = Effect.fnUntraced(function* runScript(
   name: string,
@@ -77,6 +83,99 @@ describe("effect skill validators", () => {
       expect(checked.output).toContain("observable output");
       expect(checked.output).not.toContain("unmarked fence executed");
     })
+  );
+
+  it.live("stages examples under .cache and sweeps only stale owned runs", () =>
+    Effect.gen(function* staging() {
+      const fs = yield* FileSystem.FileSystem;
+      const { join, basename } = yield* Path.Path;
+      const root = join(repoRoot, ".cache", "effect-skill-examples");
+
+      const linkTarget = yield* fs.makeTempDirectoryScoped({
+        prefix: "effect-skill-link-",
+      });
+
+      const id = basename(linkTarget);
+      const ownedStale = join(root, `owned-stale-${id}`);
+      const ownedFresh = join(root, `owned-fresh-${id}`);
+      const unownedOld = join(root, `unowned-old-${id}`);
+      const wrongMarkerOld = join(root, `wrong-marker-old-${id}`);
+      const linkedOld = join(root, `linked-old-${id}`);
+
+      const cleanupPaths = [
+        ownedStale,
+        ownedFresh,
+        unownedOld,
+        wrongMarkerOld,
+        linkedOld,
+      ];
+
+      yield* Effect.acquireRelease(Effect.void, () =>
+        Effect.gen(function* cleanup() {
+          for (const path of cleanupPaths) {
+            yield* fs
+              .remove(path, { recursive: true, force: true })
+              .pipe(Effect.catch(() => Effect.void));
+          }
+        })
+      );
+
+      const markerName = ".effect-skill-examples-owner";
+      const markerContent = "effect-skill-examples\n";
+      const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+      const writeOwner = (directory: string, content = markerContent) =>
+        fs.writeFileString(join(directory, markerName), content);
+
+      const markOld = Effect.fnUntraced(function* markOld(directory: string) {
+        yield* fs.utimes(join(directory, markerName), oldDate, oldDate);
+        yield* fs.utimes(directory, oldDate, oldDate);
+      });
+
+      yield* fs.makeDirectory(root, { recursive: true });
+      yield* fs.makeDirectory(ownedStale);
+      yield* fs.makeDirectory(ownedFresh);
+      yield* fs.makeDirectory(unownedOld);
+      yield* fs.makeDirectory(wrongMarkerOld);
+      yield* writeOwner(ownedStale);
+      yield* writeOwner(ownedFresh);
+      yield* writeOwner(wrongMarkerOld, "unrelated\n");
+      yield* writeOwner(linkTarget);
+      yield* Effect.sync(() => {
+        linkDirectory(linkTarget, linkedOld);
+      });
+      yield* markOld(ownedStale);
+      yield* markOld(wrongMarkerOld);
+      yield* markOld(linkTarget);
+      yield* fs.utimes(unownedOld, oldDate, oldDate);
+
+      const compiled = yield* runScript("typecheck-examples.ts", {
+        "sample.md": ["```ts", "export const value = 1", "```"].join("\n"),
+      });
+
+      expect(compiled.exitCode, compiled.output).toBe(0);
+      expect(yield* fs.exists(ownedStale)).toBe(false);
+      expect(yield* fs.exists(ownedFresh)).toBe(true);
+      expect(yield* fs.exists(unownedOld)).toBe(true);
+      expect(yield* fs.exists(wrongMarkerOld)).toBe(true);
+      expect(yield* fs.exists(linkedOld)).toBe(true);
+      expect(yield* fs.exists(join(linkTarget, markerName))).toBe(true);
+
+      const failed = yield* runScript("typecheck-examples.ts", {
+        "invalid.md": [
+          "```ts",
+          "// @ts-ignore",
+          "export const value: string = 1",
+          "```",
+        ].join("\n"),
+      });
+
+      expect(failed.exitCode).not.toBe(0);
+      expect(yield* fs.exists(ownedFresh)).toBe(true);
+      expect(yield* fs.exists(unownedOld)).toBe(true);
+      expect(yield* fs.exists(wrongMarkerOld)).toBe(true);
+      expect(yield* fs.exists(linkedOld)).toBe(true);
+    }).pipe(Effect.provide(BunServices.layer))
   );
 
   const rejects = (

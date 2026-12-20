@@ -18,16 +18,36 @@ const runtime = Layer.merge(
   })
 );
 
+const manifest = (name: string) =>
+  `${JSON.stringify({ name: `@fixture/${name}`, private: true }, null, 2)}\n`;
+
 const fixture = Effect.gen(function* fixture() {
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const dir = yield* fs.makeTempDirectoryScoped();
 
+  yield* fs.writeFileString(
+    paths.join(dir, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "fixture",
+        private: true,
+        workspaces: ["apps/*", "packages/*", "packages/group/*"],
+      },
+      null,
+      2
+    )}\n`
+  );
+
   for (const pkgDir of ["apps/web", "packages/alpha", "packages/beta"]) {
     yield* fs.makeDirectory(paths.join(dir, pkgDir, "src"), {
       recursive: true,
     });
+    yield* fs.writeFileString(
+      paths.join(dir, pkgDir, "package.json"),
+      manifest(pkgDir.slice(pkgDir.lastIndexOf("/") + 1))
+    );
     yield* fs.writeFileString(
       paths.join(dir, pkgDir, "tsconfig.test.json"),
       "{}\n"
@@ -39,12 +59,20 @@ const fixture = Effect.gen(function* fixture() {
     recursive: true,
   });
   yield* fs.writeFileString(
+    paths.join(dir, "packages/testing/package.json"),
+    manifest("testing")
+  );
+  yield* fs.writeFileString(
     paths.join(dir, "packages/testing/tsconfig.test.json"),
     "{}\n"
   );
   yield* fs.makeDirectory(paths.join(dir, "packages/docs-only"), {
     recursive: true,
   });
+  yield* fs.writeFileString(
+    paths.join(dir, "packages/docs-only/package.json"),
+    manifest("docs-only")
+  );
 
   const gitInit = yield* spawner.exitCode(
     ChildProcess.make("git", ["init", "--quiet"], { cwd: dir, stdin: "ignore" })
@@ -105,7 +133,8 @@ it.effect(
   "discovers workspace source packages and excludes testing and docs-only dirs",
   () =>
     Effect.gen(function* discovery() {
-      const { dir } = yield* fixture;
+      const { dir, fs, run } = yield* fixture;
+      const paths = yield* Path.Path;
       const packages = yield* discoverPackages(dir);
 
       expect(packages.map((pkg) => pkg.dir)).toEqual([
@@ -120,6 +149,47 @@ it.effect(
           packages
         ).map((pkg) => pkg.name)
       ).toEqual(["web", "beta"]);
+
+      yield* fs.makeDirectory(paths.join(dir, "packages/group/nested/src"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        paths.join(dir, "packages/group/nested/package.json"),
+        `${JSON.stringify({ name: "@fixture/nested", private: true }, null, 2)}\n`
+      );
+      yield* fs.writeFileString(
+        paths.join(dir, "packages/group/nested/tsconfig.test.json"),
+        "{}\n"
+      );
+
+      const nested = yield* discoverPackages(dir);
+      expect(nested.map((pkg) => pkg.dir)).toEqual([
+        "apps/web",
+        "packages/alpha",
+        "packages/beta",
+        "packages/group/nested",
+      ]);
+      expect(
+        nested.find((pkg) => pkg.dir === "packages/group/nested")?.name
+      ).toBe("nested");
+      expect(
+        packagesFromDiff(
+          "packages/group/nested/src/entry.ts\0",
+          nested
+        ).map((pkg) => pkg.dir)
+      ).toEqual(["packages/group/nested"]);
+
+      yield* run(
+        "nested",
+        "--list",
+        "--format=json",
+        "--file",
+        "./packages/group/nested/src/x.ts",
+        "--advisory-packages=packages/group/nested"
+      );
+      expect(yield* TestConsole.logLines).toEqual([
+        '[{"pkg":"nested","file":"src/x.ts","advisory":true}]',
+      ]);
     }).pipe(Effect.provide(runtime))
 );
 
@@ -142,6 +212,10 @@ it.effect(
       yield* fs.makeDirectory(paths.join(dir, "packages/web/src"), {
         recursive: true,
       });
+      yield* fs.writeFileString(
+        paths.join(dir, "packages/web/package.json"),
+        `${JSON.stringify({ name: "@fixture/web", private: true }, null, 2)}\n`
+      );
       yield* fs.writeFileString(
         paths.join(dir, "packages/web/tsconfig.test.json"),
         "{}"

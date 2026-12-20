@@ -14,6 +14,7 @@ import {
 
 import { publishArguments, tagArguments } from "../src/commands/release.ts";
 import { NodeRuntime } from "../src/runtime/node-runtime.ts";
+import { discoverWorkspaces } from "../src/workspace-discovery.ts";
 import type { Manifest } from "./helpers.ts";
 import {
   decodeManifest,
@@ -108,16 +109,45 @@ const decodeReferences = Schema.decodeEffect(
   )
 );
 
+const IgnoreConfig = Schema.Struct({
+  ignorePatterns: Schema.Array(Schema.String),
+});
+
 const LintConfigSchema = Schema.Struct({
   default: Schema.Struct({
+    ...IgnoreConfig.fields,
+    rules: Schema.Struct({
+      "strict/no-incidental-facade": Schema.Tuple([
+        Schema.Literal("error"),
+        Schema.Struct({ allowedFacades: Schema.Array(Schema.String) }),
+      ]),
+    }),
     overrides: Schema.Array(
       Schema.Struct({
         files: Schema.Array(Schema.String),
+        excludeFiles: Schema.optional(Schema.Array(Schema.String)),
         rules: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
       })
     ),
   }),
 });
+
+const matches = (file: string, patterns: readonly string[]) =>
+  patterns.some(
+    (pattern) => !PathFilter.excludes(PathFilter.select(pattern), file)
+  );
+
+const effectiveRule = (
+  config: typeof LintConfigSchema.Type.default,
+  file: string,
+  rule: string
+) =>
+  config.overrides.findLast(
+    ({ files, excludeFiles, rules }) =>
+      rules?.[rule] !== undefined &&
+      matches(file, files) &&
+      !matches(file, excludeFiles ?? [])
+  )?.rules?.[rule];
 
 const VitestSetupSchema = Schema.Struct({
   default: Schema.Struct({
@@ -150,10 +180,9 @@ const loadWorkspacePackages = Effect.fn(
   const root = yield* repoRoot();
   const testingRoot = paths.join(root, "packages", "testing");
 
-  const files = (yield* fs.glob(
-    ["apps/*/package.json", "packages/*/package.json"],
-    { root }
-  )).toSorted();
+  const files = discoverWorkspaces(root).flatMap(({ kind, dir }) =>
+    kind === "tooling" ? [] : [`${dir}/package.json`]
+  );
 
   const packages = yield* Effect.forEach(
     files,
@@ -172,7 +201,7 @@ const loadWorkspacePackages = Effect.fn(
           ),
         };
       }),
-    { concurrency: "unbounded" }
+    { concurrency: 6 }
   );
 
   const testingPkg = packages.find((pkg) => pkg.root === testingRoot);
@@ -289,6 +318,26 @@ layer(BunServices.layer, { excludeTestServices: true })(
             LintConfigSchema
           );
 
+          const { default: formatConfig } = yield* importModule(
+            paths.join(root, "oxfmt.config.ts"),
+            Schema.Struct({ default: IgnoreConfig })
+          );
+
+          const exclusions = [
+            lintConfig.ignorePatterns,
+            formatConfig.ignorePatterns,
+          ];
+
+          for (const ignored of exclusions) {
+            for (const file of [
+              ".agents/skills/private.ts",
+              ".claude/private.ts",
+              "turbo/generators/templates/package/example.ts",
+            ]) {
+              expect(matches(file, ignored), file).toBe(true);
+            }
+          }
+
           yield* Effect.forEach(
             packages,
             ({ root: pkgRoot, manifest, workspace }) =>
@@ -332,21 +381,46 @@ layer(BunServices.layer, { excludeTestServices: true })(
 
                 const source = `${workspace}/${pkgRoot === testingRoot ? "support" : "src"}`;
 
-                const override = lintConfig.overrides.find((entry) =>
-                  entry.files.some(
-                    (pattern) =>
-                      pattern.startsWith(`${source}/`) &&
-                      !PathFilter.excludes(
-                        PathFilter.select(pattern),
-                        `${source}/nested/module.ts`
-                      )
-                  )
-                );
+                const module = `${source}/nested/module.ts`;
+                const sample = `${workspace}/test/nested/module.test.ts`;
+
+                for (const ignored of exclusions) {
+                  expect(matches(module, ignored), module).toBe(false);
+                  expect(matches(sample, ignored), sample).toBe(false);
+                }
 
                 expect(
-                  override?.rules?.["strict/prefer-source-imports"],
+                  effectiveRule(
+                    lintConfig,
+                    module,
+                    "strict/prefer-source-imports"
+                  ),
                   `${workspace}: missing oxlint source override`
                 ).toEqual(["error", { rootDir: source }]);
+                expect(
+                  effectiveRule(
+                    lintConfig,
+                    sample,
+                    "package-tests/no-manual-runner"
+                  ),
+                  sample
+                ).toBe("error");
+                expect(
+                  effectiveRule(
+                    lintConfig,
+                    module,
+                    "package-tests/no-manual-runner"
+                  ),
+                  module
+                ).toBeUndefined();
+
+                const [, policy] =
+                  lintConfig.rules["strict/no-incidental-facade"];
+
+                expect(
+                  matches(`${source}/index.ts`, policy.allowedFacades),
+                  source
+                ).toBe(true);
 
                 const tag = workspace.startsWith("apps/")
                   ? "app"
@@ -360,7 +434,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
                   expect(turbo.tags, workspace).toEqual([tag]);
                 }
               }),
-            { concurrency: "unbounded", discard: true }
+            { concurrency: 6, discard: true }
           );
         })
     );
@@ -510,12 +584,12 @@ layer(BunServices.layer, { excludeTestServices: true })(
           prefix: "starter-release-",
         });
 
-        const library = paths.join(scratch, "packages", "library");
+        const library = paths.join(scratch, "packages", "shared", "library");
         const helper = paths.join(scratch, "packages", "helper");
 
         yield* writeManifest(scratch, {
           private: true,
-          workspaces: ["packages/*"],
+          workspaces: ["packages/*", "packages/shared/*"],
           catalogs: { effect: { effect: "4.2.1" } },
         });
         yield* writeManifest(helper, {
@@ -584,103 +658,115 @@ layer(BunServices.layer, { excludeTestServices: true })(
             prefix: "effect-starter-pack-",
           });
 
-          for (const pkg of exportedPackages) {
-            const { exports } = pkg.manifest;
-            expect(
-              exports,
-              `${pkg.manifest.name} must declare exports`
-            ).toBeDefined();
-
-            if (exports === undefined) {
-              continue;
-            }
-
-            expect(
-              Object.keys(exports).length > 0,
-              `${pkg.manifest.name} must have non-empty exports`
-            ).toBe(true);
-
-            if (pkg.root !== testingRoot) {
-              for (const subpath of Object.keys(exports)) {
+          yield* Effect.forEach(
+            exportedPackages,
+            (pkg) =>
+              Effect.gen(function* verifyTarball() {
+                const { exports } = pkg.manifest;
                 expect(
-                  subpath !== "./testing" && !subpath.endsWith("/testing"),
-                  `${pkg.manifest.name} must not expose a testing subpath export: ${subpath}`
-                ).toBe(true);
-              }
-            }
+                  exports,
+                  `${pkg.manifest.name} must declare exports`
+                ).toBeDefined();
 
-            const tarball = paths.join(scratch, `${pkg.dirName}.tgz`);
-            yield* runChecked(
-              "bun",
-              ["pm", "pack", "--ignore-scripts", "--filename", tarball],
-              { cwd: pkg.root }
-            );
-            expect(
-              yield* fs.exists(tarball),
-              "bun pm pack must produce tarball"
-            ).toBe(true);
+                if (exports === undefined) {
+                  return;
+                }
 
-            const { stdout: listing } = yield* runChecked(
-              "tar",
-              ["-tzf", tarball],
-              { cwd: scratch }
-            );
-
-            const entries = new Set(
-              listing
-                .split(/\r?\n/u)
-                .map((entry) => entry.trim())
-                .filter(Boolean)
-            );
-
-            for (const entry of entries) {
-              expect(
-                entry,
-                `${pkg.manifest.name}: packed ${entry}`
-              ).not.toMatch(
-                /(?:^|\/)(?:\.env(?:\.|$)|\.dev\.vars(?:\.|$))|\.(?:pem|key)$/iu
-              );
-            }
-
-            const { stdout: packedManifestText } = yield* runChecked(
-              "tar",
-              ["-xOf", tarball, "package/package.json"],
-              { cwd: scratch }
-            );
-
-            const manifest = yield* decodeManifest(packedManifestText);
-            expect(manifest.name).toBe(pkg.manifest.name);
-            expect(manifest.exports).toEqual(exports);
-
-            for (const [subpath, target] of Object.entries(
-              manifest.exports ?? {}
-            )) {
-              expect(
-                target,
-                `export ${subpath} target must be relative: ${target}`
-              ).toMatch(/^\.\//u);
-              const archiveEntry = `package/${target.slice(2)}`;
-              expect(
-                entries.has(archiveEntry),
-                `packed tarball is missing export target ${archiveEntry} for ${subpath}`
-              ).toBe(true);
-            }
-
-            for (const group of [
-              manifest.dependencies,
-              manifest.devDependencies,
-              manifest.peerDependencies,
-              manifest.optionalDependencies,
-            ]) {
-              for (const [dep, range] of Object.entries(group ?? {})) {
                 expect(
-                  !range.startsWith("catalog:") &&
-                    !range.startsWith("workspace:"),
-                  `packed manifest leaked protocol version for ${dep}: ${range}`
+                  Object.keys(exports).length > 0,
+                  `${pkg.manifest.name} must have non-empty exports`
                 ).toBe(true);
-              }
-            }
-          }
+
+                if (pkg.root !== testingRoot) {
+                  for (const subpath of Object.keys(exports)) {
+                    expect(
+                      subpath !== "./testing" && !subpath.endsWith("/testing"),
+                      `${pkg.manifest.name} must not expose a testing subpath export: ${subpath}`
+                    ).toBe(true);
+                  }
+                }
+
+                const packageScratch = paths.join(scratch, pkg.workspace);
+                yield* fs.makeDirectory(packageScratch, { recursive: true });
+
+                const tarball = paths.join(
+                  packageScratch,
+                  `${pkg.dirName}.tgz`
+                );
+
+                yield* runChecked(
+                  "bun",
+                  ["pm", "pack", "--ignore-scripts", "--filename", tarball],
+                  { cwd: pkg.root }
+                );
+                expect(
+                  yield* fs.exists(tarball),
+                  "bun pm pack must produce tarball"
+                ).toBe(true);
+
+                const { stdout: listing } = yield* runChecked(
+                  "tar",
+                  ["-tzf", tarball],
+                  { cwd: packageScratch }
+                );
+
+                const entries = new Set(
+                  listing
+                    .split(/\r?\n/u)
+                    .map((entry) => entry.trim())
+                    .filter(Boolean)
+                );
+
+                for (const entry of entries) {
+                  expect(
+                    entry,
+                    `${pkg.manifest.name}: packed ${entry}`
+                  ).not.toMatch(
+                    /(?:^|\/)(?:\.env(?:\.|$)|\.dev\.vars(?:\.|$))|\.(?:pem|key)$/iu
+                  );
+                }
+
+                const { stdout: packedManifestText } = yield* runChecked(
+                  "tar",
+                  ["-xOf", tarball, "package/package.json"],
+                  { cwd: packageScratch }
+                );
+
+                const manifest = yield* decodeManifest(packedManifestText);
+                expect(manifest.name).toBe(pkg.manifest.name);
+                expect(manifest.exports).toEqual(exports);
+
+                for (const [subpath, target] of Object.entries(
+                  manifest.exports ?? {}
+                )) {
+                  expect(
+                    target,
+                    `export ${subpath} target must be relative: ${target}`
+                  ).toMatch(/^\.\//u);
+                  const archiveEntry = `package/${target.slice(2)}`;
+                  expect(
+                    entries.has(archiveEntry),
+                    `packed tarball is missing export target ${archiveEntry} for ${subpath}`
+                  ).toBe(true);
+                }
+
+                for (const group of [
+                  manifest.dependencies,
+                  manifest.devDependencies,
+                  manifest.peerDependencies,
+                  manifest.optionalDependencies,
+                ]) {
+                  for (const [dep, range] of Object.entries(group ?? {})) {
+                    expect(
+                      !range.startsWith("catalog:") &&
+                        !range.startsWith("workspace:"),
+                      `packed manifest leaked protocol version for ${dep}: ${range}`
+                    ).toBe(true);
+                  }
+                }
+              }),
+            { concurrency: 6, discard: true }
+          );
         })
     );
 
@@ -693,38 +779,48 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const { testingRoot, exportedPackages } =
             yield* loadWorkspacePackages();
 
-          for (const pkg of exportedPackages) {
-            const entry = pkg.manifest.exports?.["."];
+          yield* Effect.forEach(
+            exportedPackages,
+            (pkg) =>
+              Effect.gen(function* loadEntrypoint() {
+                const entry = pkg.manifest.exports?.["."];
 
-            if (pkg.root === testingRoot) {
-              expect(entry).toBe("./dist/index.js");
-              expect(pkg.manifest.exports?.["./setup"]).toBe("./dist/setup.js");
-            }
+                if (pkg.root === testingRoot) {
+                  expect(entry).toBe("./dist/index.js");
+                  expect(pkg.manifest.exports?.["./setup"]).toBe(
+                    "./dist/setup.js"
+                  );
+                }
 
-            if (entry === undefined || entry === "") {
-              continue;
-            }
+                if (entry === undefined || entry === "") {
+                  return;
+                }
 
-            const url = (yield* paths.toFileUrl(paths.join(pkg.root, entry)))
-              .href;
+                const url = (yield* paths.toFileUrl(
+                  paths.join(pkg.root, entry)
+                )).href;
 
-            const script = [
-              `const built = await import(${yield* encodeJson(url)});`,
-              `const api = await import(${yield* encodeJson(pkg.manifest.name)});`,
-              'if (built !== api) throw new Error("Public export bypasses the built entrypoint");',
-            ].join("\n");
+                const script = [
+                  `const built = await import(${yield* encodeJson(url)});`,
+                  `const api = await import(${yield* encodeJson(pkg.manifest.name)});`,
+                  'if (built !== api) throw new Error("Public export bypasses the built entrypoint");',
+                ].join("\n");
 
-            const result = yield* runChecked("bun", ["--eval", script], {
-              cwd: pkg.root,
-            });
+                const result = yield* runChecked("bun", ["--eval", script], {
+                  cwd: pkg.root,
+                });
 
-            expect(result.stdout, "isolated import must emit no stdout").toBe(
-              ""
-            );
-            expect(result.stderr, "isolated import must emit no stderr").toBe(
-              ""
-            );
-          }
+                expect(
+                  result.stdout,
+                  "isolated import must emit no stdout"
+                ).toBe("");
+                expect(
+                  result.stderr,
+                  "isolated import must emit no stderr"
+                ).toBe("");
+              }),
+            { concurrency: 6, discard: true }
+          );
         })
     );
 

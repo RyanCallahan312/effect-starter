@@ -1,0 +1,433 @@
+import { BunServices } from "@effect/platform-bun";
+import { expect, layer } from "@effect/vitest";
+import { Effect, FileSystem, Path, Schema } from "effect";
+
+import { encodeJson, repoRoot, runCommand, writeFile } from "./helpers.ts";
+
+const decodeFixtureManifest = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      packageManager: Schema.String,
+      scripts: Schema.Record(Schema.String, Schema.String),
+      catalogs: Schema.Record(
+        Schema.String,
+        Schema.Record(Schema.String, Schema.String)
+      ),
+      devDependencies: Schema.Record(Schema.String, Schema.String),
+    })
+  )
+);
+
+const fixtureManifest = (bunVersion: string) => ({
+  name: "toolchain-fixture",
+  private: true,
+  packageManager: `bun@${bunVersion}`,
+  scripts: { check: "bun run check", test: "strict-vitest" },
+  devDependencies: {
+    effect: "catalog:effect",
+    "@effect/platform-bun": "catalog:effect",
+    "@types/bun": "catalog:typescript",
+  },
+  catalogs: {
+    effect: {
+      effect: "4.2.1",
+      "@effect/platform-bun": "4.2.1",
+    },
+    typescript: {
+      tsrs: "7.1.0",
+      "@effect/tsgo": "0.79.0",
+      "@types/bun": bunVersion,
+    },
+    testing: {
+      vitest: "5.1.2",
+      "@effect/vitest": "4.2.1",
+    },
+  },
+});
+
+const runCli = Effect.fnUntraced(function* runCli(
+  cwd: string,
+  args: readonly string[]
+) {
+  const paths = yield* Path.Path;
+  const cli = paths.join(yield* repoRoot(), "tooling/src/cli.ts");
+
+  return yield* runCommand(process.execPath, [cli, ...args], { cwd });
+});
+
+const readText = Effect.fnUntraced(function* readText(
+  directory: string,
+  relativePath: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const paths = yield* Path.Path;
+
+  return yield* fs.readFileString(paths.join(directory, relativePath));
+});
+
+const writeFixture = Effect.fnUntraced(function* writeFixture(
+  directory: string,
+  options: {
+    readonly manifest: Record<string, Schema.Json>;
+    readonly mise: string;
+    readonly readme: string;
+  }
+) {
+  yield* writeFile(
+    directory,
+    "package.json",
+    yield* encodeJson(options.manifest)
+  );
+  yield* writeFile(directory, "mise.toml", options.mise);
+  yield* writeFile(directory, "README.md", options.readme);
+});
+
+const staleSkill = [
+  "# Installed Effect 4 API Reference",
+  "",
+  "- Runtime and test runner: `bun@1.4.0` and `vitest@5.1.2`.",
+  "- Toolchain: TypeScript 7.0.2 and `@effect/tsgo@0.76.2`; run the installed `tsc`.",
+  "",
+].join("\n");
+
+const staleReadme = [
+  "# Fixture",
+  "",
+  "Toolchain pins: `bun@1.4.0`, `tsrs@7.0.2`, `@effect/tsgo@0.76.2`, `effect@4.2.0`, and `@effect/platform-bun@4.0.0`.",
+  "Keep unrelated text, and do not rewrite `@types/bun@1.4.0` as a bun pin.",
+  "",
+].join("\n");
+
+const staleMise = [
+  "[env]",
+  'FIXTURE = "yes"',
+  "",
+  "[tools]",
+  'node = "24.0.0"',
+  'bun = "1.4.0" # keep comment',
+  "",
+].join("\n");
+
+layer(BunServices.layer, { excludeTestServices: true })(
+  "toolchain synchronization and doctor",
+  (it) => {
+    it.effect(
+      "sync updates derived pins, respects read-only skill docs, and check detects drift",
+      () =>
+        Effect.gen(function* syncAndCheck() {
+          const fs = yield* FileSystem.FileSystem;
+
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-toolchain-",
+          });
+
+          const manifest = fixtureManifest("1.5.0");
+
+          manifest.catalogs.effect["@effect/platform-bun"] = "4.0.0";
+          manifest.catalogs.typescript["@types/bun"] = "1.4.0";
+          manifest.catalogs.testing["@effect/vitest"] = "4.0.0";
+
+          yield* writeFixture(directory, {
+            manifest,
+            mise: staleMise,
+            readme: staleReadme,
+          });
+          yield* writeFile(
+            directory,
+            ".agents/skills/effect-ts/references/installed-version.md",
+            staleSkill
+          );
+
+          const beforeCheck = yield* runCli(directory, [
+            "toolchain-sync",
+            "--check",
+          ]);
+
+          expect(beforeCheck.status).toBe(1);
+          expect(beforeCheck.stdout).toBe("");
+          expect(beforeCheck.stderr).toContain("Toolchain drift detected:");
+          expect(beforeCheck.stderr).toContain("mise.toml");
+          expect(beforeCheck.stderr).toContain("package.json");
+          expect(beforeCheck.stderr).toContain("README.md");
+          expect(beforeCheck.stderr).not.toContain("installed-version.md");
+
+          const unchangedPackage = yield* readText(directory, "package.json");
+          expect(unchangedPackage).toBe(yield* encodeJson(manifest));
+
+          const synced = yield* runCli(directory, ["toolchain-sync"]);
+
+          expect(synced.status, synced.stderr).toBe(0);
+          expect(synced.stderr).toBe("");
+          expect(synced.stdout).toContain("Updated toolchain files:");
+
+          const decoded = yield* decodeFixtureManifest(
+            yield* readText(directory, "package.json")
+          );
+
+          const { catalogs } = decoded;
+
+          expect(decoded.packageManager).toBe("bun@1.5.0");
+          expect(decoded.scripts).toEqual({
+            check: "bun run check",
+            test: "strict-vitest",
+          });
+          expect(decoded.devDependencies).toEqual({
+            effect: "catalog:effect",
+            "@effect/platform-bun": "catalog:effect",
+            "@types/bun": "catalog:typescript",
+          });
+          expect(catalogs["typescript"]).toEqual({
+            tsrs: "7.1.0",
+            "@effect/tsgo": "0.79.0",
+            "@types/bun": "1.5.0",
+          });
+          expect(catalogs["effect"]).toEqual({
+            effect: "4.2.1",
+            "@effect/platform-bun": "4.2.1",
+          });
+          expect(catalogs["testing"]).toEqual({
+            vitest: "5.1.2",
+            "@effect/vitest": "4.2.1",
+          });
+
+          const mise = yield* readText(directory, "mise.toml");
+          expect(mise).toBe(
+            [
+              "[env]",
+              'FIXTURE = "yes"',
+              "",
+              "[tools]",
+              'node = "24.0.0"',
+              'bun = "1.5.0" # keep comment',
+              "",
+            ].join("\n")
+          );
+
+          const readme = yield* readText(directory, "README.md");
+          expect(readme).toContain(
+            "Toolchain pins: `bun@1.5.0`, `tsrs@7.1.0`, `@effect/tsgo@0.79.0`, `effect@4.2.1`, and `@effect/platform-bun@4.2.1`."
+          );
+          expect(readme).toContain(
+            "Keep unrelated text, and do not rewrite `@types/bun@1.4.0` as a bun pin."
+          );
+
+          expect(
+            yield* readText(
+              directory,
+              ".agents/skills/effect-ts/references/installed-version.md"
+            )
+          ).toBe(staleSkill);
+
+          const afterCheck = yield* runCli(directory, [
+            "toolchain-sync",
+            "--check",
+          ]);
+
+          expect(afterCheck.status, afterCheck.stderr).toBe(0);
+          expect(afterCheck.stderr).toBe("");
+          expect(afterCheck.stdout).toContain("Toolchain pins are in sync.");
+
+          const syncedPackage = yield* readText(directory, "package.json");
+
+          const secondWrite = yield* runCli(directory, ["toolchain-sync"]);
+
+          expect(secondWrite.status).toBe(0);
+          expect(secondWrite.stderr).toBe("");
+          expect(secondWrite.stdout).toContain("Toolchain pins are in sync.");
+          expect(yield* readText(directory, "package.json")).toBe(
+            syncedPackage
+          );
+        })
+    );
+
+    it.effect(
+      "check accepts minimal canonical pins without reformatting the manifest",
+      () =>
+        Effect.gen(function* canonicalCheck() {
+          const fs = yield* FileSystem.FileSystem;
+
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-toolchain-",
+          });
+
+          const manifest = fixtureManifest("1.5.0");
+
+          const manifestText = yield* encodeJson(manifest);
+
+          yield* writeFixture(directory, {
+            manifest,
+            mise: '[tools]\nbun = "1.5.0"\n',
+            readme:
+              "Pins: `bun@1.5.0`, `tsrs@7.1.0`, `@effect/tsgo@0.79.0`, `effect@4.2.1`.\n",
+          });
+
+          const check = yield* runCli(directory, ["toolchain-sync", "--check"]);
+
+          expect(check.status, check.stderr).toBe(0);
+          expect(check.stderr).toBe("");
+          expect(yield* readText(directory, "package.json")).toBe(manifestText);
+
+          const write = yield* runCli(directory, ["toolchain-sync"]);
+
+          expect(write.status).toBe(0);
+          expect(write.stderr).toBe("");
+          expect(write.stdout).toContain("Toolchain pins are in sync.");
+          expect(yield* readText(directory, "package.json")).toBe(manifestText);
+        })
+    );
+
+    it.effect(
+      "sync creates a missing mise.toml and adds a missing @types/bun pin",
+      () =>
+        Effect.gen(function* createMissing() {
+          const fs = yield* FileSystem.FileSystem;
+          const paths = yield* Path.Path;
+
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-toolchain-",
+          });
+
+          const manifest = fixtureManifest("1.5.0");
+
+          const withoutTypesBun = {
+            ...manifest,
+            catalogs: {
+              ...manifest.catalogs,
+              typescript: {
+                tsrs: manifest.catalogs.typescript.tsrs,
+                "@effect/tsgo": manifest.catalogs.typescript["@effect/tsgo"],
+              },
+            },
+          };
+
+          yield* writeFile(
+            directory,
+            "package.json",
+            yield* encodeJson(withoutTypesBun)
+          );
+
+          const check = yield* runCli(directory, ["toolchain-sync", "--check"]);
+
+          expect(check.status).toBe(1);
+          expect(check.stderr).toContain("mise.toml");
+          expect(check.stderr).toContain("@types/bun: missing -> 1.5.0");
+
+          const write = yield* runCli(directory, ["toolchain-sync"]);
+
+          expect(write.status, write.stderr).toBe(0);
+          expect(write.stderr).toBe("");
+          expect(yield* readText(directory, "mise.toml")).toBe(
+            '[tools]\nbun = "1.5.0"\n'
+          );
+
+          const decoded = yield* decodeFixtureManifest(
+            yield* readText(directory, "package.json")
+          );
+
+          expect(decoded.catalogs["typescript"]?.["@types/bun"]).toBe("1.5.0");
+
+          expect(yield* fs.exists(paths.join(directory, "README.md"))).toBe(
+            false
+          );
+        })
+    );
+
+    it.effect(
+      "doctor passes when the running Bun matches mise and packageManager",
+      () =>
+        Effect.gen(function* doctorPass() {
+          const fs = yield* FileSystem.FileSystem;
+          const actual = process.versions.bun;
+          expect(actual).toBeDefined();
+
+          if (actual === undefined) {
+            return;
+          }
+
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-toolchain-",
+          });
+
+          yield* writeFixture(directory, {
+            manifest: fixtureManifest(actual),
+            mise: `[tools]\nbun = "${actual}"\n`,
+            readme: "",
+          });
+
+          const result = yield* runCli(directory, ["doctor"]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).toBe("");
+          expect(result.stdout).toContain("Toolchain doctor passed");
+          expect(result.stdout).toContain(`Bun ${actual}`);
+        })
+    );
+
+    it.effect(
+      "doctor explains runtime mismatch with mise trust and worktree guidance",
+      () =>
+        Effect.gen(function* doctorMismatch() {
+          const fs = yield* FileSystem.FileSystem;
+          const actual = process.versions.bun;
+          expect(actual).toBeDefined();
+
+          if (actual === undefined) {
+            return;
+          }
+
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-toolchain-",
+          });
+
+          yield* writeFixture(directory, {
+            manifest: fixtureManifest("1.0.0"),
+            mise: '[tools]\nbun = "1.0.0"\n',
+            readme: "",
+          });
+
+          const result = yield* runCli(directory, ["doctor"]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toBe("");
+          expect(result.stderr).toContain(
+            `Bun runtime mismatch: running Bun ${actual}`
+          );
+          expect(result.stderr).toContain("1.0.0");
+          expect(result.stderr).toContain("mise trust");
+          expect(result.stderr).toContain("worktree");
+          expect(result.stderr).toContain("mise exec -- bun --version");
+        })
+    );
+
+    it.effect(
+      "doctor reports disagreeing pins with toolchain sync guidance",
+      () =>
+        Effect.gen(function* doctorPinsDisagree() {
+          const fs = yield* FileSystem.FileSystem;
+          const actual = process.versions.bun;
+          expect(actual).toBeDefined();
+
+          if (actual === undefined) {
+            return;
+          }
+
+          const directory = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-toolchain-",
+          });
+
+          yield* writeFixture(directory, {
+            manifest: fixtureManifest(actual),
+            mise: '[tools]\nbun = "1.0.0"\n',
+            readme: "",
+          });
+
+          const result = yield* runCli(directory, ["doctor"]);
+
+          expect(result.status).toBe(1);
+          expect(result.stderr).toContain("Toolchain pins disagree");
+          expect(result.stderr).toContain("bun run toolchain:sync");
+          expect(result.stderr).toContain("mise trust");
+        })
+    );
+  }
+);

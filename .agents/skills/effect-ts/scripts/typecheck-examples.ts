@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import nodePath from "node:path";
 
-import { Effect, FileSystem, Path } from "effect";
+import { Effect, FileSystem, Option, Path } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
@@ -12,7 +12,33 @@ import {
   SkillError,
 } from "./_shared.ts";
 
-const packagesRoot = nodePath.join(repoRoot, "packages");
+const examplesCacheRoot = nodePath.join(
+  repoRoot,
+  ".cache",
+  "effect-skill-examples"
+);
+
+const ownerMarkerName = ".effect-skill-examples-owner";
+const ownerMarkerContent = "effect-skill-examples\n";
+const staleRunAgeMs = 24 * 60 * 60 * 1000;
+
+const oxlintConfigSource = (configImport: string, root: string) =>
+  `import config from ${JSON.stringify(configImport)};
+
+const repoRoot = ${JSON.stringify(root)};
+
+export default {
+  ...config,
+  ignorePatterns: (config.ignorePatterns ?? []).filter(
+    (pattern) => pattern !== "**/.cache" && pattern !== "**/.cache/**"
+  ),
+  jsPlugins: (config.jsPlugins ?? []).map((plugin) =>
+    typeof plugin === "string" && plugin.startsWith("./")
+      ? repoRoot + "/" + plugin.slice(2)
+      : plugin
+  ),
+};
+`;
 
 const runTool = (name: string, args: string[]) =>
   ChildProcess.make(process.execPath, ["run", name, ...args], {
@@ -73,18 +99,88 @@ const checkExamples = Effect.gen(function* checkExamples() {
 
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-  // Why: packages/* activates source and test overrides; .cache skips both checks.
-  const directory = yield* fs.makeTempDirectoryScoped({
-    directory: packagesRoot,
-    prefix: "effect-skill-examples-",
+  const sweepStaleRuns = Effect.fnUntraced(function* sweepStaleRuns(
+    root: string
+  ) {
+    const entries = yield* fs
+      .readDirectoryEntries(root)
+      .pipe(Effect.catch(() => Effect.succeed([])));
+
+    const cutoff = Date.now() - staleRunAgeMs;
+
+    for (const entry of entries) {
+      if (entry.type !== "Directory") {
+        continue;
+      }
+
+      const candidate = join(root, entry.name);
+      const directoryInfo = yield* fs.lstat(candidate).pipe(Effect.option);
+
+      if (
+        Option.isNone(directoryInfo) ||
+        directoryInfo.value.type !== "Directory"
+      ) {
+        continue;
+      }
+
+      const markerPath = join(candidate, ownerMarkerName);
+      const markerInfo = yield* fs.lstat(markerPath).pipe(Effect.option);
+
+      if (Option.isNone(markerInfo) || markerInfo.value.type !== "File") {
+        continue;
+      }
+
+      const marker = yield* fs.readFileString(markerPath).pipe(Effect.option);
+
+      if (Option.isNone(marker) || marker.value !== ownerMarkerContent) {
+        continue;
+      }
+
+      const directoryMtime = directoryInfo.value.mtime;
+      const markerMtime = markerInfo.value.mtime;
+
+      if (Option.isNone(directoryMtime) || Option.isNone(markerMtime)) {
+        continue;
+      }
+
+      // Why: only sweeps crashed runs far past any legitimate execution time.
+      const newestActivity = Math.max(
+        directoryMtime.value.getTime(),
+        markerMtime.value.getTime()
+      );
+
+      if (newestActivity >= cutoff) {
+        continue;
+      }
+
+      yield* fs
+        .remove(candidate, { recursive: true, force: true })
+        .pipe(Effect.catch(() => Effect.void));
+    }
   });
 
-  yield* fs.makeDirectory(join(directory, "src"));
-  yield* fs.makeDirectory(join(directory, "test"));
+  yield* fs.makeDirectory(examplesCacheRoot, { recursive: true });
+  yield* sweepStaleRuns(examplesCacheRoot);
+
+  const directory = yield* fs.makeTempDirectoryScoped({
+    directory: examplesCacheRoot,
+    prefix: "run-",
+  });
+
+  yield* fs.writeFileString(
+    join(directory, ownerMarkerName),
+    ownerMarkerContent
+  );
+
+  // Why: a package-shaped subtree matches workspace Oxlint presets from the
+  // run-local config without rewriting the root config's globs.
+  const projectDirectory = join(directory, "packages", "effect-skill-examples");
+  yield* fs.makeDirectory(join(projectDirectory, "src"), { recursive: true });
+  yield* fs.makeDirectory(join(projectDirectory, "test"), { recursive: true });
 
   for (const example of examples) {
     yield* fs.writeFileString(
-      join(directory, example.filename),
+      join(projectDirectory, example.filename),
       `${example.code}\n`
     );
   }
@@ -101,7 +197,7 @@ const checkExamples = Effect.gen(function* checkExamples() {
             composite: false,
             incremental: false,
             noEmit: true,
-            rootDir: directory,
+            rootDir: projectDirectory,
             jsx: "preserve",
             moduleDetection: "force",
             types: platform ? ["bun"] : [],
@@ -114,9 +210,13 @@ const checkExamples = Effect.gen(function* checkExamples() {
     );
 
   const files = examples.map((example) => example.filename);
-  const paths = files.map((file) => relative(repoRoot, join(directory, file)));
+
+  const paths = files.map((file) =>
+    relative(repoRoot, join(projectDirectory, file))
+  );
+
   yield* writeTsconfig(
-    join(directory, "tsconfig.json"),
+    join(projectDirectory, "tsconfig.json"),
     files,
     examples.some((example) => example.platform)
   );
@@ -141,18 +241,31 @@ const checkExamples = Effect.gen(function* checkExamples() {
       continue;
     }
 
-    const config = join(directory, `tsconfig-${batch}.json`);
+    const config = join(projectDirectory, `tsconfig-${batch}.json`);
     yield* writeTsconfig(
       config,
       group.map((example) => example.filename),
       platform
     );
-    yield* run("tsc", ["--project", config]);
+    yield* run("tsrs", ["--project", config]);
   }
 
+  // Why: .cache is ignored by the root Oxlint config, and its overrides are
+  // resolved from the config directory.
+  const oxlintConfig = join(directory, "oxlint.config.ts");
+
+  const configImport = relative(
+    directory,
+    join(repoRoot, "oxlint.config.ts")
+  ).replaceAll("\\", "/");
+
+  yield* fs.writeFileString(
+    oxlintConfig,
+    oxlintConfigSource(configImport, repoRoot.replaceAll("\\", "/"))
+  );
   yield* run("oxlint", [
     "--config",
-    "oxlint.config.ts",
+    relative(repoRoot, oxlintConfig).replaceAll("\\", "/"),
     "--no-ignore",
     "--max-warnings",
     "0",
@@ -164,15 +277,21 @@ const checkExamples = Effect.gen(function* checkExamples() {
     files.some((file) => file.startsWith("test/"))
   ) {
     // Why: Restrict discovery to this run while retaining the shared log checks.
-    const vitestConfig = join(directory, "vitest.config.mjs");
+    const vitestConfig = join(projectDirectory, "vitest.config.mjs");
+
+    const setupPath = relative(
+      projectDirectory,
+      join(repoRoot, "packages/testing/support/setup.ts")
+    ).replaceAll("\\", "/");
+
     yield* fs.writeFileString(
       vitestConfig,
-      'export default { envDir: false, test: { include: ["test/*.test.{ts,tsx}"], setupFiles: ["../testing/support/setup.ts"] } }\n'
+      `export default { envDir: false, test: { include: ["test/*.test.{ts,tsx}"], setupFiles: [${JSON.stringify(setupPath)}] } }\n`
     );
 
     yield* run("strict-vitest", [
       "--root",
-      directory,
+      projectDirectory,
       "--config",
       vitestConfig,
     ]);

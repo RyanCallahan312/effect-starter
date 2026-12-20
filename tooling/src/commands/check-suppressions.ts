@@ -15,8 +15,7 @@ const prohibited =
 
 const ignored = new Set(["node_modules", "dist", ".cache", ".turbo", ".git"]);
 
-const artifacts =
-  /^(?:reports|\.stryker-tmp|turbo\/generators\/templates|packages\/effect-skill-examples-[^/]*)$/u;
+const artifacts = /^(?:reports|\.stryker-tmp|turbo\/generators\/templates)$/u;
 
 class SuppressionsFound extends Schema.TaggedError<
   SuppressionsFound,

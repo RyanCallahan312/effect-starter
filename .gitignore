@@ -1,7 +1,6 @@
 node_modules/
 .turbo/
 .cache/
-/packages/effect-skill-examples-*/
 .alchemy/
 dist/
 coverage/

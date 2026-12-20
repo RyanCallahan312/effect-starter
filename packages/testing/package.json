@@ -30,10 +30,10 @@
     "./architecture": "./dist/architecture.js"
   },
   "scripts": {
-    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { force: true, recursive: true })\"",
-    "build": "bun run clean && tsc -b --force",
-    "dev": "tsc -b --watch",
-    "typecheck": "tsc --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsc -p tsconfig.test.json",
+    "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { force: true, recursive: true, maxRetries: 5, retryDelay: 50 })\"",
+    "build": "bun run clean && tsrs -b --force",
+    "dev": "turbo watch build --filter=.",
+    "typecheck": "tsrs --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsrs -p tsconfig.test.json",
     "test": "strict-vitest",
     "prepack": "bun run build"
   },
@@ -42,13 +42,13 @@
     "@effect/vitest": "catalog:testing",
     "@types/bun": "catalog:typescript",
     "effect": "catalog:effect",
-    "typescript": "catalog:typescript",
+    "tsrs": "catalog:typescript",
     "vitest": "catalog:testing"
   },
   "peerDependencies": {
     "@effect/vitest": "catalog:testing",
     "effect": "catalog:effect",
-    "typescript": "catalog:typescript",
+    "tsrs": "catalog:typescript",
     "vitest": "catalog:testing"
   }
 }

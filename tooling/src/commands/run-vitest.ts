@@ -146,7 +146,18 @@ export const runVitest = Effect.fn("Vitest.run")(function* runVitest(
         path.join(import.meta.dirname, "../plugins/vitest-reporter.ts"),
         ...args,
       ],
-      { cwd, env: { ...env, NO_COLOR: "1" }, extendEnv: true, stdin: "ignore" }
+      {
+        cwd,
+        // Why: generated workspaces share node_modules through a junction but
+        // have different lockfiles. A shared Vitest cache can be cleared mid-run.
+        env: {
+          VITEST_FS_MODULE_CACHE_PATH: ".cache/vitest",
+          ...env,
+          NO_COLOR: "1",
+        },
+        extendEnv: true,
+        stdin: "ignore",
+      }
     )
   );
 

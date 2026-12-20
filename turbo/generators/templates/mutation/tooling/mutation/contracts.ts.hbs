@@ -17,6 +17,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { childOutput } from "../src/runtime/child-output.ts";
 import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import { discoverWorkspaces } from "../src/workspace-discovery.ts";
 import { resolvePackageCli } from "./scopes.ts";
 
 const resolveCli = resolvePackageCli("mutant-cafe", "dist/bin.js");
@@ -29,38 +30,39 @@ export class WorkspacePackage extends Schema.Class<
   dir: Schema.NonEmptyString,
 }) {}
 
+const packageNameOf = (dir: string) => dir.slice(dir.lastIndexOf("/") + 1);
+
 export const discoverPackages = Effect.fn("Contracts.discoverPackages")(
   function* discoverPackages(repoRoot?: string) {
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
     const root = repoRoot ?? paths.resolve(import.meta.dirname, "../..");
-    const found: WorkspacePackage[] = [];
+    const workspaces = yield* Effect.sync(() => discoverWorkspaces(root));
 
-    for (const group of ["apps", "packages"] as const) {
-      const groupDir = paths.join(root, group);
-
-      if (!(yield* fs.exists(groupDir))) {
-        continue;
-      }
-
-      for (const entry of yield* fs.readDirectoryEntries(groupDir)) {
-        if (entry.type !== "Directory") {
-          continue;
-        }
-
-        const dir = `${group}/${entry.name}`;
-
-        if (
+    const found = yield* Effect.forEach(
+      workspaces.filter(
+        ({ dir, kind, sourceRoots }) =>
+          kind !== "tooling" &&
           dir !== "packages/testing" &&
-          (yield* fs.exists(paths.join(root, dir, "src"))) &&
-          (yield* fs.exists(paths.join(root, dir, "tsconfig.test.json")))
-        ) {
-          found.push(new WorkspacePackage({ name: entry.name, dir }));
-        }
-      }
-    }
+          sourceRoots.includes(`${dir}/src`)
+      ),
+      (workspace) =>
+        fs.exists(paths.join(root, workspace.dir, "tsconfig.test.json")).pipe(
+          Effect.map((exists) =>
+            exists
+              ? new WorkspacePackage({
+                  name: packageNameOf(workspace.dir),
+                  dir: workspace.dir,
+                })
+              : undefined
+          )
+        ),
+      { concurrency: 8 }
+    );
 
-    return found.toSorted((left, right) => Order.String(left.dir, right.dir));
+    return found
+      .filter((pkg): pkg is WorkspacePackage => pkg !== undefined)
+      .toSorted((left, right) => Order.String(left.dir, right.dir));
   }
 );
 
@@ -121,23 +123,13 @@ const parsePackageFromPath = (
   | undefined => {
   const normalized = normalizeFile(filePath);
 
-  const match =
-    /^(?<parent>apps|packages)\/(?<name>[^/]+)\/(?<rest>.+)$/su.exec(
-      normalized
-    );
+  const [pkg] = packages
+    .filter((entry) => normalized.startsWith(`${entry.dir}/`))
+    .toSorted((left, right) => right.dir.length - left.dir.length);
 
-  const parent = match?.groups?.["parent"];
-  const name = match?.groups?.["name"];
-  const rest = match?.groups?.["rest"];
-
-  if (parent === undefined || name === undefined || rest === undefined) {
-    return undefined;
-  }
-
-  const dir = `${parent}/${name}`;
-  const pkg = packages.find((entry) => entry.dir === dir);
-
-  return pkg ? { pkg, relative: rest } : undefined;
+  return pkg === undefined
+    ? undefined
+    : { pkg, relative: normalized.slice(pkg.dir.length + 1) };
 };
 
 class UnknownScope extends Schema.TaggedError<
@@ -399,7 +391,10 @@ const selectPackages = Effect.fn("Contracts.selectPackages")(
       const normalized = normalizeFile(first).replace(/\/+$/u, "");
 
       const matched = packages.filter(
-        (pkg) => pkg.dir === normalized || pkg.name === normalized
+        (pkg) =>
+          pkg.dir === normalized ||
+          pkg.name === normalized ||
+          pkg.dir.endsWith(`/${normalized}`)
       );
 
       if (matched.length !== 1) {
@@ -445,7 +440,7 @@ const selectPackages = Effect.fn("Contracts.selectPackages")(
 const emptySelectionReason = (diffRange: string | undefined) =>
   diffRange !== undefined && diffRange
     ? `No changed package sources in ${diffRange}; skipping mutant-cafe.`
-    : "No source packages found under apps/* or packages/*; skipping mutant-cafe.";
+    : "No registered source packages found; skipping mutant-cafe.";
 
 const emitOutput = Effect.fn("Contracts.emitOutput")(function* emitOutput(
   jsonList: boolean,

@@ -2,6 +2,7 @@ import { Console, Effect, FileSystem, Option, Path, Schema } from "effect";
 import { ChildProcess } from "effect/process";
 
 import { childOutput } from "#runtime/child-output";
+import { discoverWorkspaces } from "#workspace-discovery";
 
 export const AccessSchema = Schema.Literals(["public", "restricted"]);
 
@@ -37,12 +38,8 @@ const publishableDirectories = Effect.gen(function* publishableDirectories() {
   const path = yield* Path.Path;
   const directories: string[] = [];
 
-  const files = yield* fs.glob([
-    "apps/*/package.json",
-    "packages/*/package.json",
-  ]);
-
-  for (const file of files.toSorted()) {
+  for (const { dir } of discoverWorkspaces()) {
+    const file = `${dir}/package.json`;
     const manifest = yield* decodeManifest(yield* fs.readFileString(file));
 
     if (manifest.private !== true) {

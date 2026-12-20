@@ -9,10 +9,12 @@ import {
   Schema,
 } from "effect";
 import { format } from "oxfmt";
-import { SyntaxKind } from "typescript/unstable/ast";
-import { createScanner } from "typescript/unstable/ast/scanner";
+import { SyntaxKind } from "tsrs/ast";
+import { createScanner } from "tsrs/ast/scanner";
 
 import options from "../../oxfmt.config.ts";
+import { workspacePlan } from "../../tooling/src/commands/workspace-sync.ts";
+import { discoverWorkspaces } from "../../tooling/src/workspace-discovery.ts";
 
 export class WorkspaceError extends Schema.TaggedError<
   WorkspaceError,
@@ -53,6 +55,7 @@ export const PackageDependencies = Schema.Struct({
 const manifest = Schema.Struct({
   ...PackageDependencies.fields,
   name: Schema.String,
+  workspaces: Schema.Array(Schema.String),
   catalogs: Schema.Record(Schema.String, strings),
   scripts: strings,
   devDependencies: strings,
@@ -97,12 +100,17 @@ const normalizePackageDir = (value: string) =>
 
 export const packageTarget = Schema.String.check(
   Schema.makeFilter((value) => {
-    const name = normalizePackageDir(value).replace(
-      /^(?:apps|packages)\//u,
-      ""
-    );
+    const normalized = normalizePackageDir(value);
+    const parts = normalized.split("/");
 
-    return isDirectory(name) || `Invalid package directory: ${value}`;
+    const valid =
+      isDirectory(normalized) ||
+      (((parts.length === 2 &&
+        (parts[0] === "apps" || parts[0] === "packages")) ||
+        (parts.length === 3 && parts[0] === "packages")) &&
+        parts.slice(1).every(isDirectory));
+
+    return valid || `Invalid package directory: ${value}`;
   })
 );
 
@@ -211,9 +219,18 @@ const make = Effect.gen(function* makeWorkspace() {
     ) {
       const packageDir = normalizePackageDir(input);
 
-      const candidates = packageDir.includes("/")
-        ? [packageDir]
-        : [`packages/${packageDir}`, `apps/${packageDir}`];
+      const workspaces = yield* Effect.try({
+        try: () => discoverWorkspaces(),
+        catch: generatorError,
+      });
+
+      const candidates = workspaces.flatMap(({ dir, kind }) =>
+        kind !== "tooling" &&
+        (dir === packageDir ||
+          (!packageDir.includes("/") && dir.endsWith(`/${packageDir}`)))
+          ? [dir]
+          : []
+      );
 
       let dir: string | undefined;
 
@@ -221,7 +238,7 @@ const make = Effect.gen(function* makeWorkspace() {
         if ((yield* entryType(candidate)) === "Directory") {
           yield* ensure(
             dir === undefined,
-            `Ambiguous package directory: ${packageDir} (specify packages/${packageDir} or apps/${packageDir})`
+            `Ambiguous package directory: ${packageDir} (specify ${candidates.join(" or ")})`
           );
           dir = candidate;
         }
@@ -344,49 +361,31 @@ const make = Effect.gen(function* makeWorkspace() {
   });
 
   const register = Effect.fn("Workspace.register")(function* register(
-    dir: string
+    dir: string,
+    name: string,
+    hasBuild: boolean
   ) {
     yield* add(`${dir}/bunfig.toml`, "env = false\n");
-    const file = "tsconfig.json";
 
-    const config = yield* fromFile(
-      file,
-      Schema.Struct({
-        references: Schema.Array(Schema.Struct({ path: Schema.String })),
-      })
-    );
+    const { workspaces } = yield* rootPackage;
 
-    const source = `${dir}/src`;
+    const changes = yield* workspacePlan(
+      {
+        name,
+        dir,
+        hasBuild,
+        hasProject: true,
+      },
+      workspaces
+    ).pipe(Effect.mapError(generatorError));
 
-    const registered = config.references.some(
-      (entry) => keyOf(entry.path) === keyOf(dir)
-    );
-
-    if (!registered) {
-      const references = [...config.references, { path: `./${dir}` }];
-      yield* update(file, json({ ...config, references }));
-    }
-
-    const lint = "oxlint.config.ts";
-    const text = yield* readText(lint);
-
-    if (!text.includes(`"${source}"`)) {
-      yield* update(
-        lint,
-        yield* insertFirst(
-          text,
-          "overrides",
-          json({
-            files: [`${source}/**/*.{ts,tsx,mts,cts}`],
-            rules: {
-              "strict/prefer-source-imports": ["error", { rootDir: source }],
-            },
-          }),
-          SyntaxKind.OpenBracketToken
-        )
-      );
+    for (const { file, text } of changes) {
+      yield* update(file, text);
     }
   });
+
+  const rootDir = (dir: string) =>
+    path.relative(dir, ".").replaceAll("\\", "/");
 
   const clearPlan = Effect.sync(() => {
     edits.clear();
@@ -459,6 +458,7 @@ const make = Effect.gen(function* makeWorkspace() {
     rootPackage,
     identity,
     requireNew,
+    entryType,
     requireSourcePackage,
     packageName,
     addExports,
@@ -467,6 +467,7 @@ const make = Effect.gen(function* makeWorkspace() {
     add,
     tree,
     register,
+    rootDir,
     runPlan,
   };
 });

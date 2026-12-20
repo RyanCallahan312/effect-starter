@@ -247,6 +247,57 @@ describe("test support harness", () => {
       })
   );
 
+  it.effect("witnesses sleeps in reverse registration order", () =>
+    Effect.gen(function* reverseRegistrations() {
+      const sleeps = yield* sleepWitness();
+      const clock = yield* TestClock.testClockWith(Effect.succeed);
+
+      const short = yield* Effect.forkChild(
+        Effect.sleep("1 second").pipe(sleeps.provide),
+        { startImmediately: true }
+      );
+
+      expect(clock.stateUnsafe().sleeps).toHaveLength(1);
+
+      const long = yield* Effect.forkChild(
+        Effect.sleep("30 seconds").pipe(sleeps.provide),
+        { startImmediately: true }
+      );
+
+      expect(clock.stateUnsafe().sleeps).toHaveLength(2);
+
+      const later = yield* sleeps.awaitArmed("30 seconds");
+
+      const earlier = yield* sleeps.awaitArmed(
+        Duration.nanos(1_000_000_000n),
+        "1 second"
+      );
+
+      expect(Duration.toMillis(later.duration)).toBe(30_000);
+      expect(Duration.toMillis(earlier.duration)).toBe(1000);
+      yield* TestClock.adjust("30 seconds");
+      yield* Fiber.join(short);
+      yield* Fiber.join(long);
+    })
+  );
+
+  it.effect(
+    "tracks interrupted waiters separately for gates with the same name",
+    () =>
+      Effect.gen(function* independentGates() {
+        const sync = yield* checkpoints;
+        const first = yield* sync.gate("work");
+        const second = yield* sync.gate("work");
+        const worker = yield* Effect.forkChild(first.enter);
+        yield* first.entered;
+        expect(yield* first.isOpen).toBe(true);
+        expect(yield* second.isOpen).toBe(false);
+        yield* Fiber.interrupt(worker);
+        expect(yield* first.isOpen).toBe(false);
+        expect(sync.snapshot().openGates).toEqual([]);
+      })
+  );
+
   it.effect("settles waiting workers when the gate scope closes", () =>
     Effect.gen(function* verifyGateCleanup() {
       const sync = yield* checkpoints;

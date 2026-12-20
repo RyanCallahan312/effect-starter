@@ -9,22 +9,28 @@
   "type": "module",
   "scripts": {
     "build": "turbo run build",
-    "dev": "turbo run dev",
+    "dev": "turbo watch build",
     "gen": "gen run",
     "lint": "ultracite check --max-warnings 0 && tooling check-suppressions",
     "fix": "ultracite fix",
     "typecheck": "turbo run typecheck",
-    "test": "turbo run test",
+    "test": "turbo run test:workspace",
     "skill:docs": "tooling skill-docs",
     "skill:examples": "bun .agents/skills/effect-ts/scripts/typecheck-examples.ts --test",
     "skill:tests": "strict-vitest --config tooling/vitest.skill.config.ts",
     "check:effect-skill": "turbo run skill:docs skill:examples skill:tests",
     "boundaries": "turbo boundaries",
-    "check": "turbo run lint typecheck skill:docs skill:examples skill:tests && bun run boundaries && bun run test",
+    "check": "bun run workspace:sync:check && bun run toolchain:sync:check && turbo run lint typecheck skill:docs skill:examples skill:tests && bun run boundaries && bun run test",
     "changeset": "changeset",
     "version-packages": "changeset version",
     "release": "bun run build && tooling release",
-    "prepare": "effect-tsgo patch --typescript"
+    "prepare": "effect-tsgo patch --tsrs --no-typescript",
+    "doctor": "tooling doctor",
+    "toolchain:sync": "tooling toolchain-sync",
+    "toolchain:sync:check": "tooling toolchain-sync --check",
+    "workspace:sync": "tooling workspace-sync",
+    "workspace:sync:check": "tooling workspace-sync --check",
+    "test:generators": "turbo run test:generators"
   },
   "devDependencies": {
     "@changesets/cli": "catalog:tooling",
@@ -41,8 +47,8 @@
     "oxfmt": "catalog:quality",
     "oxlint": "catalog:quality",
     "oxlint-tsgolint": "catalog:quality",
+    "tsrs": "catalog:typescript",
     "turbo": "catalog:tooling",
-    "typescript": "catalog:typescript",
     "ultracite": "catalog:quality",
     "vitest": "catalog:testing"
   },
@@ -53,9 +59,9 @@
       "effect": "4.2.1"
     },
     "typescript": {
-      "@effect/tsgo": "0.76.2",
+      "@effect/tsgo": "0.79.0",
       "@types/bun": "1.5.0",
-      "typescript": "7.0.2"
+      "tsrs": "7.1.0"
     },
     "quality": {
       "@rc312/oxlint-rules": "0.4.0",

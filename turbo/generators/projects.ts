@@ -197,42 +197,6 @@ export const init = Effect.fn("Generator.init")(function* init(input: string) {
   }
 });
 
-const registerContractBuild = Effect.fn("Generator.registerContractBuild")(
-  function* registerContractBuild(packageName: string) {
-    const workspace = yield* Workspace;
-    const file = "tooling/turbo.json";
-
-    const config = yield* workspace.fromFile(
-      file,
-      Schema.Struct({
-        tasks: Schema.Struct({
-          test: Schema.Struct({ dependsOn: Schema.Array(Schema.String) }),
-        }),
-      })
-    );
-
-    const { test } = config.tasks;
-
-    // Why: the artifact contracts read dist/ for apps and libraries. Turbo must
-    // finish every build first, including when a cached build restores dist/.
-    yield* workspace.update(
-      file,
-      json({
-        ...config,
-        tasks: {
-          ...config.tasks,
-          test: {
-            ...test,
-            dependsOn: [
-              ...new Set([...test.dependsOn, `${packageName}#build`]),
-            ],
-          },
-        },
-      })
-    );
-  }
-);
-
 const Package = Schema.Struct({
   name: directory.check(
     Schema.makeFilter((name) => name !== "tooling" || "Reserved for tooling"),
@@ -241,9 +205,48 @@ const Package = Schema.Struct({
       (name) => name !== "testing" || "Reserved for packages/testing"
     )
   ),
+  group: Schema.optional(Schema.Union([directory, Schema.Literal("")])),
   kind: Schema.Literals(["library", "app"]),
   description,
 });
+
+const packageDirectory = Effect.fn("Generator.packageDirectory")(
+  function* packageDirectory(args: typeof Package.Type) {
+    const workspace = yield* Workspace;
+    const app = args.kind === "app";
+    const group = args.group === "" ? undefined : args.group;
+    yield* ensure(
+      !app || group === undefined,
+      "Only libraries support a group"
+    );
+
+    const flat = app ? "apps" : "packages";
+    const parent = group === undefined ? flat : `packages/${group}`;
+
+    const dir = `${parent}/${args.name}`;
+
+    if (group !== undefined) {
+      const parentType = yield* workspace.entryType(parent);
+      yield* ensure(
+        parentType === undefined || parentType === "Directory",
+        `Invalid group directory: ${parent}`
+      );
+      yield* workspace.requireNew(`${parent}/package.json`);
+      yield* workspace.requireNew(dir);
+      const root = yield* workspace.rootPackage;
+      const pattern = `${parent}/*`;
+
+      if (!root.workspaces.includes(pattern)) {
+        yield* workspace.update(
+          "package.json",
+          json({ ...root, workspaces: [...root.workspaces, pattern] })
+        );
+      }
+    }
+
+    return dir;
+  }
+);
 
 export const createPackage = Effect.fn("Generator.createPackage")(
   function* createPackage(input: string) {
@@ -254,11 +257,12 @@ export const createPackage = Effect.fn("Generator.createPackage")(
     );
 
     const app = args.kind === "app";
-    const dir = `${app ? "apps" : "packages"}/${args.name}`;
+    const dir = yield* packageDirectory(args);
+    const rootDir = workspace.rootDir(dir);
     yield* workspace.requireNew(`apps/${args.name}`);
     yield* workspace.requireNew(`packages/${args.name}`);
     const { testingPackage, scope } = yield* workspace.identity;
-    const clean = `bun -e "import { rmSync } from 'node:fs'; rmSync('dist', { force: true, recursive: true })"`;
+    const clean = `bun -e "import { rmSync } from 'node:fs'; rmSync('dist', { force: true, recursive: true, maxRetries: 5, retryDelay: 50 })"`;
 
     const manifest = {
       name: `${scope}/${args.name}`,
@@ -289,10 +293,10 @@ export const createPackage = Effect.fn("Generator.createPackage")(
         : { ".": "./dist/index.js", "./package.json": "./package.json" },
       scripts: {
         clean,
-        build: `${clean} && tsc -b --force`,
-        dev: "tsc -b --watch",
+        build: `${clean} && tsrs -b --force`,
+        dev: "turbo watch build --filter=.",
         typecheck:
-          "tsc --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsc -p tsconfig.test.json",
+          "tsrs --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsrs -p tsconfig.test.json",
         test: "strict-vitest",
         prepack: app ? undefined : "bun run build",
         start: app ? "bun run src/main.ts" : undefined,
@@ -305,7 +309,7 @@ export const createPackage = Effect.fn("Generator.createPackage")(
         [testingPackage]: "workspace:*",
         "@types/bun": "catalog:typescript",
         effect: app ? undefined : "catalog:effect",
-        typescript: "catalog:typescript",
+        tsrs: "catalog:typescript",
         vitest: "catalog:testing",
       },
       peerDependencies: app ? undefined : { effect: "catalog:effect" },
@@ -319,7 +323,10 @@ export const createPackage = Effect.fn("Generator.createPackage")(
     ]) {
       yield* workspace.add(
         `${dir}/${file}`,
-        yield* workspace.template(`package/${file}`, { testingPackage })
+        yield* workspace.template(`package/${file}`, {
+          testingPackage,
+          rootDir,
+        })
       );
     }
 
@@ -336,7 +343,7 @@ export const createPackage = Effect.fn("Generator.createPackage")(
     yield* workspace.add(
       `${dir}/tsconfig.json`,
       json({
-        extends: "../../tsconfig.base.json",
+        extends: `${rootDir}/tsconfig.base.json`,
         compilerOptions: { types: app ? ["bun"] : [] },
         include: ["src"],
       })
@@ -355,28 +362,9 @@ export const createPackage = Effect.fn("Generator.createPackage")(
           tags: ["app"],
         })
       );
-    } else {
-      const turbo = yield* workspace.fromFile("turbo.json", Turbo);
-      const lint = turbo.tasks["//#lint"];
-      yield* workspace.update(
-        "turbo.json",
-        json({
-          ...turbo,
-          tasks: {
-            ...turbo.tasks,
-            "//#lint": {
-              ...lint,
-              dependsOn: [
-                ...new Set([...lint.dependsOn, `${manifest.name}#build`]),
-              ],
-            },
-          },
-        })
-      );
     }
 
-    yield* registerContractBuild(manifest.name);
-    yield* workspace.register(dir);
+    yield* workspace.register(dir, manifest.name, true);
   }
 );
 

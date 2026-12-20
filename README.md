@@ -19,11 +19,26 @@ Run `init` once, before adding packages. It sets the root name, testing and tool
 
 ## Everyday work
 
-- **Workspace layout (`apps/*` vs `packages/*`):** Put deployable Bun applications in `apps/*` (tagged `app` via their `turbo.json`) and reusable libraries—plus the shared test harness in [packages/testing](packages/testing/)—in `packages/*`. `bun run boundaries` enforces Turborepo workspace boundaries so libraries stay independent of apps and internal imports stay within package boundaries.
+- **Workspace layout (`apps/*` vs `packages/*`):** Put deployable Bun applications in `apps/*` (tagged `app` via their `turbo.json`) and reusable libraries in `packages/*` or `packages/<group>/*`. `bun run boundaries` enforces Turborepo workspace boundaries so libraries stay independent of apps and internal imports stay within package boundaries.
 - The private [tooling workspace](tooling/) (`@starter/tooling`) runs directly from TypeScript. Use `bun run tooling --help` for suppression checks, skill documentation, and releases. Bun links both `tooling` and `strict-vitest` at the root; package tests use `strict-vitest` to forward Vitest filters and enforce clean output.
 - `bun run check` runs formatting, type-aware Oxlint, TypeScript with Effect diagnostics, skill checks, `bun run boundaries`, Vitest, and tooling contracts. It runs offline after installation.
 - `bun run build` emits JavaScript and declarations in each buildable package’s `dist`. Use `bun run dev` for watch mode and `bun run fix` for formatting and lint fixes.
 - [Testing support](packages/testing/support/) (`@starter/testing`) provides log capture, virtual-time checkpoints, isolated environments, in-memory files, property checks, and module-graph assertions. See [the harness tests](packages/testing/test/harness.test.ts) for examples.
+
+## Toolchain and workspace maintenance
+
+The root manifest pins `bun@1.5.0`, `tsrs@7.1.0`, `@effect/tsgo@0.79.0` and `effect@4.2.1`. In each new worktree review `mise.toml`, run `mise trust` and `mise install`, then `bun install --frozen-lockfile` and `bun run doctor`. Installation runs `bun run prepare` to patch `tsrs` with Effect diagnostics. `bun run dev` uses `turbo watch build` for Windows-compatible recompilation.
+
+- Change Bun in `packageManager` or update compiler and Effect catalogs, then run `bun run toolchain:sync`, `bun install` and `bun run toolchain:sync:check`. Review the skill’s installed version reference alongside pin changes.
+- Register directories in root `workspaces`. `bun run workspace:sync` derives sorted project references and Turbo clean/build edges from workspace manifests. `bun run workspace:sync:check` rejects drift. Generators stage the same updates. After parallel changes, one integrator should sync and regenerate `bun.lock` once.
+- Source-import rules, entry-point facades and Vitest projects follow registered workspaces. Keep temporary migration exclusions in `tooling/src/ignores.ts`, shared by Oxlint and Oxfmt; remove each as its directory moves into the workspace.
+
+### Verification modes
+
+- During iteration use `bun run --cwd packages/testing test -- test/harness.test.ts` or, after building, `bun run --cwd tooling test -- tooling/test/package.test.ts`.
+- `bun run test` starts source contracts as soon as testing builds, then runs package tests and artifact contracts together in isolated forks. Fixture writers finish before packing. `bun run check` also verifies sync, lint, types, skills and boundaries.
+- `bun run test:generators` runs six parallel generator suites separately. Run it for generator and starter infrastructure changes.
+- Measure warm runs normally; set `TURBO_FORCE=true` to bypass cache reads. For cold timings use a fresh installed checkout with no outputs or Turbo cache. Uncached clean tasks run before build cache restores to remove obsolete files.
 
 ## Generators
 
@@ -39,6 +54,7 @@ Run a command in the first column for prompts, or supply its answers in order wi
 
 Choose a package kind with `bun run gen package`:
 
+- Set the optional fourth argument to group libraries: `bun run gen package --args accounts library "Account management." shared` creates `packages/shared/accounts` and registers `packages/shared/*`. Use the slug or full directory in subsequent slice, env and oracle commands.
 - **`library`** creates `packages/<name>` with pure `effect`, no ambient platform types (`types: []`), and a public `src/index.ts`. It uses `catalog:effect` in both `peerDependencies` and `devDependencies` to share the consumer's Effect runtime.
 - **`app`** creates a private Bun app in `apps/<name>` with Turbo `tags: ["app"]`, `effect`, and `@effect/platform-bun`. Its `start` script runs `src/main.ts`, which provides Bun services and runs the program defined in the side-effect-free `src/index.ts`.
 

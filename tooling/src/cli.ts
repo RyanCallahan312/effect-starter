@@ -4,8 +4,11 @@ import { Effect } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
 import { checkSuppressions } from "#commands/check-suppressions";
+import { doctor } from "#commands/doctor";
 import { release } from "#commands/release";
 import { checkSkillDocs } from "#commands/skill-docs";
+import { toolchainSync } from "#commands/toolchain-sync";
+import { workspaceSync } from "#commands/workspace-sync";
 import { runMainStderr } from "#runtime/runtime-stderr";
 
 const check = Command.make(
@@ -40,8 +43,28 @@ const docs = Command.make("skill-docs", {}, () => checkSkillDocs()).pipe(
   )
 );
 
+const verifyOnly = {
+  check: Flag.Boolean("check").pipe(Flag.withDefault(false)),
+};
+
+const sync = Command.make("workspace-sync", verifyOnly, ({ check: verify }) =>
+  workspaceSync(verify)
+).pipe(
+  Command.withDescription("Sync project references and Turbo dependencies.")
+);
+
+const pins = Command.make("toolchain-sync", verifyOnly, ({ check: verify }) =>
+  toolchainSync(verify)
+).pipe(
+  Command.withDescription("Sync toolchain versions from the root manifest.")
+);
+
+const diagnose = Command.make("doctor", {}, () => doctor()).pipe(
+  Command.withDescription("Compare the running Bun with the workspace pins.")
+);
+
 const cli = Command.make("tooling").pipe(
-  Command.withSubcommands([check, publish, docs])
+  Command.withSubcommands([check, publish, docs, sync, pins, diagnose])
 );
 
 runMainStderr(

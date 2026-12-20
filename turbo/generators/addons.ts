@@ -1,5 +1,5 @@
 import { Effect, Equal, FileSystem, Schema } from "effect";
-import { SyntaxKind } from "typescript/unstable/ast";
+import { SyntaxKind } from "tsrs/ast";
 
 import {
   ensure,
@@ -402,7 +402,8 @@ ${envPrefix}_ACCESS_IDP_ID=${field("idp_id")}
         release,
         smoke: `${release} smoke`,
         test: "strict-vitest",
-        typecheck: "tsc --noEmit -p tsconfig.json && tsc -p tsconfig.test.json",
+        typecheck:
+          "tsrs --noEmit -p tsconfig.json && tsrs -p tsconfig.test.json",
       },
       devDependencies: {
         ...catalogDeps(infrastructure, "infrastructure"),
@@ -412,7 +413,7 @@ ${envPrefix}_ACCESS_IDP_ID=${field("idp_id")}
         [testingPackage]: "workspace:*",
         "@types/bun": "catalog:typescript",
         effect: "catalog:effect",
-        typescript: "catalog:typescript",
+        tsrs: "catalog:typescript",
         vitest: "catalog:testing",
       },
     })
@@ -422,7 +423,7 @@ ${envPrefix}_ACCESS_IDP_ID=${field("idp_id")}
     { varlock: "catalog:tooling" },
     { ...infraEnvScripts, ...infraScripts() }
   );
-  yield* workspace.register("packages/infra");
+  yield* workspace.register("packages/infra", packageName, false);
   yield* addReference;
 });
 
@@ -588,11 +589,11 @@ const oracleRootFiles = [
 
 const oraclesAgentsSection = `## Oracle-Owned Code (\`@tanstack/oracles\`)
 
-Use the \`.agents/skills/oracles-*\` skills (\`oracles-setup\`, \`oracles-explore\`, \`oracles-design\`, \`oracles-review\`, \`oracles-evaluate-review\`) when working on oracle files (\`{apps,packages}/*/test/**/*.oracle.ts\`) or oracle-owned \`src/\` files. Repo-specific constraints:
+Use the \`.agents/skills/oracles-*\` skills (\`oracles-setup\`, \`oracles-explore\`, \`oracles-design\`, \`oracles-review\`, \`oracles-evaluate-review\`) when working on oracle files (\`{apps,packages}/**/test/**/*.oracle.ts\`) or oracle-owned \`src/\` files. Repo-specific constraints:
 
 - Use Node.js \`^24.13.1 || >=26.0.0\` for \`oracle:gaps\`, \`oracle:gaps:changed\`, and \`oracle:replay\` (\`test:oracles\` runs on Bun).
 - Run package oracle suites with \`bun run test:oracles\` after setting \`ORACLE_SEED=42\` in your environment (PowerShell: \`$env:ORACLE_SEED="42"; bun run test:oracles\`), and check changed owned sources against a base ref with \`bun run oracle:gaps:changed\` (pass \`--base <ref>\` to override \`origin/main...HEAD\`).
-- Judge oracle work through the gap check—\`bun run oracle:gaps --package <apps|packages>/<pkg> --config vitest.oracle.config.ts --source <src/file.ts> --seed <n>\`—and run the exact replay command printed by a failing oracle, including the seed, path, property, and test file.
+- Judge oracle work through the gap check—\`bun run oracle:gaps --package <workspace-directory> --config vitest.oracle.config.ts --source <src/file.ts> --seed <n>\`—and run the exact replay command printed by a failing oracle, including the seed, path, property, and test file.
 - Production \`src/\` files cannot use \`process.env.NODE_ENV\` state probes (\`anti-slop/no-dev-env-branch\`, \`processEnvInEffect\`); use \`reached(...)\` or \`observe("reach", ...)\` in the oracle instead.
 - **\`Effect.fnUntraced\` ownership caveat:** Compiler-backed \`ownership(...)\` follows normal TypeScript references but treats \`Effect.fnUntraced(...)\` initializers as module data and skips their generator bodies. List helper modules called only inside \`Effect.fnUntraced\` explicitly in \`owns:\` and confirm selection with \`bun run oracle:gaps:changed\`.`;
 
@@ -613,6 +614,7 @@ export const oracles = Effect.fn("Generator.oracles")(function* oracles(
   yield* workspace.add(
     `${dir}/vitest.oracle.config.ts`,
     yield* workspace.template("oracles/package/vitest.oracle.config.ts", {
+      rootDir: workspace.rootDir(dir),
       environment:
         dir === "packages/infra"
           ? 'env: { ALCHEMY_DIR: ".cache/alchemy-test", ALCHEMY_HOME: ".cache/alchemy-test/home" },'

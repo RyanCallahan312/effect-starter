@@ -22,13 +22,41 @@ const workspace = Effect.gen(function* workspace() {
     yield* fs.writeFileString(file, content);
   });
 
+  yield* write(
+    "package.json",
+    `${JSON.stringify(
+      {
+        name: "fixture",
+        private: true,
+        workspaces: ["apps/*", "packages/*", "packages/group/*", "tooling"],
+      },
+      null,
+      2
+    )}\n`
+  );
+
   return { root, write };
 });
 
 const makeWorkspace = Effect.gen(function* makeWorkspace() {
   const { root, write } = yield* workspace;
 
-  for (const pkg of ["packages/demo-lib", "apps/demo-app"]) {
+  for (const pkg of [
+    "packages/demo-lib",
+    "apps/demo-app",
+    "packages/group/nested-lib",
+  ]) {
+    yield* write(
+      `${pkg}/package.json`,
+      `${JSON.stringify(
+        {
+          name: `@fixture/${pkg.slice(pkg.lastIndexOf("/") + 1)}`,
+          private: true,
+        },
+        null,
+        2
+      )}\n`
+    );
     yield* write(
       `${pkg}/tsconfig.test.json`,
       JSON.stringify({
@@ -59,6 +87,10 @@ const makeWorkspace = Effect.gen(function* makeWorkspace() {
     "packages/demo-lib/test/entry.oracle.ts",
     'oracleProperty({ owns: ["src/entry.ts#compute"] });\n'
   );
+  yield* write(
+    "packages/group/nested-lib/test/entry.oracle.ts",
+    'oracleProperty({ owns: ["src/entry.ts#compute"] });\n'
+  );
 
   return root;
 });
@@ -68,8 +100,9 @@ layer(BunServices.layer)((it) => {
     "compares the merge base to HEAD and excludes deleted sources",
     () =>
       Effect.gen(function* diffOptions() {
-        expect(yield* diffArgs([])).toContain("origin/main...HEAD");
-        expect(yield* diffArgs(["--base", "release"])).toEqual([
+        const { root } = yield* workspace;
+        expect(yield* diffArgs([], root)).toContain("origin/main...HEAD");
+        expect(yield* diffArgs(["--base", "release"], root)).toEqual([
           "git",
           "diff",
           "--name-only",
@@ -81,6 +114,8 @@ layer(BunServices.layer)((it) => {
           ":(glob)apps/*/test/**/*.oracle.ts",
           ":(glob)packages/*/src/**",
           ":(glob)packages/*/test/**/*.oracle.ts",
+          ":(glob)packages/group/*/src/**",
+          ":(glob)packages/group/*/test/**/*.oracle.ts",
         ]);
 
         for (const args of [["--base"], ["--base", "--stat"]]) {
@@ -129,7 +164,7 @@ layer(BunServices.layer)((it) => {
         yield* git(["add", "."]);
         yield* git([...commit, "-m", "add tests"]);
 
-        const args = yield* diffArgs(["--base", "HEAD~1"]);
+        const args = yield* diffArgs(["--base", "HEAD~1"], root);
         const output = yield* git(args.slice(1));
         expect(output.split("\0")).toEqual([top, nested, ""]);
       })
@@ -156,6 +191,27 @@ layer(BunServices.layer)((it) => {
             "oracle:gaps",
             "--package",
             "packages/demo-lib",
+            "--config",
+            "vitest.oracle.config.ts",
+            "--source",
+            "src/entry.ts",
+            "--seed",
+            "42",
+          ],
+        ]);
+
+        expect(
+          yield* gapCommands(
+            ["packages/group/nested-lib/src/entry.ts"],
+            undefined,
+            root
+          )
+        ).toEqual([
+          [
+            "run",
+            "oracle:gaps",
+            "--package",
+            "packages/group/nested-lib",
             "--config",
             "vitest.oracle.config.ts",
             "--source",

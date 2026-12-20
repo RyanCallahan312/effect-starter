@@ -2,7 +2,7 @@ import path from "node:path";
 
 import { it } from "@effect/vitest";
 import { Effect } from "effect";
-import { createVirtualFileSystem } from "typescript/unstable/fs";
+import { createFileSystem } from "tsrs/fs";
 import { assert, describe } from "vitest";
 
 import { assertAcyclicModules, assertSliceBoundaries } from "#architecture";
@@ -28,7 +28,11 @@ const fixture = (files: Readonly<Record<string, string>>) => {
     virtualFiles[path.join(rootDir, name).replaceAll(path.sep, "/")] = content;
   }
 
-  return { rootDir, tsconfigPath, fs: createVirtualFileSystem(virtualFiles) };
+  return {
+    rootDir,
+    tsconfigPath,
+    fs: createFileSystem(Object.entries(virtualFiles)),
+  };
 };
 
 describe("resolved source module graph", () => {

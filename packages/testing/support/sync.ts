@@ -1,4 +1,13 @@
-import { Clock, Data, Deferred, Duration, Effect, Fiber, Queue } from "effect";
+import {
+  Clock,
+  Data,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Queue,
+  RcMap,
+} from "effect";
 import { TestClock } from "effect/testing";
 
 interface Snapshot {
@@ -81,17 +90,23 @@ export const checkpoints = Effect.sync(() => {
       options.onClose === "cancel" ? cancel : release
     );
 
-    const isOpen = Effect.sync(() => snapshot().openGates.includes(name));
+    let waiterCount = 0;
+    const isOpen = Effect.sync(() => waiterCount > 0);
 
     const enter = Effect.acquireUseRelease(
       Effect.sync(() => {
         const waiter = { name };
         waiting.add(waiter);
+        waiterCount += 1;
 
         return waiter;
       }),
       () => Effect.andThen(entered.reach(true), Deferred.await(decision)),
-      (waiter) => Effect.sync(() => waiting.delete(waiter))
+      (waiter) =>
+        Effect.sync(() => {
+          waiting.delete(waiter);
+          waiterCount -= 1;
+        })
     );
 
     return { cancel, enter, entered: entered.await, isOpen, name, release };
@@ -112,7 +127,14 @@ export const sleepWitness = (diagnostics?: {
 }) =>
   TestClock.testClockWith((clock) =>
     Effect.gen(function* witness() {
-      const armed = yield* Queue.unbounded<{ duration: Duration.Duration }>();
+      const armed = yield* RcMap.make({
+        idleTimeToLive: Duration.infinity,
+        lookup: (_: Duration.Duration) =>
+          Effect.acquireRelease(
+            Queue.unbounded<{ duration: Duration.Duration }>(),
+            Queue.shutdown
+          ),
+      });
 
       const watchdog = bounded(
         diagnostics?.snapshot ??
@@ -126,7 +148,10 @@ export const sleepWitness = (diagnostics?: {
             Effect.forkChild(clock.sleep(duration), { startImmediately: true }),
             (sleeper) =>
               Effect.andThen(
-                Queue.offer(armed, { duration }),
+                RcMap.get(armed, duration).pipe(
+                  Effect.flatMap((queue) => Queue.offer(queue, { duration })),
+                  Effect.scoped
+                ),
                 Fiber.join(sleeper)
               ),
             Fiber.interrupt
@@ -142,9 +167,10 @@ export const sleepWitness = (diagnostics?: {
 
           return watchdog(
             `sleep:${Duration.toMillis(target)}ms`,
-            Effect.repeat(Queue.take(armed), {
-              until: (sleep) => Duration.equals(sleep.duration, target),
-            }),
+            RcMap.get(armed, target).pipe(
+              Effect.flatMap(Queue.take),
+              Effect.scoped
+            ),
             {
               duration,
               state: () => `virtualNow=${clock.currentTimeMillisUnsafe()}`,

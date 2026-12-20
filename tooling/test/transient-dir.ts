@@ -25,6 +25,13 @@ export const scopedTransientDir = Effect.fn("Contracts.scopedTransientDir")(
       const dir = path.join(current, part);
       current = dir;
 
+      // Why: another worker may be between checking a workspace or cache
+      // parent and allocating its own child, even when the parent is empty.
+      if (path.dirname(dir) === root || part === ".cache") {
+        yield* fs.makeDirectory(dir, { recursive: true });
+        continue;
+      }
+
       // Invariant: own only directories this scope created. Non-recursive removal
       // atomically preserves siblings added before the scope closes.
       yield* Effect.acquireRelease(

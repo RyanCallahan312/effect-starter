@@ -6,6 +6,13 @@ import { defineConfig } from "oxlint";
 import type { OxlintOverride } from "oxlint";
 import core from "ultracite/oxlint/core";
 
+import { projectIgnores } from "./tooling/src/ignores.ts";
+import {
+  discoverWorkspaces,
+  workspacePatterns,
+} from "./tooling/src/workspace-discovery.ts";
+import { workspaceRoot } from "./tooling/workspace-files.ts";
+
 // Why: The preset distinguishes product source from repository scripts. Its
 // legacy tooling glob predates the private workspace and its src/ directory.
 const workspaceStrict = {
@@ -28,7 +35,25 @@ const workspaceStrict = {
   }),
 };
 
-const packageFiles = ["{apps,packages}/*/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"];
+const packagePatterns = workspacePatterns(workspaceRoot).filter(
+  (dir) => dir !== "tooling"
+);
+
+const sourceRoots = discoverWorkspaces(workspaceRoot).flatMap(
+  ({ sourceRoots: roots }) => roots
+);
+
+const extensions = "{ts,tsx,mts,cts,js,jsx,mjs,cjs}";
+const packageFiles = packagePatterns.map((dir) => `${dir}/**/*.${extensions}`);
+
+const sourceFiles = packagePatterns.map(
+  (dir) => `${dir}/src/**/*.${extensions}`
+);
+
+const sourceOverrides = sourceRoots.map((rootDir): OxlintOverride => ({
+  files: [`${rootDir}/**/*.{ts,tsx,mts,cts}`],
+  rules: { "strict/prefer-source-imports": ["error", { rootDir }] },
+}));
 
 const restrictedTestImports = ["bun:test", "node:module", "module"];
 
@@ -40,22 +65,17 @@ const vitestConfigs = [
 ];
 
 const packageExclusions = [
-  "{apps,packages}/*/src/**",
+  ...packagePatterns.map((dir) => `${dir}/src/**`),
   "packages/testing/support/**",
   "packages/infra/cli.ts",
   "packages/infra/alchemy.run.ts",
-  "{apps,packages}/*/vitest*.config.{ts,mts,mjs,js}",
+  ...packagePatterns.map((dir) => `${dir}/vitest*.config.{ts,mts,mjs,js}`),
 ];
 
 export default defineConfig({
   env: core.env,
   extends: [core, rules, strictRules, workspaceStrict, starterRules],
-  ignorePatterns: [
-    ...core.ignorePatterns,
-    ".agents/**",
-    ".claude/**",
-    "turbo/generators/templates/**",
-  ],
+  ignorePatterns: [...core.ignorePatterns, ...projectIgnores],
   jsPlugins: ["./tooling/src/plugins/oxlint-package-tests.ts"],
   options: {
     typeAware: true,
@@ -105,7 +125,7 @@ export default defineConfig({
       },
     },
     {
-      files: ["{apps,packages}/*/src/**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"],
+      files: sourceFiles,
       rules: {
         "package-tests/no-restricted-dynamic-import": "error",
       },
@@ -143,21 +163,7 @@ export default defineConfig({
         ],
       },
     },
-    {
-      files: ["tooling/src/**/*.{ts,tsx,mts,cts}"],
-      rules: {
-        "strict/prefer-source-imports": ["error", { rootDir: "tooling/src" }],
-      },
-    },
-    {
-      files: ["packages/testing/support/**/*.{ts,tsx,mts,cts}"],
-      rules: {
-        "strict/prefer-source-imports": [
-          "error",
-          { rootDir: "packages/testing/support" },
-        ],
-      },
-    },
+    ...sourceOverrides,
   ],
   rules: {
     "no-sequences": ["error", { allowInParentheses: false }],
@@ -186,9 +192,7 @@ export default defineConfig({
       {
         allowedFacades: [
           "packages/testing/support/index.ts",
-          // @rc312 0.4.0 escapes braces; expand {apps,packages}/*/src/index.ts here.
-          "apps/*/src/index.ts",
-          "packages/*/src/index.ts",
+          ...packagePatterns.map((dir) => `${dir}/src/index.ts`),
         ],
       },
     ],

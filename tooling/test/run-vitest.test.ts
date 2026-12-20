@@ -31,6 +31,8 @@ const probe = Effect.fn("Vitest.probe")(function* probeRunner(
       "--",
       "--dir",
       dir,
+      "--fsModuleCachePath",
+      paths.join(dir, "modules"),
       paths.relative(cwd, file) + location,
       ...args,
     ],
@@ -134,7 +136,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
     "rejects focused, unfinished, failed or noisy tests alongside a pass",
     () =>
       Effect.gen(function* rejectNoisyTests() {
-        for (const [registration, diagnostic] of [
+        const cases = [
           ['it.only("focus", () => {});', /only/iu],
           ['describe.skip("excluded suite", () => {});', /excluded suite/u],
           ['describe.todo("unfinished suite");', /unfinished suite/u],
@@ -147,14 +149,22 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
             'it("stderr", () => console.error("noisy stderr"));',
             /noisy stderr/u,
           ],
-        ] as const) {
-          const result = yield* probe(`import { describe, it } from "vitest";
+        ] as const;
+
+        yield* Effect.forEach(
+          cases,
+          ([registration, diagnostic]) =>
+            Effect.gen(function* rejectCase() {
+              const result =
+                yield* probe(`import { describe, it } from "vitest";
 it("control", () => {});
 ${registration}`);
 
-          expect(result.status, result.stderr).toBe(1);
-          expect(result.stderr).toMatch(diagnostic);
-        }
+              expect(result.status, result.stderr).toBe(1);
+              expect(result.stderr).toMatch(diagnostic);
+            }),
+          { concurrency: 4 }
+        );
       })
   );
 
@@ -199,19 +209,26 @@ it.effect("fatal", () => Effect.logFatal("fatal sentinel"));
 it.effect("captured", () => Effect.logWarning("captured sentinel").pipe(createLogCapture().provide));
 it.skip("excluded case", () => {});`;
 
-        const all = yield* probe(source);
+        const { all, skipped, exact, line } = yield* Effect.all(
+          {
+            all: probe(source),
+            skipped: probe(source, "-t", "expected|excluded"),
+            exact: probe(source, "-t", "^expected$"),
+            line: probe(source, ":4"),
+          },
+          { concurrency: 4 }
+        );
+
         expect(all.status).toBe(1);
 
         for (const level of ["warning", "error", "fatal", "captured"]) {
           expect(all.stderr).toContain(`${level} sentinel`);
         }
 
-        const skipped = yield* probe(source, "-t", "expected|excluded");
         expect(skipped.status).toBe(1);
         expect(skipped.stderr).toContain("excluded case");
 
-        for (const args of [["-t", "^expected$"], [":4"]]) {
-          const focused = yield* probe(source, ...args);
+        for (const focused of [exact, line]) {
           expect(focused.status, focused.stderr).toBe(0);
           expect(focused.stdout).toContain('"numPassedTests":1');
         }

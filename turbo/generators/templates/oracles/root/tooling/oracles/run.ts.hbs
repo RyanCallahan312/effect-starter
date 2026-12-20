@@ -3,13 +3,16 @@ import {
   Console,
   Effect,
   FileSystem,
+  Order,
   Path,
+  Predicate,
   Runtime,
   Schema,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import { discoverWorkspaces } from "../src/workspace-discovery.ts";
 
 class OracleTestFailed extends Schema.TaggedError<
   OracleTestFailed,
@@ -27,21 +30,39 @@ const main = Effect.fn("OracleTests.main")(function* main(
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const root = path.resolve(import.meta.dirname, "../..");
 
-  const configs = yield* fs.glob(
-    ["apps/*/vitest.oracle.config.ts", "packages/*/vitest.oracle.config.ts"],
-    { root }
-  );
+  const workspaces = yield* Effect.try({
+    try: () =>
+      discoverWorkspaces(root)
+        .flatMap(({kind,dir})=>kind==="tooling"?[]:[dir])
+        .toSorted((left, right) => Order.String(left, right)),
+    catch: (cause) =>
+      new OracleTestFailed({
+        message: `test:oracles: cannot discover workspaces: ${
+          Predicate.isError(cause) ? cause.message : String(cause)
+        }`,
+      }),
+  });
+
+  const configs = (
+    yield* Effect.forEach(
+      workspaces,
+      (pkg) =>
+        fs.exists(path.join(root, pkg, "vitest.oracle.config.ts")).pipe(
+          Effect.map((exists) => (exists ? pkg : undefined))
+        ),
+      { concurrency: 8 }
+    )
+  ).filter((pkg): pkg is string => pkg !== undefined);
 
   if (configs.length === 0) {
     yield* Console.log(
-      "test:oracles: no vitest.oracle.config.ts files found under apps/* or packages/*."
+      "test:oracles: no vitest.oracle.config.ts files found in registered workspaces."
     );
   }
 
   const suites: string[] = [];
 
-  for (const config of configs.toSorted()) {
-    const pkg = path.dirname(config);
+  for (const pkg of configs) {
     const cwd = path.resolve(root, pkg);
     const files = yield* fs.glob("test/**/*.oracle.ts", { root: cwd });
 

@@ -2,8 +2,11 @@ import { BunServices } from "@effect/platform-bun";
 import { expect, layer } from "@effect/vitest";
 import { Effect, FileSystem, Path, Schema, Stream } from "effect";
 
+import { discoverWorkspaces } from "../src/workspace-discovery.ts";
 import toolsConfig from "../vitest.config.ts";
+import generatorsConfig from "../vitest.generators.config.ts";
 import skillConfig from "../vitest.skill.config.ts";
+import workspaceConfig from "../vitest.workspace.config.ts";
 import { parseToml, repoRoot, runChecked } from "./helpers.ts";
 
 const PackageSchema = Schema.fromJsonString(
@@ -35,7 +38,12 @@ const resolveCatalogSpec = (
 const decodeTurbo = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
-      tasks: Schema.Record(Schema.String, Schema.Struct({})),
+      tasks: Schema.Record(
+        Schema.String,
+        Schema.Struct({
+          dependsOn: Schema.optional(Schema.Array(Schema.String)),
+        })
+      ),
     })
   )
 );
@@ -78,7 +86,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
   "repository doc and metadata contracts",
   (it) => {
     it.effect(
-      "every turbo.json task resolves to a root or workspace script",
+      "every turbo.json task resolves to scripts or a coordinated build phase",
       () =>
         Effect.gen(function* checkTurboTasks() {
           const fs = yield* FileSystem.FileSystem;
@@ -86,11 +94,8 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const root = yield* repoRoot();
           const rootManifest = yield* readRootManifest();
 
-          const manifestPaths = yield* fs.glob(
-            (rootManifest.workspaces ?? []).map(
-              (glob) => `${glob}/package.json`
-            ),
-            { root }
+          const manifestPaths = discoverWorkspaces(root).map(
+            ({ dir }) => `${dir}/package.json`
           );
 
           const workspacePackages = yield* Effect.forEach(
@@ -114,7 +119,21 @@ layer(BunServices.layer, { excludeTestServices: true })(
             )
           );
 
-          for (const task of Object.keys(turbo.tasks)) {
+          for (const [task, config] of Object.entries(turbo.tasks)) {
+            if (task === "//#test:clean" || task === "//#test:build") {
+              const suffix = task.slice("//#test:".length);
+
+              const targets = [...workspaceScripts]
+                .filter((script) => script.endsWith(`#${suffix}`))
+                .toSorted();
+
+              expect(targets.length).toBeGreaterThan(0);
+              expect(config.dependsOn).toEqual(
+                suffix === "build" ? ["//#test:clean", ...targets] : targets
+              );
+              continue;
+            }
+
             if (task.startsWith("//#")) {
               const script = task.slice("//#".length);
               expect(
@@ -244,7 +263,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
           "oxfmt",
           "oxlint",
           "oxlint-tsgolint",
-          "typescript",
+          "tsrs",
           "ultracite",
           "vitest",
         ]) {
@@ -269,15 +288,20 @@ layer(BunServices.layer, { excludeTestServices: true })(
             continue;
           }
 
-          const pin =
-            name === "typescript"
-              ? `TypeScript ${version}`
-              : `${name}@${version}`;
+          const pin = `${name}@${version}`;
+          const compiler = name === "tsrs" || name === "@effect/tsgo";
 
-          expect(
-            versions.includes(pin),
-            `installed-version.md should reference ${pin}`
-          ).toBe(true);
+          // Compat: only the pre-tsrs skill reference predates the documented compiler pins.
+          const pins =
+            compiler &&
+            versions.includes("TypeScript 7.0.2 and `@effect/tsgo@0.76.2`") &&
+            !versions.includes("tsrs@")
+              ? yield* fs.readFileString(path.join(root, "README.md"))
+              : versions;
+
+          expect(pins.includes(pin), `Missing documented pin: ${pin}`).toBe(
+            true
+          );
 
           if (name === "effect") {
             expect(
@@ -315,6 +339,8 @@ layer(BunServices.layer, { excludeTestServices: true })(
     it.effect("tooling test runners disable ambient .env loading", () =>
       Effect.sync(() => {
         expect(toolsConfig.envDir).toBe(false);
+        expect(workspaceConfig.envDir).toBe(false);
+        expect(generatorsConfig.envDir).toBe(false);
         expect(skillConfig.envDir).toBe(false);
       })
     );

@@ -5,6 +5,7 @@ import {
   Console,
   Effect,
   FileSystem,
+  Order,
   Path,
   Predicate,
   Runtime,
@@ -14,6 +15,10 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { childOutput } from "../src/runtime/child-output.ts";
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
+import {
+  discoverWorkspaces,
+  workspacePatterns,
+} from "../src/workspace-discovery.ts";
 
 class OracleGapsFailed extends Schema.TaggedError<
   OracleGapsFailed,
@@ -106,7 +111,12 @@ const loadOracleModules = (manifest: string): OracleModules => {
   };
 };
 
-export const diffArgs = (args: readonly string[]) => {
+const failure = (cause: unknown) =>
+  new OracleGapsFailed({
+    message: Predicate.isError(cause) ? cause.message : String(cause),
+  });
+
+export const diffArgs = (args: readonly string[], root = ".") => {
   const [flag, ref] = args;
 
   if (
@@ -124,19 +134,22 @@ export const diffArgs = (args: readonly string[]) => {
     );
   }
 
-  return Effect.succeed([
-    "git",
-    "diff",
-    "--name-only",
-    "-z",
-    "--diff-filter=ACMRT",
-    `${ref ?? "origin/main"}...HEAD`,
-    "--",
-    ":(glob)apps/*/src/**",
-    ":(glob)apps/*/test/**/*.oracle.ts",
-    ":(glob)packages/*/src/**",
-    ":(glob)packages/*/test/**/*.oracle.ts",
-  ]);
+  return Effect.try({
+    try: () => [
+      "git",
+      "diff",
+      "--name-only",
+      "-z",
+      "--diff-filter=ACMRT",
+      `${ref ?? "origin/main"}...HEAD`,
+      "--",
+      ...workspacePatterns(root).flatMap((pattern) => pattern==="tooling" ? [] : [
+        `:(glob)${pattern}/src/**`,
+        `:(glob)${pattern}/test/**/*.oracle.ts`,
+      ]),
+    ],
+    catch: failure,
+  });
 };
 
 const slash = (file: string) => file.replaceAll("\\", "/");
@@ -210,20 +223,21 @@ const analyze = (
   path: Path.Path,
   files: readonly string[],
   oracles: Iterable<readonly [string, string]>,
-  root: string
+  root: string,
+  workspaces: readonly string[]
 ) => {
   const modules = loadOracleModules(manifest);
   const { compiler, readOwns } = modules;
   const changed = new Set(files.map(slash));
+
   const packages = new Map<string, Map<string, string[]>>();
 
   for (const [name, text] of oracles) {
     const file = slash(name);
-    const [pkg] = file.split("/test/");
+    const pkg = workspaces.find((dir) => file.startsWith(`${dir}/test/`));
 
     if (
       pkg === undefined ||
-      pkg === "" ||
       ![...changed].some((item) => item.startsWith(`${pkg}/`))
     ) {
       continue;
@@ -242,31 +256,25 @@ const analyze = (
 
   return [...packages]
     .flatMap(([pkg, entries]) =>
-      packageSources(modules, path, root, pkg, entries, changed)
-    )
-    .toSorted()
-    .map((file) => {
-      const pkg = file.slice(0, file.indexOf("/src/"));
-
-      return [
-        "run",
-        "oracle:gaps",
-        "--package",
+      packageSources(modules, path, root, pkg, entries, changed).map((file) => ({
+        file,
         pkg,
-        "--config",
-        "vitest.oracle.config.ts",
-        "--source",
-        file.slice(pkg.length + 1),
-        "--seed",
-        "42",
-      ];
-    });
+      }))
+    )
+    .toSorted((left, right) => Order.String(left.file, right.file))
+    .map(({ file, pkg }) => [
+      "run",
+      "oracle:gaps",
+      "--package",
+      pkg,
+      "--config",
+      "vitest.oracle.config.ts",
+      "--source",
+      file.slice(pkg.length + 1),
+      "--seed",
+      "42",
+    ]);
 };
-
-const failure = (cause: unknown) =>
-  new OracleGapsFailed({
-    message: Predicate.isError(cause) ? cause.message : String(cause),
-  });
 
 export const gapCommands = Effect.fn("OracleGaps.commands")(
   function* gapCommands(
@@ -276,13 +284,20 @@ export const gapCommands = Effect.fn("OracleGaps.commands")(
   ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+
+    const workspaces = yield* Effect.try({
+      try: () => discoverWorkspaces(root)
+        .flatMap(({kind,dir})=>kind==="tooling"?[]:[dir])
+        .toSorted((left,right)=>right.length-left.length),
+      catch: failure,
+    });
+
     let declarations = oracles;
 
     if (!declarations) {
-      const names = yield* fs.glob(
-        ["apps/*/test/**/*.oracle.ts", "packages/*/test/**/*.oracle.ts"],
-        { root }
-      );
+      const globs = workspaces.map(dir=>`${dir}/test/**/*.oracle.ts`);
+      const names =
+        globs.length === 0 ? [] : yield* fs.glob(globs, { root });
 
       declarations = yield* Effect.forEach(
         names,
@@ -316,7 +331,7 @@ export const gapCommands = Effect.fn("OracleGaps.commands")(
 
     // The oracle compiler and ownership API are synchronous and may throw.
     return yield* Effect.try({
-      try: () => analyze(manifest, path, files, declarations, root),
+      try: () => analyze(manifest, path, files, declarations, root,workspaces),
       catch: failure,
     });
   }
@@ -328,7 +343,7 @@ const main = Effect.fn("OracleGaps.main")(function* main(
 ) {
   const path = yield* Path.Path;
   const root = path.resolve(import.meta.dirname, "../..");
-  const git = yield* diffArgs(args);
+  const git = yield* diffArgs(args, root);
 
   const diff = yield* childOutput(
     ChildProcess.make("git", git.slice(1), { cwd: root, stdin: "ignore" })

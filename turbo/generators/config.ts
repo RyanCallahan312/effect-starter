@@ -105,6 +105,7 @@ export default function configure(plop: PlopTypes.NodePlopAPI) {
     input("name", "Package slug"),
     input("kind", "Kind (library or app)"),
     description,
+    input("group", "Optional library group", ""),
   ]);
   register("slice", "Add a vertical Effect slice", [
     input("packageDir", "Existing package directory"),

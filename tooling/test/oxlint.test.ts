@@ -85,6 +85,23 @@ const packageRules = (codes: readonly string[], ...rules: string[]) => {
 
 layer(BunServices.layer, { excludeTestServices: true })((it) => {
   it.effect(
+    "shared fixture parents survive the gap before a sibling allocates",
+    () =>
+      Effect.gen(function* sharedParent() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* repoRoot();
+        const dir = yield* scopedTransientDir(path.join(root, ".cache"));
+        const shared = path.join(dir, ".cache");
+        const first = yield* Effect.scoped(scopedTransientDir(shared));
+        expect(yield* fs.exists(first)).toBe(false);
+
+        const second = yield* fs.makeTempDirectoryScoped({ directory: shared });
+        expect(yield* fs.exists(second)).toBe(true);
+      })
+  );
+
+  it.effect(
     "fixture cleanup removes only new empty parents and preserves siblings",
     () =>
       Effect.gen(function* cleanup() {
@@ -285,7 +302,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
           ".agents/skills/work/scripts/agent.mjs",
           ".claude/scripts/hook.js",
           "reports/output.ts",
-          "packages/effect-skill-examples-temp/example.ts",
+          ".cache/effect-skill-examples/temp/example.ts",
           "turbo/generators/templates/template.ts",
           "packages/fixture/dist/build.js",
           ".stryker-tmp/mutant.jsx",
