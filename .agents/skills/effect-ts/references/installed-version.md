@@ -3,6 +3,21 @@
 Read this before version-sensitive work or adapting beta examples. Resolve paths
 below from the repository root, not from this reference directory.
 
+## Effect 4.2.1 Export-Path Map
+
+| Need | Public import |
+| --- | --- |
+| Ordinary schema constructors and codecs | `import { Schema } from "effect"` or `import * as Schema from "effect/Schema"` |
+| Variants, models and compilers | `effect/schema` exports `VariantSchema`, `Model`, `SchemaCompiler`, `SchemaAOTCompiler` and `SchemaJITCompiler`. Lowercase is valid here; it is a different entry point. |
+| Database statements and row codecs | `SqlClient`, `SqlSchema` from `effect/sql` |
+| Shared procedure contracts and transports | `Rpc`, `RpcGroup`, `RpcClient`, `RpcServer`, `RpcSerialization` from `effect/rpc` |
+| HTTP request, client and server adapters | `HttpClient`, `HttpRouter`, `HttpServer` from `effect/http` |
+| CLI parsing and dispatch | `Command`, `Flag` from `effect/cli` |
+| AI tools and MCP | `Tool`, `Toolkit`, `McpProtocol`, `McpServer` from `effect/ai` |
+| UI logic | `Component`, `Command`, `Subscription`, `UiSchema` from `effect/ui` |
+| HTML host and subscriptions | `Html`, `BrowserHost`, `HtmlSubscription` from `effect/ui/html` |
+| Headless controls | `Button`, `Dialog`, `ToggleGroup` from `effect/ui/kit` |
+
 ## Verify the Target
 
 - Installed and locked: `effect@4.2.1`, `@effect/vitest@4.2.1`, `@effect/platform-bun@4.2.1`.
@@ -16,8 +31,10 @@ below from the repository root, not from this reference directory.
 - Source root: `node_modules/effect/src/`.
 - Documentation index: installed `effect/AGENTS.md`; examples: `effect/ai-docs/src/`.
 - Public exports: installed `effect/package.json`; declarations: `effect/dist/`.
-- Toolchain: TypeScript 7.0.2 and `@effect/tsgo@0.76.2`; run the installed `tsc`.
-  The root `typescript` import no longer provides the TypeScript 5 compiler API.
+- Check the root catalog and prepare script together. The migration moves from
+  TypeScript 7.0.2 with `@effect/tsgo@0.76.2` to `tsrs@7.1.0` with
+  `@effect/tsgo@0.79.0`. Use `bun run typecheck` so the workspace selects the
+  patched compiler. Don't assume a global `tsc` or the TypeScript 5 compiler API.
 
 ```sh
 bun -e 'console.log((await Bun.file("node_modules/effect/package.json").json()).version)'

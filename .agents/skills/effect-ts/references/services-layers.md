@@ -175,5 +175,15 @@ stays open for that Layer instance and closes on normal shutdown, failure, or
 interruption. Do not wrap this acquisition in `Effect.scoped` before returning
 the Layer, which would close the resource before consumers can use it.
 
+**Lifetime rule:** Retain one shared client per `Layer.effect` service scope.
+Acquire the database or other shared client once when that layer is built, close
+it with the layer's Scope, and reuse it for every operation. Never acquire a
+shared client per query or per call. Short-lived connection leases belong
+inside the operations that borrow them. Reuse
+the same layer value when multiple services must share a client, and provide
+the driver layer once near the runtime boundary. See [SQLite](./sqlite.md) for
+the SQLite client lifetime, shared-connection serialization, and initialization
+order.
+
 Keep the runtime at the application boundary; reusable library code should not
 construct application services or Layers on the caller's behalf.

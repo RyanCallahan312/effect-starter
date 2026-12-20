@@ -58,6 +58,12 @@ choose a bounded `bufferSize`. Wrapping a push source does not make it safely
 pull-based. Long-lived consumers belong in their owning Layer and run with
 `Effect.forkScoped`.
 
+Producer completion does not imply consumer completion. A source end, process
+exit, or `Queue.end` only closes the producer; buffered values and consumer
+fibers still need to drain or be interrupted by their owning Scope. End inbound
+queues gracefully and drain `Stream.fromQueue` before failing pending callers or declaring
+work complete. See [subprocess protocols](./subprocess-protocols.md).
+
 ## Consume at the boundary
 
 | Goal | Destructor |

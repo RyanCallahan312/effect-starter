@@ -1,6 +1,6 @@
 # Data boundaries
 
-Contents: [Atomic file publication](#publish-a-file-atomically) · [Storage and public schemas](#derive-database-and-public-schemas) · [Shared configuration](#share-validated-configuration) · [HTTP errors](#give-a-repeated-failure-one-http-representation)
+Contents: [Atomic file publication](#publish-a-file-atomically) · [Filesystem + SQL](#filesystem--sql-compensation) · [Storage and public schemas](#derive-database-and-public-schemas) · [Shared configuration](#share-validated-configuration) · [HTTP errors](#give-a-repeated-failure-one-http-representation)
 
 ## Publish a file atomically
 
@@ -75,6 +75,118 @@ The scope removes staging on success, failure or interruption. Power-loss
 durability needs separate synchronization guarantees.
 For cancellation-sensitive writers, gate the operation before publication,
 interrupt it, and assert that the previous contents survive and staging is gone.
+
+### Own the directory and commit point
+
+For a multi-file artifact, acquire a **new** private directory exclusively
+(non-recursive creation or `makeTempDirectory` under a trusted parent).
+Never adopt an existing directory on collision. Only the acquiring writer
+may clean it up. Write and close the payload first; readers recognize the
+directory only once its metadata has been renamed into place.
+
+```ts
+import { Effect, FileSystem, Path } from "effect"
+
+export const publishArtifact = Effect.fn("Artifacts.publish")(function* publishArtifact(
+  parent: string, body: string
+) {
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+  let committed = false
+
+  return yield* Effect.acquireUseRelease(
+    fs.makeTempDirectory({ directory: parent }),
+    (dir) => Effect.gen(function* publish() {
+      const staged = path.join(dir, ".pending")
+      yield* fs.writeFileString(path.join(dir, "body.txt"), body)
+      yield* fs.writeFileString(staged, "body.txt")
+      yield* Effect.uninterruptible(
+        fs.rename(staged, path.join(dir, "manifest")).pipe(
+          Effect.tap(() => Effect.sync(() => {
+            committed = true
+          }))
+        )
+      )
+
+      return dir
+    }),
+    (dir) => committed ? Effect.void : fs.remove(dir, { recursive: true })
+  )
+})
+```
+
+Rename and the in-memory `committed` transition are one uninterruptible step.
+Never infer commit from a post-publish `exists` or `stat` probe: a transient
+read failure could otherwise delete a published artifact. Gate cancellation
+on both sides of the rename; only pre-commit interruption may remove bytes.
+
+## Filesystem + SQL compensation
+
+If a database row publishes the file, SQL rollback cannot undo a file write.
+Stage under an exclusive directory outside the write lock. The following
+outermost operation assumes a private parent and a table
+`artifacts(id TEXT PRIMARY KEY, location TEXT NOT NULL)`; use a client with
+Effect's transaction support.
+
+```ts
+import { Effect, Exit, FileSystem, Option, Path, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+
+class NestedWrite extends Schema.TaggedError<NestedWrite, {
+  readonly brand: unique symbol
+}>()("NestedWrite", {}) {}
+
+export const stagedTransaction = Effect.fn("Artifacts.stagedTransaction")(function* stagedTransaction(
+  parent: string, id: string, body: string
+) {
+  const sql = yield* SqlClient.SqlClient
+  const fs = yield* FileSystem.FileSystem
+  const path = yield* Path.Path
+
+  if (Option.isSome(yield* Effect.serviceOption(sql.transactionService))) {
+    return yield* new NestedWrite()
+  }
+
+  let mayCommit = false
+
+  return yield* Effect.acquireUseRelease(
+    fs.makeTempDirectory({ directory: parent }),
+    (dir) => Effect.uninterruptibleMask((restore) =>
+      Effect.gen(function* stage() {
+        const file = path.join(dir, "body.txt")
+        yield* restore(fs.writeFileString(file, body))
+        yield* sql.withTransaction(Effect.gen(function* insert() {
+          yield* restore(sql`INSERT INTO artifacts (id, location) VALUES (${id}, ${file})`)
+          mayCommit = true
+        }))
+
+        return file
+      })
+    ),
+    (dir, exit) => {
+      if (Exit.isSuccess(exit) || mayCommit) {
+        return Effect.void
+      }
+
+      return fs.remove(dir, { recursive: true })
+    }
+  )
+})
+```
+
+Keep writes interruptible; mask the handoff to commit. A failure during
+staging or insertion removes only this attempt's directory. Once the body
+returns, a lost commit acknowledgement is ambiguous: retain those bytes for
+reconciliation. A savepoint is not a final commit, hence the nesting guard.
+Use `sql.afterCommit` for short in-process notifications, not durable work.
+For replacement, record superseded paths in a cleanup table in the same
+transaction and delete only after commit and a reference check. Never let a
+failed cleanup trigger a blind replay of a committed mutation.
+
+This is compensation, not crash atomicity. On restart reconcile stale private
+directories against authoritative rows and the cleanup table, excluding
+active writers. Exercise a duplicate ID, interruption during staging, and a
+lost acknowledgement; verify the previously referenced bytes always survive.
 
 ## Derive database and public schemas
 

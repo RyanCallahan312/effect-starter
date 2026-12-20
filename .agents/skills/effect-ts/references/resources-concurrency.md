@@ -28,6 +28,20 @@ must all release them.
 
 Starting a fiber does not prove it reached meaningful work. Coordinate startup with `Deferred`, `Queue`, `Latch`, or another explicit signal. See [deterministic tests](../../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers).
 
+## Coordination primitives
+
+| Need | Primitive | Wait and ownership |
+| --- | --- | --- |
+| One result or startup signal shared by many fibers | `Deferred` | `Deferred.await` waits. First completion wins; duplicates return `false`. |
+| Observe completion without waiting | `Deferred.poll` | Returns an optional completion effect. Avoid a second boolean for the same turn. |
+| Counter, latest snapshot or pending map | `Ref` | `Ref.modify` computes a result and new state atomically; never block inside the update. |
+| Many messages with backpressure | `Queue` | A bounded offer waits for capacity. `Queue.end` allows draining; `Queue.shutdown` discards buffered items. |
+| Maximum concurrent users of a resource | `Semaphore` | The caller's `withPermit` owns both acquisition and release, including interruption. |
+
+A reply dispatcher never needs a permit from a waiting request. A duplicate
+could otherwise block the only reader. [Drain inbound messages](./subprocess-protocols.md)
+before failing pending callers or closing the supervisor.
+
 ## Bounded parallelism
 
 The workspace sets `missingConcurrencyOption: "error"` globally in

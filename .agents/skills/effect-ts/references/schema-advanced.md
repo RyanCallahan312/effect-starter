@@ -1,6 +1,6 @@
 # Advanced Schema
 
-Contents: [Model Domain Concepts as Schema Classes](#model-domain-concepts-as-schema-classes) · [Codecs and Recursion](#codecs-and-recursion) · [Variants and Errors](#variants-and-errors) · [Evolution and Derivation](#evolution-and-derivation)
+Contents: [Model Domain Concepts as Schema Classes](#model-domain-concepts-as-schema-classes) · [Decode Aggregates Once](#decode-aggregates-once) · [Codecs and Recursion](#codecs-and-recursion) · [Variants and Errors](#variants-and-errors) · [Evolution and Derivation](#evolution-and-derivation)
 
 Use this for codecs, recursion, variants, serialized contracts, or derivation.
 Target installed Effect 4.2.1. Verify unfamiliar APIs in
@@ -76,6 +76,48 @@ Apply constraints before `Schema.brand(...)`: a brand is nominal typing, not
 runtime validation. Decode unknown input once with
 `Schema.decodeUnknownEffect`; encode typed boundary output with
 `Schema.encodeEffect`.
+
+## Decode Aggregates Once
+
+Assemble raw children, then decode the aggregate schema once at ingress. Do
+not decode children separately before handing them to the aggregate codec. Its nested `Schema.Class`,
+`Schema.Struct`, and `Schema.UniqueArray` children are already validated and
+constructed during that decode; do not loop over decoded children and call
+`Schema.decodeUnknownEffect` on each child schema again. Double validation
+wastes work and can re-run transforms on canonical values. `Schema.UniqueArray`
+rejects duplicate elements using Effect equality, so uniqueness is
+checked in the same aggregate decode; reject duplicates at ingress rather than
+deduplicating or overwriting later. When uniqueness depends on a derived key
+(such as an id rather than the whole item), enforce key uniqueness explicitly
+before building an index.
+
+```ts
+import { Effect, Schema } from "effect"
+
+const MemberIdSchema = Schema.NonEmptyString.pipe(Schema.brand("MemberId"))
+
+export class Member extends Schema.Class<Member, {
+  readonly brand: unique symbol
+}>("app/Member")({
+  id: MemberIdSchema,
+  name: Schema.NonEmptyString
+}) {}
+
+export const TeamSchema = Schema.Struct({
+  name: Schema.NonEmptyString,
+  members: Schema.UniqueArray(Member)
+})
+
+export type Team = typeof TeamSchema.Type
+
+export const decodeTeam = Effect.fn("Team.decode")(function* decodeTeam(
+  input: Schema.Json
+) {
+  const team = yield* Schema.decodeUnknownEffect(TeamSchema)(input)
+
+  return team.members.map((member) => member.name)
+})
+```
 
 ## Codecs and Recursion
 

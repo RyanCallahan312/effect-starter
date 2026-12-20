@@ -2,6 +2,12 @@
 
 The examples target Effect 4.2.1. Its AI and RPC modules mark these APIs unstable. Check their signatures when upgrading. Provider and browser integrations belong in the package that runs them.
 
+For [HTTP and WebSocket RPC](./rpc-http.md), export `Payload` and `Success`
+from the contract package alongside the group. Select from `RpcGroup.Rpcs`
+with `Rpc.ExtractTag`, then use `Rpc.PayloadConstructor` for call inputs and
+`Rpc.Success` for decoded results. Adapters import those aliases; don't copy
+method signatures per consumer. Expose only an explicit subset as [MCP tools](./mcp.md).
+
 Contents: [Chat isolation](#branch-a-chat-from-one-snapshot) · [Model comparison](#compare-implementations-of-a-model) · [Typed decisions](#ask-for-a-decision-a-caller-can-act-on) · [Generated schemas](#generate-a-schema-in-two-stages) · [Browser RPC](#put-an-rpc-server-behind-a-browser-message-port)
 
 ## Branch a chat from one snapshot

@@ -13,9 +13,27 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 ## Environment & Tooling
 
 - Install dependencies with `bun install --frozen-lockfile`. Run project scripts and installed binaries from the repository root with `bun run` rather than `bun x` or hardcoded `node_modules/.bin` paths.
-- Prefer installed `node_modules/effect` source and declarations over upstream examples when APIs differ. Public APIs exported by installed `effect` and `@effect/*` packages—including APIs marked unstable—are permitted by the shared TypeScript config across app code, tests, tools, and skill examples.
-- Use `bun run gen` (`init`, `package`, `slice`, `infra`, `env`, `mutation`, `oracles`; see [generator examples](README.md#generators)), then `bun install` after adding packages or dependencies.
+- Prefer installed `node_modules/effect` source and declarations over upstream examples when APIs differ. Public APIs exported by installed `effect` and `@effect/*` packages—including APIs marked unstable—are permitted by the shared TypeScript config across app code, tests, tools, and skill examples. The integrated `tsconfig.base.json` also permits experimental UI APIs via `"allowedExperimentalApis": ["effect/ui"]` in the Effect plugin.
 - Follow the [workspace and slice conventions](.agents/skills/effect-ts/references/architecture.md) for Bun catalogs, library peers, app entrypoints, `allowedFacades` and `#` imports.
+
+### Generator and workspace commands
+
+Use `bun run gen` with the generator name; see [generator examples](README.md#generators). Check the registered generators and root scripts first: branches adopting the overhaul in stages may have only the core set.
+
+| Task | Generator |
+| --- | --- |
+| Initialize, create a workspace, add a capability | `init`, `package` (optional `--group` for `packages/<group>/<name>`), `slice` |
+| Persistence and private artifacts | `sqlite`, `artifact-store` |
+| Shared transport and application adapters | `rpc-app`, `cli`, `mcp`, `web` |
+| Deployment, configuration and test add-ons | `infra`, `env`, `mutation`, `oracles` |
+
+Run workspace scripts with `bun run <script>`: `doctor` diagnoses setup and drift, `toolchain:sync` aligns version pins after an intentional upgrade, `workspace:sync` regenerates workspace metadata from discovered manifests, and `test:generators` exercises scaffold contracts. Review generated diffs. Run `bun install` after adding packages or dependencies.
+
+### Parallel-Worktree Single-Writer Integration Protocol
+
+1. Assign one integrator and disjoint package paths before generation. Agree on package names, public contracts, dependency versions and who owns each shared file.
+2. Workers commit package-local sources, manifests and tests. Report required catalog, membership and configuration changes with targeted proof. Route generators that write shared files through the integrator; keep root references, catalogs, lockfile and shared config under one writer.
+3. The integrator combines package changes, applies shared edits once, runs `workspace:sync` then `bun install` and reviews the references and lockfile together. Re-run sync to confirm no drift, resolve cross-package failures and run the final gate on the combined tree.
 
 ## Before the First Edit: Model / Own / Bound / Prove
 
@@ -27,6 +45,16 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 For lifecycle, ownership, or authority changes, record five lines in the plan or handoff note: entry point, owner, wait/cancellation protocol, vulnerable sequence, and proof test case. Keep this record out of `src/`; `strict/no-comment` reserves comments for rationale (`// Why:`, `// Invariant:`, `// Safety:`, `// Compat:`).
 
 ## Verification & Completion Criteria
+
+### Change-Scoped Verification Matrix
+
+| Change | During iteration |
+| --- | --- |
+| CSS, layout or chart sizing | Format, bundle the web app, run affected responsive specs at 375, 1440 and 2560px; check overflow and rendered label size. |
+| UI reducer, command or kit control | Mounted interaction tests, web lint and typecheck, then affected keyboard or browser specs. |
+| Transport or API contract | Typecheck both ends; run contract tests and real client/server tests on ephemeral ports, including disconnect and failure paths. |
+| Generators or shared configuration | Run `test:generators`, check sync for drift, build affected fixtures and verify workspace boundaries. |
+| Final integration | Run cached `bun run check` and the app's full E2E suite where present. Reserve Turbo `--force` for build-graph or cache-invalidation changes. |
 
 Work from the narrowest check outward:
 

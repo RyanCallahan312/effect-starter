@@ -1,6 +1,6 @@
 ---
 name: effect-ts
-description: Write, refactor, and review Effect 4 (4.2.1) TypeScript code—schemas, services, layers, domain modeling, module layout, streams, fibers, schedules, caching, config, platform I/O, HTTP, SQL, workflows, clusters, AI, RPC, and tests—avoiding stale v3/beta APIs. Do not use for Effect v3 codebases, non-Effect TypeScript, or unrelated UI/build/linter configuration.
+description: Write, refactor, and review Effect 4 (4.2.1) TypeScript code—schemas, services, layers, domain modeling, module layout, streams, fibers, schedules, caching, config, platform I/O, HTTP, SQL, workflows, clusters, AI, MCP, RPC, CLI, Effect UI and tests—avoiding stale v3/beta APIs. Do not use for Effect v3 codebases, non-Effect TypeScript, or unrelated UI/build/linter configuration.
 license: MIT
 ---
 
@@ -40,7 +40,8 @@ change crosses concerns.
 
 | Task | Reference |
 |---|---|
-| Version checks, beta-to-stable API names, package exports | [Installed Version](./references/installed-version.md) |
+| Version checks, beta-to-stable API names, package exports | [Effect 4.2.1 export-path map](./references/installed-version.md#effect-421-export-path-map) |
+| Sorting, instant cutoffs, uniqueness, indexes and random selection | [Collections, order and time](./references/collections-order-time.md) |
 | Schemas, brands, variants, errors, codecs, recursion, evolution | [Schema](./references/schema-advanced.md) |
 | Services, `make` factories, Layers, colocation, `Effect.fn`, scoped workers | [Services and Layers](./references/services-layers.md) |
 | Workspace boundaries, slice layout, shared records, dependency direction | [Architecture](./references/architecture.md) |
@@ -53,6 +54,12 @@ change crosses concerns.
 | `FileSystem`, `Path`, child processes, encoding, platform Layers | [Platform I/O](./references/platform.md) |
 | Effect tests, virtual time, service doubles, synchronization | [Workspace testing skill](../testing/SKILL.md) · [Dual-tag test layer](./references/testing.md#stateful-test-services) |
 | Effect SQL, Postgres, or Effect-native Drizzle | [SQL](./references/sql.md) |
+| SQLite under Bun and Node, WAL, transactions and recovery | [SQLite](./references/sqlite.md) |
+| Multiplexed subprocess requests, duplicate replies and EOF | [Subprocess protocols](./references/subprocess-protocols.md) |
+| Shared RPC contracts, HTTP and WebSocket clients and servers | [RPC over HTTP](./references/rpc-http.md) |
+| Contract-derived commands, flags and structured output | [CLI](./references/cli.md) |
+| MCP stdio transport and tool permissions | [MCP](./references/mcp.md) |
+| Browser components, kit controls, persistence and responsive layout | [Effect UI](./references/ui.md) |
 | HTTP clients, Bun servers, Workers, and provider adapters | [HTTP](./references/http.md) |
 | Bun entrypoints, `ManagedRuntime`, shutdown, telemetry | [Runtime and Observability](./references/runtime-observability.md) |
 | Durable workflows and activities | [Workflows](./references/workflows.md) |
@@ -103,6 +110,11 @@ event order and the observable failure.
 | Tagged-union membership | `Union.isAnyOf` (decoded) / `Union.guards.Tag` (unknown) |
 | Tagged-union branching | `Union.match`, or `Match.tag` with `Match.exhaustive` |
 | Expected failure | Branded `Schema.TaggedError` |
+| Fold success and typed failure into a value | `Effect.match` |
+| Branch into effects on success or typed failure | `Effect.matchEffect` |
+| Keep a typed outcome as data for later decisions | `Effect.result` (defects and interruption still propagate) |
+| Translate only the typed error channel | `Effect.mapError` |
+| Forward a call or add tracing only | Compose directly; add `Effect.withSpan` for a tracing boundary instead of a forwarding-only `Effect.gen` |
 | Unknown payload | `Schema.decodeUnknownEffect` |
 | Trusted construction | `schema.make` |
 | Fallible Effect construction | `schema.makeEffect` |
