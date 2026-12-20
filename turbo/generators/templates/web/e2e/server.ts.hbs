@@ -1,0 +1,117 @@
+import path from "node:path";
+
+import { DateTime } from "effect";
+
+{{rpcImport}}
+
+const HOST = "127.0.0.1";
+const WINDOW_MS = 60 * 60_000;
+const approvedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
+const expiresAt = approvedAt + WINDOW_MS;
+
+const publicDir =
+  process.argv[2] ?? path.resolve(import.meta.dirname, "../dist/public");
+
+const staticFiles = new Map([
+  ["/", "index.html"],
+  ["/index.html", "index.html"],
+  ["/app.js", "app.js"],
+  ["/styles.css", "styles.css"],
+]);
+
+for (const file of new Bun.Glob("assets/**/*").scanSync({
+  cwd: publicDir,
+  onlyFiles: true,
+})) {
+  staticFiles.set(`/${file.replaceAll("\\", "/")}`, file);
+}
+
+const error = (
+  status: number,
+  message: string,
+  allow: string | null = null
+) => {
+  const headers = new Headers({
+    "Cache-Control": "no-store",
+    "Content-Type": "application/json; charset=utf-8",
+    "X-Content-Type-Options": "nosniff",
+  });
+
+  if (allow !== null) {
+    headers.set("Allow", allow);
+  }
+
+  return Response.json({ error: message }, { status, headers });
+};
+
+const handle = (
+  request: Request,
+  currentOrigin: string
+): Response | Promise<Response> => {
+  const url = new URL(request.url);
+  const file = staticFiles.get(url.pathname);
+
+  if (file !== undefined) {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return error(405, "Method Not Allowed", "GET, HEAD");
+    }
+
+    const asset = Bun.file(path.join(publicDir, file));
+
+    const headers = new Headers({
+      "Cache-Control": "no-store",
+      "Content-Type": asset.type,
+      "X-Content-Type-Options": "nosniff",
+    });
+
+    return new Response(request.method === "HEAD" ? null : asset, {
+      headers,
+    });
+  }
+
+  const host = request.headers.get("host");
+  const metadata = request.headers.get("sec-fetch-site");
+  const requestOrigin = request.headers.get("origin");
+
+  if (
+    host !== new URL(currentOrigin).host ||
+    metadata !== "same-origin" ||
+    (requestOrigin !== null && requestOrigin !== currentOrigin) ||
+    DateTime.toEpochMillis(DateTime.nowUnsafe()) >= expiresAt
+  ) {
+    return error(403, "Forbidden");
+  }
+
+  {{rpcRoute}}
+
+  if (url.pathname === "/api/identity") {
+    if (request.method !== "GET") {
+      return error(405, "Method Not Allowed", "GET");
+    }
+
+    return Response.json(
+      { approvedAt, expiresAt },
+      {
+        headers: {
+          "Cache-Control": "no-store",
+          "Content-Type": "application/json; charset=utf-8",
+          "X-Content-Type-Options": "nosniff",
+        },
+      }
+    );
+  }
+
+  return error(404, "Not Found");
+};
+
+let origin = "";
+
+const server = Bun.serve({
+  hostname: HOST,
+  port: 0,
+  fetch: (request): Response | Promise<Response> => handle(request, origin),
+});
+
+origin = `http://${HOST}:${server.port}`;
+
+console.log(JSON.stringify({ port: server.port }));

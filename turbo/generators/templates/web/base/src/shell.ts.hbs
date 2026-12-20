@@ -1,0 +1,218 @@
+import { constUndefined } from "effect/Function";
+import type { Html } from "effect/ui/html";
+import {
+  AlertDialog,
+  Button,
+  Collapsible,
+  Dialog,
+  Drawer,
+  Field,
+  Input,
+  NavigationLinks,
+} from "effect/ui/kit";
+
+import { recovery } from "#browser";
+import { Filter, isDrawer, isEditor, isReset, Msg } from "#model";
+import type { Message, State } from "#model";
+import { overview, collection } from "#views";
+
+type H = Html.H<Message>;
+
+const close = () => Msg.Overlay({ overlay: "none" });
+
+const navigation = (h: H, m: State) =>
+  NavigationLinks(h, {
+    props: { orientation: "vertical" },
+    view: (links) =>
+      links.root(h.nav.attr("aria-label", "Notebook")).children(
+        Collapsible(h, {
+          props: { open: m.expanded },
+          onEmit: {
+            Toggled: ({ open }) => Msg.Expand({ open }),
+            Settled: constUndefined,
+          },
+          view: (group) =>
+            group.root(h.div).children(
+              group
+                .trigger(h.button.class("disclosure"))
+                .children("Collections"),
+              group.panel(h.div)?.children(
+                links.list(h.ul).children(
+                  Filter.literals.map((filter) =>
+                    links.item(h.li.key(filter)).children(
+                      links
+                        .link({
+                          element: h.a
+                            .attr("href", "#notes")
+                            .on("click", Msg.Filter({ filter })),
+                          active: m.filter === filter,
+                        })
+                        .children(`${filter} notes`)
+                    )
+                  )
+                )
+              )
+            ),
+        })
+      ),
+  });
+
+const sidebar = (h: H, m: State) =>
+  m.docked
+    ? h.aside.class("sidebar").children(h.strong("Notebook"), navigation(h, m))
+    : Drawer(h, {
+        key: "Drawer",
+        props: {
+          open: isDrawer(m.overlay),
+          modal: true,
+          swipeDirection: "left",
+        },
+        onEmit: {
+          RequestedOpen: () => Msg.Overlay({ overlay: "drawer" }),
+          RequestedClose: close,
+          Snapped: constUndefined,
+          Settled: constUndefined,
+        },
+        view: (drawer) =>
+          h.div(
+            drawer.trigger(h.button).children("Menu"),
+            drawer
+              .portal(h.div)
+              ?.children(
+                drawer.backdrop(h.div.class("shade")),
+                drawer
+                  .viewport(h.div.class("viewport"))
+                  .children(
+                    drawer
+                      .popup(h.div.class("sidebar"))
+                      .children(
+                        drawer.title(h.h2).children("Notebook"),
+                        drawer.close(h.button).children("Close"),
+                        navigation(h, m)
+                      )
+                  )
+              )
+          ),
+      });
+
+const editor = (h: H, m: State) =>
+  Dialog(h, {
+    key: "Dialog",
+    props: { open: isEditor(m.overlay) },
+    onEmit: {
+      RequestedOpen: () => Msg.Overlay({ overlay: "editor" }),
+      RequestedClose: close,
+      Settled: constUndefined,
+    },
+    view: (dialog) =>
+      h.div(
+        dialog.trigger(h.button.class("primary")).children("New note"),
+        dialog.portal(h.div)?.children(
+          dialog.backdrop(h.div.class("shade")),
+          dialog.popup(h.div.class("popup")).children(
+            dialog.title(h.h2).children("New note"),
+            dialog.description(h.p).children("Capture one idea for later."),
+            Field(h, {
+              props: { filled: m.title.length > 0 },
+              view: (field) =>
+                field.root(h.div.class("field")).children(
+                  field.label(h.label).children("Title"),
+                  Input(h, {
+                    element: dialog.initialFocus(field.control(h.input)),
+                    props: { value: m.title },
+                    onUpdate: ({ value }) => Msg.Title({ title: value }),
+                  })
+                ),
+            }),
+            h.footer(
+              dialog.close(h.button).children("Cancel"),
+              Button(h, {
+                props: { disabled: m.title.trim() === "" },
+                onPress:
+                  m.title.trim() === ""
+                    ? undefined
+                    : Msg.Edit({
+                        notes: [
+                          { title: m.title.trim(), pinned: false },
+                          ...m.board.notes,
+                        ],
+                      }),
+              })
+                .class("primary")
+                .children("Save")
+            )
+          )
+        )
+      ),
+  });
+
+const reset = (h: H, m: State) =>
+  AlertDialog(h, {
+    key: "AlertDialog",
+    props: { open: isReset(m.overlay) },
+    onEmit: {
+      RequestedOpen: () => Msg.Overlay({ overlay: "reset" }),
+      RequestedClose: close,
+      Settled: constUndefined,
+    },
+    view: (dialog) =>
+      h.div(
+        dialog.trigger(h.button).children("Reset notes"),
+        dialog.portal(h.div)?.children(
+          dialog.backdrop(h.div.class("shade")),
+          dialog.popup(h.div.class("popup")).children(
+            dialog.title(h.h2).children("Reset notes?"),
+            dialog
+              .description(h.p)
+              .children("All notes will be deleted. This cannot be undone."),
+            h.footer(
+              dialog.initialFocus(dialog.close(h.button)).children("Cancel"),
+              Button(h, { onPress: Msg.Edit({ notes: [] }) })
+                .class("danger")
+                .children("Reset")
+            )
+          )
+        )
+      ),
+  });
+
+const status = (m: State) => {
+  if (m.online === null) {
+    return "Connecting…";
+  }
+
+  if (m.syncing) {
+    return "Syncing…";
+  }
+
+  if (m.online) {
+    return m.board.pending ? "Pending" : "Online";
+  }
+
+  return m.board.pending ? "Offline · changes pending" : "Offline";
+};
+
+export const shell = (h: H, m: State) =>
+  h.div
+    .class("shell")
+    .children(
+      sidebar(h, m),
+      h.main(
+        h.header(
+          h.div(h.small("WORKSPACE"), h.h1("Notes")),
+          m.writable && reset(h, m),
+          m.writable && editor(h, m)
+        ),
+        !m.writable && h.p.attr("role", "alert").children(recovery),
+        m.error &&
+          h.p
+            .attr("role", "alert")
+            .children(
+              m.error,
+              m.board.pending &&
+                Button(h, { onPress: Msg.Retry() }).children("Retry")
+            ),
+        overview(h, m, status(m)),
+        collection(h, m)
+      )
+    );

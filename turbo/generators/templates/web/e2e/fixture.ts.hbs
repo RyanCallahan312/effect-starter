@@ -1,0 +1,117 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { createInterface } from "node:readline";
+
+import { expect, test as base } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { Schema } from "effect";
+
+export { expect } from "@playwright/test";
+
+const Ready = Schema.Struct({
+  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+});
+
+const decodeReady = Schema.decodeSync(Schema.fromJsonString(Ready));
+
+const serve = async (
+  temp: string,
+  use: (server: { readonly origin: string }) => Promise<void>
+) => {
+  const publicDir = path.join(temp, "public");
+  await cp(path.resolve(import.meta.dirname, "../dist/public"), publicDir, {
+    recursive: true,
+  });
+
+  const child = spawn(
+    "bun",
+    [path.join(import.meta.dirname, "server.ts"), publicDir],
+    {
+      cwd: temp,
+      stdio: ["ignore", "pipe", "inherit"],
+    }
+  );
+
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout });
+
+  try {
+    const first = await Promise.race([
+      lines[Symbol.asyncIterator]().next(),
+      closed.then(() => {
+        throw new Error("Server exited before readiness");
+      }),
+      once(AbortSignal.timeout(10_000), "abort").then(() => {
+        throw new Error("Server readiness timed out");
+      }),
+    ]);
+
+    if (first.done === true) {
+      throw new Error("Missing server address");
+    }
+
+    const { port } = decodeReady(first.value);
+    await use({ origin: `http://127.0.0.1:${port}` });
+  } finally {
+    lines.close();
+
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill();
+    }
+
+    await closed;
+  }
+};
+
+export const addNote = async (page: Page, title: string) => {
+  await page.getByRole("button", { name: "New note" }).click();
+  const dialog = page.getByRole("dialog", { name: "New note" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: "Title" }).fill(title);
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(".card").filter({ hasText: title })).toBeVisible();
+};
+
+export const test = base.extend<{ server: { readonly origin: string } }>({
+  page: async ({ page, server }, use) => {
+    const errors: string[] = [];
+    const unexpected: string[] = [];
+    page.on("pageerror", (error) => {
+      errors.push(`pageerror: ${error.message}`);
+    });
+    page.on("console", (message) => {
+      if (message.type() === "error") {
+        errors.push(`console: ${message.text()}`);
+      }
+    });
+    await page.context().route("**/*", async (route) => {
+      const url = new URL(route.request().url());
+      const remote = url.protocol === "http:" || url.protocol === "https:";
+
+      if (remote && url.origin !== server.origin) {
+        unexpected.push(url.href);
+        await route.abort("blockedbyclient");
+
+        return;
+      }
+
+      await route.continue();
+    });
+    await use(page);
+    expect(errors).toEqual([]);
+    expect(unexpected).toEqual([]);
+  },
+  server: async ({ browserName: _browserName }, use) => {
+    const tempDir = await mkdtemp(path.join(tmpdir(), "{{name}}-e2e-"));
+
+    try {
+      await serve(tempDir, use);
+    } finally {
+      await rm(tempDir, { force: true, recursive: true, maxRetries: 5 });
+    }
+  },
+});

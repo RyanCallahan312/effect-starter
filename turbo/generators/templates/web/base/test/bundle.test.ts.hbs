@@ -1,0 +1,43 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { it } from "@effect/vitest";
+import { makeTestDir } from "{{testingPackage}}/env";
+import { expect } from "vitest";
+
+it("rejects a server-only package imported through a barrel before writing", () => {
+  const root = makeTestDir("web-bundle-");
+  const server = path.join(root, "node_modules", "server-only");
+  mkdirSync(server, { recursive: true });
+  mkdirSync(path.join(root, "src"));
+  writeFileSync(
+    path.join(server, "index.js"),
+    'export const secret="server-only";'
+  );
+  writeFileSync(
+    path.join(root, "src/barrel.ts"),
+    'export { secret } from "server-only";'
+  );
+  writeFileSync(
+    path.join(root, "src/main.ts"),
+    'import { secret } from "./barrel"; document.title=secret;'
+  );
+  const url = pathToFileURL(path.resolve(import.meta.dirname, "../bundle.ts"));
+  writeFileSync(
+    path.join(root, "run.ts"),
+    `import {bundle} from "${url.href}"; await bundle(process.cwd(),"");`
+  );
+
+  const result = spawnSync("bun", ["run", "run.ts"], {
+    cwd: root,
+    encoding: "utf-8",
+  });
+
+  expect(result.error).toBeUndefined();
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain("outside approved browser roots");
+  expect(result.stderr).toContain("server-only");
+  expect(existsSync(path.join(root, "dist"))).toBe(false);
+});

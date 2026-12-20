@@ -1,0 +1,231 @@
+import { it } from "@effect/vitest";
+import { DateTime, Deferred, Effect, Layer, Ref } from "effect";
+import { TestClock } from "effect/testing";
+import {
+  HtmlLocator,
+  HtmlPlay,
+  TestGlobalEvents,
+} from "effect/ui/html/testing";
+import { TestHost } from "effect/ui/testing";
+import { expect } from "vitest";
+
+import { recovery, restore } from "../src/browser.ts";
+import { App } from "../src/index.ts";
+import { Msg, Sync } from "../src/model.ts";
+import { checkResponse } from "../src/session.ts";
+
+const storage = (raw: string | null) => {
+  const writes: string[] = [];
+
+  return {
+    writes,
+    getItem: () => raw,
+    setItem: (_key: string, value: string) => {
+      writes.push(value);
+    },
+  };
+};
+
+const mount = Effect.fn("Test.mount")(function* mount(
+  localStorage: ReturnType<typeof storage>,
+  sessionStorage: ReturnType<typeof storage> = storage(null)
+) {
+  const { model, commands } = yield* restore({ localStorage, sessionStorage });
+  const calls = yield* Ref.make(0);
+
+  const sync = Sync.toLayer(({ revision }) =>
+    Ref.update(calls, (n) => n + 1).pipe(Effect.as(Msg.Synced({ revision })))
+  );
+
+  const play = yield* HtmlPlay.make(App, model).pipe(
+    Effect.provide(Layer.merge(commands, sync))
+  );
+
+  return { play, calls };
+});
+
+const host = Layer.merge(TestHost.layer(), TestGlobalEvents.layer);
+const edit = Msg.Edit({ notes: [{ title: "Field notes", pinned: false }] });
+const online = Msg.Online({ online: true });
+
+it.effect("restores pending edits even when the selection is malformed", () =>
+  Effect.gen(function* stale() {
+    yield* TestHost.setOnline(false);
+
+    const local = storage(
+      '{"notes":[{"title":"Field notes","pinned":false}],"pending":true}'
+    );
+
+    const { play } = yield* mount(local, storage("{"));
+    expect(play.root.text()).toContain("Field notes");
+    expect(play.root.model()?.board.pending).toBe(true);
+    expect(play.root.model()?.layout).toBe("Grid");
+  }).pipe(Effect.provide(host))
+);
+
+it.effect("locks corrupt storage before mounting and never overwrites it", () =>
+  Effect.gen(function* corrupt() {
+    const local = storage("{");
+    yield* Effect.scoped(
+      Effect.gen(function* interact() {
+        const { play, calls } = yield* mount(local, storage('"List"'));
+        expect(play.root.text()).toContain(recovery);
+        expect(play.root.model()?.layout).toBe("List");
+        yield* TestHost.setOnline(false);
+        yield* TestHost.settle;
+        play.root.send(edit);
+        play.root.send(online);
+        yield* TestHost.settle;
+        expect(play.root.model()?.error).toBe(recovery);
+        expect(yield* Ref.get(calls)).toBe(0);
+      })
+    );
+    expect(local.writes).toEqual([]);
+  }).pipe(Effect.provide(host))
+);
+
+it.effect("does not lose the reconnect edge to a clock tick", () =>
+  Effect.gen(function* reconnect() {
+    const local = storage(null);
+    const { play, calls } = yield* mount(local);
+    yield* TestHost.setOnline(false);
+    yield* TestHost.settle;
+    play.root.send(edit);
+    play.root.send(Msg.Tick({ millis: 60_000 }));
+    yield* TestHost.settle;
+    expect(play.root.model()?.online).toBe(false);
+    expect(yield* Ref.get(calls)).toBe(0);
+    expect(local.writes.at(-1)).toContain('"pending":true');
+    yield* TestHost.setOnline(true);
+    yield* TestHost.settle;
+    play.root.send(online);
+    yield* TestHost.settle;
+    expect(yield* Ref.get(calls)).toBe(1);
+    expect(local.writes.at(-1)).toContain('"pending":false');
+  }).pipe(Effect.provide(host))
+);
+
+it.effect("keeps the required selection on a second press", () =>
+  Effect.gen(function* required() {
+    const { play } = yield* mount(storage(null));
+    const list = HtmlLocator.role("button", { name: "List" });
+    yield* play.click(list);
+    yield* play.click(list);
+    yield* play.expect(list).toHaveAttribute("aria-pressed", "true");
+  }).pipe(Effect.provide(host))
+);
+
+it.effect("global Escape yields to the local dialog until it closes", () =>
+  Effect.gen(function* escape() {
+    const { play } = yield* mount(storage(null));
+    yield* play.click(HtmlLocator.role("tab", { name: "Pinned" }));
+    yield* play.click(HtmlLocator.role("button", { name: "Reset notes" }));
+    expect(play.root.model()?.overlay).toBe("reset");
+    yield* play.press("Escape", { modal: false });
+    yield* play.expectIgnored();
+    expect(play.root.model()?.filter).toBe("Pinned");
+    yield* play.click(HtmlLocator.role("button", { name: "Cancel" }));
+    expect(play.root.model()?.overlay).toBe("none");
+    expect(play.root.model()?.filter).toBe("Pinned");
+    yield* play.press("Escape");
+    expect(play.root.model()?.filter).toBe("All");
+  }).pipe(Effect.provide(host))
+);
+
+it.effect(
+  "checks the live completion clock including approval and excluding expiry",
+  () =>
+    Effect.gen(function* validity() {
+      const approval = {
+        approvedAt: DateTime.makeUnsafe(1000),
+        expiresAt: DateTime.makeUnsafe(2000),
+      };
+
+      yield* TestClock.setTime(999);
+      expect(yield* checkResponse(Effect.succeed(approval))).toBe(false);
+      expect(
+        yield* checkResponse(TestClock.setTime(1000).pipe(Effect.as(approval)))
+      ).toBe(true);
+      expect(
+        yield* checkResponse(TestClock.setTime(2000).pipe(Effect.as(approval)))
+      ).toBe(false);
+    })
+);
+
+it.effect(
+  "treats a denied storage getter as a failed read, not an empty board",
+  () =>
+    Effect.gen(function* denied() {
+      const saved = yield* restore({
+        get localStorage(): Storage {
+          throw new Error("access denied");
+        },
+        sessionStorage: storage('"List"'),
+      });
+
+      expect(saved.model.writable).toBe(false);
+      expect(saved.model.layout).toBe("List");
+    })
+);
+
+it.effect(
+  "keeps edits made during a sync until the newer revision is acknowledged",
+  () =>
+    Effect.gen(function* inFlight() {
+      const local = storage(null);
+
+      const { model, commands } = yield* restore({
+        localStorage: local,
+        sessionStorage: storage(null),
+      });
+
+      const revisions: number[] = [];
+      const first = yield* Deferred.make<undefined>();
+      const second = yield* Deferred.make<undefined>();
+
+      const sync = Sync.toLayer(({ revision }) =>
+        Effect.sync(() => {
+          revisions.push(revision);
+        }).pipe(
+          Effect.andThen(Deferred.await(revision === 1 ? first : second)),
+          Effect.as(Msg.Synced({ revision }))
+        )
+      );
+
+      const play = yield* HtmlPlay.make(App, model).pipe(
+        Effect.provide(Layer.merge(commands, sync))
+      );
+
+      play.root.send(edit);
+      yield* TestHost.settle;
+      play.root.send(Msg.Edit({ notes: [] }));
+      yield* TestHost.settle;
+      expect(revisions).toEqual([1]);
+      yield* Deferred.succeed(first, undefined);
+      yield* TestHost.settle;
+      expect(play.root.model()?.board.pending).toBe(true);
+      expect(revisions).toEqual([1, 2]);
+      yield* Deferred.succeed(second, undefined);
+      yield* TestHost.settle;
+      expect(play.root.model()?.board.pending).toBe(false);
+    }).pipe(Effect.provide(host))
+);
+
+it.effect(
+  "edits through the dialog, pins a note and filters the collection",
+  () =>
+    Effect.gen(function* pin() {
+      const { play } = yield* mount(storage(null));
+      yield* play.press("n");
+      yield* play.type(HtmlLocator.label("Title"), "Field notes");
+      yield* play.click(HtmlLocator.role("button", { name: "Save" }));
+      yield* play.click(HtmlLocator.role("checkbox"));
+      yield* play.click(HtmlLocator.role("button", { name: "New note" }));
+      yield* play.type(HtmlLocator.label("Title"), "Unsorted");
+      yield* play.click(HtmlLocator.role("button", { name: "Save" }));
+      expect(play.root.text()).toContain("Unsorted");
+      yield* play.click(HtmlLocator.role("tab", { name: "Pinned" }));
+      expect(play.root.text()).toContain("Field notes");
+      expect(play.root.text()).not.toContain("Unsorted");
+    }).pipe(Effect.provide(host))
+);

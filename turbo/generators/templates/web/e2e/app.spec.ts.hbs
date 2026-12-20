@@ -1,0 +1,168 @@
+import { Schema } from "effect";
+
+import { addNote, expect, test } from "./fixture.ts";
+
+const Identity = Schema.Struct({
+  approvedAt: Schema.Int,
+  expiresAt: Schema.Int,
+});
+
+const decodeIdentity = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Identity),
+  {
+    onExcessProperty: "error",
+  }
+);
+
+const identityUrl = (origin: string) => `${origin}/api/identity`;
+
+test("adds a note from the New note dialog", async ({ page, server }) => {
+  await page.goto(server.origin);
+  await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible();
+  await page.getByRole("button", { name: "New note" }).click();
+  const dialog = page.getByRole("dialog", { name: "New note" });
+  await expect(dialog).toBeVisible();
+  const title = dialog.getByRole("textbox", { name: "Title" });
+  await expect(title).toBeFocused();
+  const save = dialog.getByRole("button", { name: "Save" });
+  await expect(save).toBeDisabled();
+  await title.fill("Plan the week");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  const card = page.locator(".card").filter({ hasText: "Plan the week" });
+  await expect(card).toBeVisible();
+  await expect(page.locator("output")).toHaveText("Online");
+  await page.reload();
+  await expect(card).toContainText("Plan the week");
+  await expect(page.locator(".card")).toHaveCount(1);
+});
+
+test("confirms reset with keyboard-only containment, cancel, and focus restore", async ({
+  page,
+  server,
+}) => {
+  await page.goto(server.origin);
+  await addNote(page, "Keep this note");
+  const note = page.locator(".card").filter({ hasText: "Keep this note" });
+  const trigger = page.getByRole("button", { name: "Reset notes" });
+  await trigger.focus();
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Enter");
+  const alert = page.getByRole("alertdialog", { name: "Reset notes?" });
+  await expect(alert).toBeVisible();
+  const cancel = alert.getByRole("button", { name: "Cancel" });
+  const confirm = alert.getByRole("button", { name: "Reset" });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(alert).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(note).toBeVisible();
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(alert).toBeVisible();
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(alert).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(note).toBeVisible();
+  await expect(page.locator(".card")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(alert).toBeVisible();
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(confirm).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(alert).toBeHidden();
+  await expect(page.locator(".card")).toHaveCount(0);
+});
+
+test("switches between drawer and docked navigation across the 960px breakpoint", async ({
+  page,
+  server,
+}) => {
+  await page.setViewportSize({ width: 800, height: 900 });
+  await page.goto(server.origin);
+  const menu = page.getByRole("button", { name: "Menu" });
+  const drawer = page.getByRole("dialog", { name: "Notebook" });
+  const navigation = page.getByRole("navigation", { name: "Notebook" });
+  await expect(menu).toBeVisible();
+  await expect(navigation).toBeHidden();
+  await menu.click();
+  await expect(drawer).toBeVisible();
+  await expect(
+    drawer.getByRole("navigation", { name: "Notebook" })
+  ).toBeVisible();
+  await expect(navigation).toHaveCount(1);
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect(drawer).toBeHidden();
+  await expect(navigation).toBeVisible();
+  await expect(navigation).toHaveCount(1);
+  await expect(menu).toBeHidden();
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(menu).toBeVisible();
+  await expect(drawer).toBeHidden();
+  await expect(navigation).toBeHidden();
+  await expect(navigation).toHaveCount(0);
+});
+
+test("serves identity without secrets to a same-origin GET", async ({
+  request,
+  server,
+}) => {
+  const response = await request.get(identityUrl(server.origin), {
+    headers: { "Sec-Fetch-Site": "same-origin" },
+  });
+
+  expect(response.status()).toBe(200);
+  const headers = response.headers();
+  expect(headers["cache-control"]).toBe("no-store");
+  expect(headers["content-type"]).toContain("application/json");
+  expect(headers["set-cookie"]).toBeUndefined();
+  const identity = decodeIdentity(await response.text());
+  expect(Number.isInteger(identity.approvedAt)).toBe(true);
+  expect(identity.approvedAt).toBeGreaterThan(1_000_000_000_000);
+  expect(identity.expiresAt).toBeGreaterThan(identity.approvedAt);
+});
+
+test("rejects identity requests without same-origin metadata, origin, or host", async ({
+  request,
+  server,
+}) => {
+  const { origin } = server;
+
+  const forbiddenHeaders: Record<string, string>[] = [
+    {},
+    { "Sec-Fetch-Site": "cross-site" },
+    { "Sec-Fetch-Site": "same-origin", Origin: "https://example.invalid" },
+    { "Sec-Fetch-Site": "same-origin", Origin: "null" },
+    { "Sec-Fetch-Site": "same-origin", Host: "elsewhere.invalid" },
+  ];
+
+  const responses = await Promise.all(
+    forbiddenHeaders.map(
+      async (headers) => await request.get(identityUrl(origin), { headers })
+    )
+  );
+
+  for (const response of responses) {
+    expect(response.status()).toBe(403);
+    expect(response.headers()["cache-control"]).toBe("no-store");
+  }
+
+  const wrongMethod = await request.post(identityUrl(origin), {
+    headers: { "Sec-Fetch-Site": "same-origin" },
+  });
+
+  expect(wrongMethod.status()).toBe(405);
+  expect(wrongMethod.headers()["allow"]).toBe("GET");
+  expect(wrongMethod.headers()["cache-control"]).toBe("no-store");
+});

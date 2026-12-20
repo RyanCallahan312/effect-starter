@@ -1,0 +1,36 @@
+import { Effect, Fiber, Layer } from "effect";
+import { BrowserHost } from "effect/ui/html";
+
+import { restore } from "#browser";
+import { App } from "#index";
+import { transport } from "#transport";
+
+const start = Effect.gen(function* start() {
+  const { model, commands } = yield* restore(window);
+  const target = document.querySelector("#app") ?? document.body;
+  target.replaceChildren();
+
+  return yield* BrowserHost.mount(App, model, target).pipe(
+    Layer.provide([commands, transport]),
+    Layer.launch
+  );
+});
+
+const launch = () => {
+  const host = Effect.runFork(start);
+  window.addEventListener(
+    "pagehide",
+    () => {
+      Effect.runFork(Fiber.interrupt(host));
+    },
+    { once: true }
+  );
+};
+
+launch();
+
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) {
+    launch();
+  }
+});

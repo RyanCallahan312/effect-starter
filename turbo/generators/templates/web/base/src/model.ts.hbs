@@ -1,0 +1,72 @@
+import { Schema } from "effect";
+import { Command, UiSchema } from "effect/ui";
+
+export const Note = Schema.Struct({
+  title: Schema.NonEmptyString,
+  pinned: Schema.Boolean,
+});
+
+export const Notes = Schema.Array(Note);
+export const Board = Schema.Struct({ notes: Notes, pending: Schema.Boolean });
+export const Layout = Schema.Literals(["Grid", "List"]);
+export const Filter = Schema.Literals(["All", "Pinned"]);
+const Overlay = Schema.Literals(["none", "drawer", "editor", "reset"]);
+
+export const isDrawer = Schema.is(Overlay.pick(["drawer"]));
+export const isEditor = Schema.is(Overlay.pick(["editor"]));
+export const isReset = Schema.is(Overlay.pick(["reset"]));
+export const isClosed = Schema.is(Overlay.pick(["none"]));
+export const showAll = Schema.is(Filter.pick(["All"]));
+export const isGrid = Schema.is(Layout.pick(["Grid"]));
+
+export const Model = Schema.Struct({
+  board: Board,
+  layout: Layout,
+  filter: Filter,
+  overlay: Overlay,
+  expanded: Schema.Boolean,
+  docked: Schema.Boolean,
+  title: Schema.String,
+  online: Schema.NullOr(Schema.Boolean),
+  millis: Schema.NullOr(Schema.Finite),
+  revision: Schema.Int,
+  syncing: Schema.Boolean,
+  writable: Schema.Boolean,
+  error: Schema.String,
+});
+
+export type State = typeof Model.Type;
+
+export const Msg = UiSchema.TaggedEnum({
+  Tick: { millis: Schema.Finite },
+  Online: { online: Schema.Boolean },
+  Dock: { docked: Schema.Boolean },
+  Expand: { open: Schema.Boolean },
+  Overlay: { overlay: Overlay },
+  Title: { title: Schema.String },
+  Choose: { value: Schema.Array(Layout) },
+  Filter: { filter: Filter },
+  Edit: { notes: Notes },
+  Saved: {},
+  Failed: { message: Schema.String },
+  Synced: { revision: Schema.Int },
+  SyncFailed: {},
+  Retry: {},
+});
+
+export type Message = typeof Msg.Type;
+
+export class Persist extends Command.Service<Persist>()("notes/Persist", {
+  args: { board: Board },
+  success: Msg,
+}) {}
+
+export class Select extends Command.Service<Select>()("notes/Select", {
+  args: { layout: Layout },
+  success: Msg,
+}) {}
+
+export class Sync extends Command.Service<Sync>()("notes/Sync", {
+  args: { notes: Notes, revision: Schema.Int },
+  success: Msg,
+}) {}

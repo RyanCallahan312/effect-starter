@@ -1,0 +1,92 @@
+import { Html } from "effect/ui/html";
+
+import { subscriptions } from "#browser";
+import { isDrawer, Model, Msg, Persist, Select, Sync } from "#model";
+import { shell } from "#shell";
+
+const synchronize = (model: typeof Model.Type) =>
+  Sync.make({ notes: model.board.notes, revision: model.revision });
+
+export const App = Html.component({
+  name: "Notebook",
+  props: Model,
+  model: Model,
+  message: Msg,
+}).make({
+  init: ($) => $.props,
+  update: {
+    Tick: ($, { millis }) => $.evolve({ millis }),
+    Online: ($, { online }) => {
+      const m = $.model;
+      const next = $.evolve({ online });
+
+      return online && m.online !== true && m.board.pending && !m.syncing
+        ? next.evolve({ syncing: true, error: "" }).run(synchronize(m))
+        : next;
+    },
+    Dock: ($, { docked }) =>
+      $.evolve({
+        docked,
+        overlay: isDrawer($.model.overlay) ? "none" : $.model.overlay,
+      }),
+    Expand: ($, { open }) => $.evolve({ expanded: open }),
+    Overlay: ($, { overlay }) => $.evolve({ overlay, title: "" }),
+    Title: ($, { title }) => $.evolve({ title }),
+    Choose: ($, { value }) => {
+      const layout = value[0] ?? $.model.layout;
+
+      return $.evolve({ layout }).run(Select.make({ layout }));
+    },
+    Filter: ($, { filter }) => $.evolve({ filter, overlay: "none" }),
+    Edit: ($, { notes }) => {
+      const m = $.model;
+
+      if (!m.writable) {
+        return $.run(Persist.make({ board: m.board }));
+      }
+
+      const revision = m.revision + 1;
+      const board = { notes, pending: true };
+
+      const edited = $.evolve({
+        board,
+        revision,
+        overlay: "none",
+        title: "",
+        filter: "All",
+        error: "",
+      }).run(Persist.make({ board }));
+
+      return m.online === true && !m.syncing
+        ? edited.evolve({ syncing: true }).run(Sync.make({ notes, revision }))
+        : edited;
+    },
+    Saved: ($) => $.model,
+    Failed: ($, { message }) => $.evolve({ error: message }),
+    SyncFailed: ($) =>
+      $.evolve({
+        syncing: false,
+        error: "Sync failed. Your changes are pending.",
+      }),
+    Retry: ($) =>
+      $.model.online === true && $.model.board.pending && !$.model.syncing
+        ? $.evolve({ syncing: true, error: "" }).run(synchronize($.model))
+        : $.model,
+    Synced: ($, { revision }) => {
+      const m = $.model;
+
+      // Invariant: an acknowledgement can clear only its own revision.
+      if (revision !== m.revision) {
+        return m.online === true
+          ? $.run(synchronize(m))
+          : $.evolve({ syncing: false });
+      }
+
+      const board = { notes: m.board.notes, pending: false };
+
+      return $.evolve({ syncing: false, board }).run(Persist.make({ board }));
+    },
+  },
+  subscriptions: ({ model }) => subscriptions(model),
+  view: shell,
+});

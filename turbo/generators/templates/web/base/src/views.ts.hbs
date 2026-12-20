@@ -1,0 +1,194 @@
+import { DateTime } from "effect";
+import type { Html } from "effect/ui/html";
+import { Checkbox, Progress, makeTabs, makeToggleGroup } from "effect/ui/kit";
+
+import { Filter, isGrid, Layout, Msg, showAll } from "#model";
+import type { Message, State } from "#model";
+
+type H = Html.H<Message>;
+
+const Modes = makeToggleGroup({ value: Layout });
+const Collections = makeTabs({ value: Filter });
+
+const chart = (h: H, total: number, pinned: number, compact: boolean) => {
+  const width = compact ? 220 : 440;
+
+  const rows = [
+    ["Pinned", pinned],
+    ["Other", total - pinned],
+  ] as const;
+
+  return h.svg
+    .class(compact ? "compact" : "wide")
+    .attrs({
+      viewBox: `0 0 ${width} 78`,
+      role: "img",
+      "aria-label": `${pinned} pinned of ${total} notes`,
+    })
+    .children(
+      rows.map(([label, count], i) => {
+        const y = 10 + 38 * i;
+
+        return h.g.key(label).children(
+          h.svgText.attrs({ x: "0", y: String(y + 13) }).children(label),
+          h.rect.attrs({
+            x: "66",
+            y: String(y),
+            rx: "4",
+            width: String(width - 110),
+            height: "16",
+            fill: "var(--line)",
+          }),
+          h.rect.attrs({
+            x: "66",
+            y: String(y),
+            rx: "4",
+            width: String(((width - 110) * count) / Math.max(1, total)),
+            height: "16",
+            fill: "var(--accent)",
+          }),
+          h.svgText
+            .attrs({
+              x: String(width - 2),
+              y: String(y + 13),
+              "text-anchor": "end",
+            })
+            .children(String(count))
+        );
+      })
+    );
+};
+
+export const overview = (h: H, m: State, status: string) => {
+  const total = m.board.notes.length;
+  const pinned = m.board.notes.filter((note) => note.pinned).length;
+
+  return h.section
+    .class("mosaic")
+    .attr("aria-label", "Overview")
+    .children(
+      h.article
+        .class("panel summary")
+        .children(
+          h.h2("Breakdown"),
+          h.div
+            .class("chart")
+            .children(
+              chart(h, total, pinned, false),
+              chart(h, total, pinned, true)
+            )
+        ),
+      h.article.class("panel count").children(
+        h.h2("Pinned"),
+        h.strong(`${pinned} / ${total}`),
+        Progress(h, {
+          props: { value: pinned, max: Math.max(total, 1) },
+          view: (p) =>
+            p
+              .root(h.div.attr("aria-label", "Pinned notes"))
+              .children(
+                p
+                  .track(h.div.class("track"))
+                  .children(p.indicator(h.div.class("fill")))
+              ),
+        })
+      ),
+      h.article
+        .class("panel connection")
+        .children(
+          h.h2("Connection"),
+          h.output(status),
+          h.small(
+            m.millis === null
+              ? "Waiting for clock"
+              : `${DateTime.formatIso(DateTime.makeUnsafe(m.millis)).slice(11, 16)} UTC`
+          )
+        )
+    );
+};
+
+const mode = (h: H, m: State) =>
+  Modes(h, {
+    props: {
+      value: [m.layout],
+      items: Layout.literals.map((value) => ({ value })),
+    },
+    onEmit: ({ value }) => Msg.Choose({ value }),
+    view: (parts) =>
+      parts
+        .root(h.div.class("row").attr("aria-label", "Layout"))
+        .children(
+          Layout.literals.map((value) =>
+            parts.item({ element: h.button, value }).children(value)
+          )
+        ),
+  });
+
+const cards = (h: H, m: State) => {
+  const { notes } = m.board;
+
+  const visible = notes.filter((note) => showAll(m.filter) || note.pinned);
+
+  if (visible.length === 0) {
+    return h.p
+      .class("empty")
+      .children(
+        showAll(m.filter)
+          ? "No notes yet. Add your first idea."
+          : "Pin a note to see it here."
+      );
+  }
+
+  return h.div.class(isGrid(m.layout) ? "cards" : "stack").children(
+    visible.map((note, index) =>
+      h.article.class("panel card").children(
+        h.h3(note.title),
+        h.footer(
+          Checkbox(h, {
+            key: String(index),
+            props: { checked: note.pinned },
+            onEmit: ({ checked }) =>
+              Msg.Edit({
+                notes: notes.map((item) =>
+                  item === note ? { ...item, pinned: checked } : item
+                ),
+              }),
+            view: (check) =>
+              check
+                .root(h.button)
+                .children(check.indicator(h.span).children("✓"), "Pin"),
+          })
+        )
+      )
+    )
+  );
+};
+
+export const collection = (h: H, m: State) =>
+  Collections(h, {
+    props: {
+      value: m.filter,
+      tabs: Filter.literals.map((value) => ({ value })),
+    },
+    onEmit: ({ value }) => Msg.Filter({ filter: value }),
+    view: (tabs) =>
+      tabs.root(h.section.attr("id", "notes")).children(
+        h.div
+          .class("bar")
+          .children(
+            tabs
+              .list(h.div.class("row").attr("aria-label", "Collection"))
+              .children(
+                Filter.literals.map((value) =>
+                  tabs.tab({ element: h.button, value }).children(value)
+                )
+              ),
+            mode(h, m)
+          ),
+        Filter.literals.map((value) =>
+          tabs
+            .panel({ element: h.div, value })
+            ?.children(value === m.filter && cards(h, m))
+        )
+      ),
+  });

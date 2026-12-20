@@ -1,0 +1,169 @@
+/// <reference types="bun" />
+
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import path from "node:path";
+
+const contractsDir = "{{contractsDir}}";
+
+const effectRoot = path.dirname(
+  realpathSync(Bun.resolveSync("effect/package.json", import.meta.dirname))
+);
+
+const inside = (root: string, file: string) => {
+  const relative = path.relative(root, file);
+
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative) &&
+    !relative.split(path.sep).includes("node_modules")
+  );
+};
+
+const validate = (
+  metafile: Bun.BuildMetafile,
+  roots: readonly string[],
+  entry: string
+) => {
+  let found = false;
+
+  for (const [key, input] of Object.entries(metafile.inputs)) {
+    // Why: Bun reports input names relative to the process cwd, even with an explicit build root.
+    if (
+      !key ||
+      key.startsWith("<") ||
+      key.includes("\0") ||
+      (!path.isAbsolute(key) && /^[a-z][\w+.-]*:/iu.test(key))
+    ) {
+      throw new Error(`Virtual browser input: ${key}`);
+    }
+
+    const real = realpathSync(path.resolve(key));
+
+    if (!roots.some((root) => inside(root, real))) {
+      throw new Error(`Input is outside approved browser roots: ${real}`);
+    }
+
+    found ||= real === entry;
+
+    for (const dependency of input.imports) {
+      if (dependency.external === true) {
+        throw new Error(`Unexpected external import: ${dependency.path}`);
+      }
+    }
+  }
+
+  const outputs = Object.values(metafile.outputs);
+
+  if (
+    !found ||
+    outputs.length !== 1 ||
+    outputs[0]?.imports.length !== 0 ||
+    outputs[0]?.cssBundle !== undefined
+  ) {
+    throw new Error("Unexpected browser build manifest");
+  }
+};
+
+const readPublicFiles = (root: string) => {
+  const files = new Map<string, Uint8Array>();
+
+  const collect = (name: string) => {
+    const source = path.join(root, name);
+    const stat = lstatSync(source);
+
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Public file must not be a symlink: ${name}`);
+    }
+
+    if (stat.isDirectory()) {
+      for (const child of readdirSync(source)) {
+        collect(path.join(name, child));
+      }
+    } else if (stat.isFile()) {
+      files.set(name, readFileSync(source));
+    } else {
+      throw new Error(`Unexpected public file: ${name}`);
+    }
+  };
+
+  collect("index.html");
+  collect("styles.css");
+
+  if (existsSync(path.join(root, "assets"))) {
+    collect("assets");
+  }
+
+  return files;
+};
+
+export const bundle = async (
+  root = import.meta.dirname,
+  contracts = contractsDir
+) => {
+  const app = realpathSync(root);
+  const client = path.join(app, "src");
+  const entry = path.join(client, "main.ts");
+  const roots = [client, effectRoot];
+
+  if (contracts !== "") {
+    const library = path.resolve(app, contracts);
+    roots.push(path.join(library, "src"), path.join(library, "dist"));
+  }
+
+  const result = await Bun.build({
+    entrypoints: [entry],
+    root: app,
+    target: "browser",
+    format: "iife",
+    minify: true,
+    env: "disable",
+    metafile: true,
+    conditions: ["development"],
+    throw: true,
+  });
+
+  const { metafile, outputs } = result;
+  const [script] = outputs;
+
+  if (
+    !result.success ||
+    !metafile ||
+    outputs.length !== 1 ||
+    script?.kind !== "entry-point"
+  ) {
+    throw new Error("Expected one browser bundle and its manifest");
+  }
+
+  validate(metafile, roots, entry);
+  const files = readPublicFiles(app);
+  files.set("app.js", new Uint8Array(await script.arrayBuffer()));
+
+  const dist = path.join(app, "dist");
+
+  if (existsSync(dist) && lstatSync(dist).isSymbolicLink()) {
+    throw new Error("Refusing to publish through a dist symlink");
+  }
+
+  const output = path.join(dist, "public");
+  rmSync(output, { recursive: true, force: true });
+
+  for (const [file, bytes] of files) {
+    const destination = path.join(output, file);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    writeFileSync(destination, bytes);
+  }
+};
+
+if (import.meta.main) {
+  await bundle();
+}

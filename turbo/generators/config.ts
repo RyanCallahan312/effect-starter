@@ -107,6 +107,12 @@ export default function configure(plop: PlopTypes.NodePlopAPI) {
     description,
     input("group", "Optional library group", ""),
   ]);
+  register("web", "Create an Effect UI browser app", [
+    input("name", "App slug"),
+    description,
+    input("e2e", "Include Playwright (true or false)", "true"),
+    input("contractsDir", "Optional NotesApi contracts package", ""),
+  ]);
   register("slice", "Add a vertical Effect slice", [
     input("packageDir", "Existing package directory"),
     input("name", "Slice slug"),

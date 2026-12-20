@@ -1,0 +1,127 @@
+import { Clock, Effect, Layer, Redacted, Schema, Stream } from "effect";
+import { Subscription } from "effect/ui";
+import { HtmlSubscription } from "effect/ui/html";
+
+import { Board, isClosed, Layout, Model, Msg, Persist, Select } from "#model";
+
+class Unavailable extends Schema.TaggedError<
+  Unavailable,
+  { readonly brand: unique symbol }
+>()("Unavailable", { cause: Schema.Redacted(Schema.Unknown) }) {}
+
+const unavailable = (cause: unknown) =>
+  new Unavailable({ cause: Redacted.make(cause) });
+
+const boardKey = "{{name}}.pending";
+const layoutKey = "{{name}}.layout";
+const boardCodec = Schema.fromJsonString(Board);
+const selection = Schema.fromJsonString(Layout);
+
+type StoragePort = Pick<Storage, "getItem" | "setItem">;
+
+type Browser = Readonly<Record<"localStorage" | "sessionStorage", StoragePort>>;
+
+export const recovery =
+  "Cannot read saved notes. Recover local storage before editing.";
+
+const failed = () =>
+  Msg.Failed({
+    message: "Storage unavailable. Changes may not survive reload.",
+  });
+
+const save = (write: () => void) =>
+  Effect.try({ try: write, catch: unavailable }).pipe(
+    Effect.match({ onSuccess: () => Msg.Saved(), onFailure: failed })
+  );
+
+export const restore = Effect.fn("Browser.restore")(function* restore(
+  browser: Browser
+) {
+  const empty = Board.make({ notes: [], pending: false });
+
+  const { board, writable } = yield* Effect.try({
+    try: () => browser.localStorage.getItem(boardKey),
+    catch: unavailable,
+  }).pipe(
+    Effect.flatMap((raw) =>
+      raw === null
+        ? Effect.succeed(empty)
+        : Schema.decodeEffect(boardCodec)(raw)
+    ),
+    Effect.match({
+      onSuccess: (value) => ({ board: value, writable: true }),
+      onFailure: () => ({ board: empty, writable: false }),
+    })
+  );
+
+  const layout = yield* Effect.try({
+    try: () => browser.sessionStorage.getItem(layoutKey),
+    catch: unavailable,
+  }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(selection)),
+    Effect.orElseSucceed(() => "Grid" as const)
+  );
+
+  const persistence = writable
+    ? Persist.toLayer(({ board: next }) =>
+        save(() => {
+          browser.localStorage.setItem(
+            boardKey,
+            Schema.encodeSync(boardCodec)(next)
+          );
+        })
+      )
+    : Persist.toLayer(() => Effect.succeed(Msg.Failed({ message: recovery })));
+
+  const select = Select.toLayer(({ layout: next }) =>
+    save(() => {
+      browser.sessionStorage.setItem(
+        layoutKey,
+        Schema.encodeSync(selection)(next)
+      );
+    })
+  );
+
+  return {
+    commands: Layer.merge(persistence, select),
+    model: Model.make({
+      board,
+      writable,
+      layout,
+      filter: "All",
+      overlay: "none",
+      expanded: true,
+      docked: false,
+      title: "",
+      online: null,
+      millis: null,
+      revision: 0,
+      syncing: false,
+      error: "",
+    }),
+  };
+});
+
+const clock = Subscription.make(
+  "clock",
+  Stream.tick("1 minute").pipe(
+    Stream.mapEffect(() => Clock.currentTimeMillis),
+    Stream.map((millis) => Msg.Tick({ millis }))
+  )
+);
+
+export const subscriptions = (model: typeof Model.Type) => [
+  clock,
+  HtmlSubscription.onConnectivity((online) => Msg.Online({ online })),
+  HtmlSubscription.onMediaQuery("(min-width: 960px)", (docked) =>
+    Msg.Dock({ docked })
+  ),
+  HtmlSubscription.shortcuts(
+    isClosed(model.overlay) && model.writable
+      ? [
+          { key: "n", message: Msg.Overlay({ overlay: "editor" }) },
+          { key: "Escape", message: Msg.Filter({ filter: "All" }) },
+        ]
+      : []
+  ),
+];

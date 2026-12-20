@@ -1,0 +1,85 @@
+import type { Page } from "@playwright/test";
+
+import { addNote, expect, test } from "./fixture.ts";
+
+const longTitle =
+  "Release readiness notes for the upcoming regional rollout include verification steps, accessibility checks, performance budgets, rollback owners, and follow-up actions across every team. "
+    .repeat(2)
+    .trim();
+
+const assertLayout = async (page: Page) => {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  const chart = page.locator(".chart svg:visible").first();
+  await expect(chart).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        await chart.evaluate((node) => node.getBoundingClientRect().width)
+    )
+    .toBeGreaterThan(0);
+
+  const report = await page.evaluate(() => {
+    const root = document.documentElement;
+
+    const texts: {
+      readonly hasMatrix: boolean;
+      readonly renderedPx: number;
+      readonly text: string;
+    }[] = [];
+
+    for (const node of document.querySelectorAll<SVGTextElement>("svg text")) {
+      const style = getComputedStyle(node);
+
+      if (node.getClientRects().length === 0 || style.visibility === "hidden") {
+        continue;
+      }
+
+      const matrix = node.getScreenCTM();
+      const fontSize = Number(style.fontSize.replace("px", ""));
+      texts.push({
+        hasMatrix: matrix !== null,
+        renderedPx:
+          matrix === null ? 0 : fontSize * Math.hypot(matrix.c, matrix.d),
+        text: node.textContent ?? "",
+      });
+    }
+
+    return { overflow: root.scrollWidth - root.clientWidth, texts };
+  });
+
+  expect(report.overflow).toBe(0);
+  expect(report.texts.length).toBeGreaterThan(0);
+  const labels = report.texts.map((item) => item.text);
+  expect(labels).toContain("Pinned");
+  expect(labels).toContain("Other");
+
+  for (const item of report.texts) {
+    expect(item.hasMatrix).toBe(true);
+    expect(item.renderedPx).toBeGreaterThanOrEqual(12);
+  }
+};
+
+for (const width of [375, 1440, 2560]) {
+  test(`keeps a long note and chart labels legible without overflow at ${width}px`, async ({
+    page,
+    server,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(server.origin);
+    await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible();
+    await addNote(page, longTitle);
+    await expect(
+      page.locator(".card").filter({ hasText: longTitle })
+    ).toContainText(longTitle);
+    await assertLayout(page);
+    await addNote(page, "One");
+    await addNote(page, "Two");
+    await addNote(page, "Three");
+    await addNote(page, "Four");
+    await addNote(page, "Five");
+    await expect(page.locator(".card")).toHaveCount(6);
+    await assertLayout(page);
+  });
+}

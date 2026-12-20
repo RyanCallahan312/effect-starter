@@ -1,0 +1,18 @@
+import { NotesApi } from "{{contracts}}";
+import { Effect, Layer } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { RpcSerialization, RpcServer } from "effect/rpc";
+
+const routes = RpcServer.layerHttp({
+  group: NotesApi,
+  path: "/rpc",
+  protocol: "http",
+}).pipe(
+  Layer.provide([
+    NotesApi.toLayer({ SyncNotes: () => Effect.void }),
+    RpcSerialization.layerNdjson,
+    HttpServer.layerServices,
+  ])
+);
+
+export const rpc = HttpRouter.toWebHandler(routes, { disableLogger: true });

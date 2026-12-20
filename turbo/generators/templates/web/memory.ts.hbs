@@ -1,0 +1,13 @@
+import { Effect, Ref } from "effect";
+
+import { Msg, Sync } from "#model";
+import type { Notes } from "#model";
+
+export const transport = Sync.toLayer(
+  Effect.gen(function* transport() {
+    const saved = yield* Ref.make<typeof Notes.Type>([]);
+
+    return ({ notes, revision }) =>
+      Ref.set(saved, notes).pipe(Effect.as(Msg.Synced({ revision })));
+  })
+);

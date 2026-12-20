@@ -5,11 +5,13 @@ import { runMainStderr } from "../../tooling/src/runtime/runtime-stderr.ts";
 import { env, infra, mutation, oracles } from "./addons.ts";
 import { artifactStore, cli, mcp, rpcApp, sqlite } from "./backend.ts";
 import { createPackage, init, slice } from "./projects.ts";
+import { web } from "./web.ts";
 import { generatorError, Workspace } from "./workspace.ts";
 
 const actions = {
   init,
   package: createPackage,
+  web,
   slice,
   sqlite,
   "artifact-store": artifactStore,
@@ -29,6 +31,7 @@ const main = Effect.fn("Generator.main")(function* main(
     Schema.Literals([
       "init",
       "package",
+      "web",
       "slice",
       "sqlite",
       "artifact-store",

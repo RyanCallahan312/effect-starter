@@ -1,0 +1,33 @@
+import { NotesApi } from "{{contracts}}";
+import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
+import { RpcClient, RpcSerialization } from "effect/rpc";
+
+import { Msg, Sync } from "#model";
+import { identity } from "#session";
+
+const protocol = RpcClient.layerProtocolHttp({ url: "/rpc" }).pipe(
+  Layer.provide(RpcSerialization.layerNdjson)
+);
+
+// Invariant: the server rechecks the HttpOnly session and approval at mutation time.
+export const transport = Sync.toLayer(
+  Effect.gen(function* transport() {
+    const authorize = yield* identity;
+    const api = yield* RpcClient.make(NotesApi);
+
+    return ({ notes, revision }) =>
+      Effect.gen(function* send() {
+        if (!(yield* authorize)) {
+          return Msg.SyncFailed();
+        }
+
+        yield* api.SyncNotes({ notes });
+
+        return Msg.Synced({ revision });
+      }).pipe(
+        Effect.timeout("10 seconds"),
+        Effect.orElseSucceed(() => Msg.SyncFailed())
+      );
+  })
+).pipe(Layer.provide(protocol), Layer.provide(FetchHttpClient.layer));
