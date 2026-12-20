@@ -1,8 +1,11 @@
 import { Effect, Path, Schema } from "effect";
 
+import { discoverWorkspaces } from "../../tooling/src/workspace-discovery.ts";
 import {
   directory,
   ensure,
+  failure,
+  generatorError,
   json,
   packageTarget,
   Workspace,
@@ -57,6 +60,34 @@ const playwright = Effect.fn("Generator.playwright")(function* playwright(
   );
 });
 
+const rpcServer = Effect.fn("Generator.rpcServer")(function* rpcServer(
+  contracts: string
+) {
+  const workspace = yield* Workspace;
+
+  const projects = yield* Effect.try({
+    try: () => discoverWorkspaces(),
+    catch: generatorError,
+  });
+
+  for (const { dir, kind } of projects) {
+    if (kind !== "app" || !Schema.is(directory)(dir.slice("apps/".length))) {
+      continue;
+    }
+
+    const pkg = yield* workspace.fromFile(
+      `${dir}/package.json`,
+      Schema.Struct({ rpcContracts: Schema.optional(Schema.String) })
+    );
+
+    if (pkg.rpcContracts === contracts) {
+      return dir;
+    }
+  }
+
+  return yield* failure(`No server for ${contracts}; run gen rpc-app first`);
+});
+
 const browserLib = ["ES2024", "DOM", "DOM.Iterable"];
 
 export const web = Effect.fn("Generator.web")(function* web(input: string) {
@@ -90,6 +121,12 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
     contractsDir = path.relative(dir, source).replaceAll("\\", "/");
   }
 
+  const server = contracts ? yield* rpcServer(contracts) : "";
+
+  const entry = server
+    ? path.relative(dir, `${server}/src/main.ts`).replaceAll("\\", "/")
+    : "";
+
   const values = {
     name: args.name,
     rootDir,
@@ -97,10 +134,8 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
     contracts,
     contractsDir,
     e2eRoot: workspace.rootDir(`${dir}/e2e`),
-    rpcImport: contracts ? 'import { rpc } from "./rpc.ts";' : "",
-    rpcRoute: contracts
-      ? 'if (request.method === "POST" && ["/rpc", "/rpc/"].includes(url.pathname)) {return rpc.handler(request);}'
-      : "",
+    serverEntry: entry ? `../${entry}` : "server.ts",
+    sessionField: contracts ? "session: Schema.NonEmptyString," : "",
   };
 
   yield* workspace.tree("web/base", dir, values);
@@ -126,12 +161,13 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
   if (e2e) {
     yield* playwright(args.name, dir);
 
-    if (contracts) {
-      yield* workspace.add(
-        `${dir}/e2e/rpc.ts`,
-        yield* workspace.template("web/rpc-fixture.ts", values)
-      );
-    }
+    yield* workspace.add(
+      `${dir}/e2e/${contracts ? "rpc.spec" : "server"}.ts`,
+      yield* workspace.template(
+        contracts ? "web/rpc.spec.ts" : "web/memory-server.ts",
+        values
+      )
+    );
 
     yield* workspace.tree("web/e2e", `${dir}/e2e`, values);
   }
@@ -157,6 +193,7 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
         clean,
         build: `${clean} && tsrs -b --force && bun run bundle.ts`,
         dev: "turbo watch build --filter=.",
+        start: entry ? `RPC_PUBLIC_DIR=dist/public bun ${entry}` : undefined,
         typecheck: `tsrs --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsrs -p tsconfig.test.json${e2e ? " && tsrs -p e2e" : ""}`,
         test: "strict-vitest",
         e2e: e2e

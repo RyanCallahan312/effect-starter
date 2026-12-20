@@ -1,33 +1,48 @@
-import { NotesApi } from "{{contracts}}";
-import { Effect, Layer } from "effect";
-import { FetchHttpClient } from "effect/http";
-import { RpcClient, RpcSerialization } from "effect/rpc";
+import { Client, rpcClient } from "{{contracts}}";
+import { Effect, Layer, Schema } from "effect";
+import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
 import { Msg, Sync } from "#model";
-import { identity } from "#session";
+import { Approval, checkResponse } from "#session";
 
-const protocol = RpcClient.layerProtocolHttp({ url: "/rpc" }).pipe(
-  Layer.provide(RpcSerialization.layerNdjson)
-);
+const Identity = Schema.Struct({
+  ...Approval.fields,
+  session: Schema.RedactedFromValue(Schema.NonEmptyString),
+});
 
-// Invariant: the server rechecks the HttpOnly session and approval at mutation time.
 export const transport = Sync.toLayer(
   Effect.gen(function* transport() {
-    const authorize = yield* identity;
-    const api = yield* RpcClient.make(NotesApi);
+    const http = yield* HttpClient.HttpClient;
 
     return ({ notes, revision }) =>
       Effect.gen(function* send() {
-        if (!(yield* authorize)) {
+        const identity = yield* http
+          .get("/api/identity", {
+            headers: { "x-rpc-client": "web" },
+          })
+          .pipe(
+            Effect.flatMap(HttpClientResponse.filterStatusOk),
+            Effect.flatMap(HttpClientResponse.schemaBodyJson(Identity))
+          );
+
+        if (!(yield* checkResponse(Effect.succeed(identity)))) {
           return Msg.SyncFailed();
         }
 
-        yield* api.SyncNotes({ notes });
+        yield* Client.use((api) => api.SyncNotes({ notes })).pipe(
+          Effect.provide(rpcClient("/rpc", identity.session))
+        );
 
         return Msg.Synced({ revision });
       }).pipe(
+        Effect.provideService(FetchHttpClient.RequestInit, {
+          credentials: "same-origin",
+          cache: "no-store",
+          redirect: "error",
+          mode: "same-origin",
+        }),
         Effect.timeout("10 seconds"),
         Effect.orElseSucceed(() => Msg.SyncFailed())
       );
   })
-).pipe(Layer.provide(protocol), Layer.provide(FetchHttpClient.layer));
+).pipe(Layer.provide(FetchHttpClient.layer));

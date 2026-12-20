@@ -1,6 +1,6 @@
 # Effect starter
 
-A Bun and Turborepo Effect workspace with `apps/*` and `packages/*` layout, shared Effect test utilities in [packages/testing](packages/testing/) (`@starter/testing`), and Turborepo generators (`bun run gen`) for packages, vertical slices, deployment tooling, secret management, mutation testing, and oracle verification.
+A Bun and Turborepo Effect workspace with `apps/*` and `packages/*` layout, shared Effect test utilities in [packages/testing](packages/testing/) (`@starter/testing`), and Turborepo generators (`bun run gen`) for workspace packages, browser apps, vertical slices, SQLite and artifact storage, RPC servers, CLI clients, MCP servers, deployment tooling, secret management, mutation testing, and oracle verification.
 
 ## Starting a project
 
@@ -54,9 +54,37 @@ Run a command in the first column for prompts, or supply its answers in order wi
 
 Choose a package kind with `bun run gen package`:
 
-- Set the optional fourth argument to group libraries: `bun run gen package --args accounts library "Account management." shared` creates `packages/shared/accounts` and registers `packages/shared/*`. Use the slug or full directory in subsequent slice, env and oracle commands.
+- Set the optional fourth argument to group libraries: `bun run gen package --args accounts library "Account management." shared` creates `packages/shared/accounts` and registers `packages/shared/*`.
 - **`library`** creates `packages/<name>` with pure `effect`, no ambient platform types (`types: []`), and a public `src/index.ts`. It uses `catalog:effect` in both `peerDependencies` and `devDependencies` to share the consumer's Effect runtime.
 - **`app`** creates a private Bun app in `apps/<name>` with Turbo `tags: ["app"]`, `effect`, and `@effect/platform-bun`. Its `start` script runs `src/main.ts`, which provides Bun services and runs the program defined in the side-effect-free `src/index.ts`.
+
+### Web, backend, and connected clients
+
+| Command | Non-interactive example | Result |
+| --- | --- | --- |
+| `bun run gen sqlite` | `bun run gen sqlite --args storage "Storage"` | Add a SQLite library in `packages/storage` (optional third argument: group) with `#sqlite` Bun/Node drivers and `catalog:effect` driver pins. |
+| `bun run gen artifact-store` | `bun run gen artifact-store --args packages/storage` | Add private artifact staging and storage modules plus their exports to an existing library. |
+| `bun run gen rpc-app` | `bun run gen rpc-app --args api "Local API"` | Add `apps/api` and, when `contractsDir` is blank, `packages/api-contracts`; pass an existing library directory to reuse its contracts. |
+| `bun run gen cli` | `bun run gen cli --args command "Command client" packages/api-contracts` | Add an RPC command line client in `apps/command` against the contracts library. |
+| `bun run gen mcp` | `bun run gen mcp --args bridge "Local tools" packages/api-contracts` | Add a local stdio MCP server in `apps/bridge` against the contracts library. |
+| `bun run gen web` | `bun run gen web --args desk "Local notebook." true packages/api-contracts` | Add an Effect UI browser app in `apps/desk`. `e2e` defaults to `true` and includes Playwright; `contractsDir` links an existing RPC contracts library or stays blank for the in-memory transport. |
+
+### Connected RPC, CLI, MCP, and web apps
+
+Run these generators in order to share one contracts library:
+
+```sh
+bun run gen rpc-app --args api "Local API"
+bun run gen cli --args command "Command client" packages/api-contracts
+bun run gen mcp --args bridge "Local tools" packages/api-contracts
+bun run gen web --args desk "Local notebook." true packages/api-contracts
+```
+
+Run `bun install` and `bun run build` at the root. Set `RPC_TOKEN` to a non-empty value in the server environment, then run `bun run --cwd apps/<name> start` (replace `<name>` with `desk`). This starts the matching RPC server and serves `dist/public` on the same origin. Open the printed loopback URL (`http://127.0.0.1:3000` by default). CLI and MCP clients use the same `RPC_TOKEN` and `RPC_PORT`. The browser requests a short-lived session instead. Notes are saved locally and synced to the server's in-memory board; restarting the server clears its copy.
+
+With `e2e` enabled, install Chromium once using `bun run --cwd apps/<name> playwright install chromium`. Run the generated `e2e` script at the root. It builds and typechecks each participating app, then runs Playwright with an isolated server on a system-assigned port. No running server or token is needed for the tests.
+
+For grouped libraries, `bun run gen sqlite --args storage "Storage" data` creates `packages/data/storage`. Use an unambiguous slug or a full library path for `artifact-store` and `contractsDir`, including `packages/<group>/<name>`. `slice`, `env`, and `oracles` also accept app paths.
 
 ### Opt-in Add-ons
 
@@ -67,7 +95,7 @@ Choose a package kind with `bun run gen package`:
 | `bun run gen mutation` | `bun run gen mutation --args 90` | Add `@systemfsoftware/stryker-js`, `mutant-cafe`, MCP server config, and Bun patches with a break threshold from 0 to 100 (default 90). |
 | `bun run gen oracles` | `bun run gen oracles --args accounts` | Add `@tanstack/oracles` tooling, skills, and package oracle config. |
 
-Run `bun install` after adding dependencies with `infra`, `env`, `mutation`, or `oracles`, and after adding a workspace package. The generators use the installed `@turbo/gen` CLI.
+Run `bun install` at the root after adding workspace packages or dependencies. The generators use the installed `@turbo/gen` CLI.
 
 ### Secrets and deployment
 

@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { addNote, expect, test } from "./fixture.ts";
 
 const Identity = Schema.Struct({
+  {{sessionField}}
   approvedAt: Schema.Int,
   expiresAt: Schema.Int,
 });
@@ -114,12 +115,12 @@ test("switches between drawer and docked navigation across the 960px breakpoint"
   await expect(navigation).toHaveCount(0);
 });
 
-test("serves identity without secrets to a same-origin GET", async ({
+test("serves only the browser identity to a same-origin GET", async ({
   request,
   server,
 }) => {
   const response = await request.get(identityUrl(server.origin), {
-    headers: { "Sec-Fetch-Site": "same-origin" },
+    headers: { "Sec-Fetch-Site": "same-origin", "x-rpc-client": "web" },
   });
 
   expect(response.status()).toBe(200);
@@ -149,7 +150,10 @@ test("rejects identity requests without same-origin metadata, origin, or host", 
 
   const responses = await Promise.all(
     forbiddenHeaders.map(
-      async (headers) => await request.get(identityUrl(origin), { headers })
+      async (headers) =>
+        await request.get(identityUrl(origin), {
+          headers: { ...headers, "x-rpc-client": "web" },
+        })
     )
   );
 
@@ -159,7 +163,7 @@ test("rejects identity requests without same-origin metadata, origin, or host", 
   }
 
   const wrongMethod = await request.post(identityUrl(origin), {
-    headers: { "Sec-Fetch-Site": "same-origin" },
+    headers: { "Sec-Fetch-Site": "same-origin", "x-rpc-client": "web" },
   });
 
   expect(wrongMethod.status()).toBe(405);

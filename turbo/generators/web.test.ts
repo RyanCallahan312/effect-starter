@@ -99,43 +99,39 @@ test("web defaults to app-owned Playwright without a root workspace dependency",
   repo.boundaries();
 });
 
-test("web typechecks and bundles a nested workspace RPC contract through its public entry", async () => {
-  const repo = await fixture(makeTestDir("gen-"));
-  const library = "packages/shared/notes-api";
-  repo.seedPackage("notes-api", "library", "Notes.", "shared");
-  repo.write(
-    `${library}/src/index.ts`,
-    `import { Schema } from "effect";
-import { Rpc, RpcGroup } from "effect/rpc";
+for (const library of ["packages/api-contracts", "packages/shared/notes"]) {
+  test(`web builds against rpc-app through ${library}`, async () => {
+    const repo = await fixture(makeTestDir("gen-"));
 
-export const NotesApi = RpcGroup.make(Rpc.make("SyncNotes",{
-  payload:{notes:Schema.Array(Schema.Struct({title:Schema.String,pinned:Schema.Boolean}))},
-  success:Schema.Void
-}));`
-  );
-  repo.seedAction("web", {
-    name: "desk",
-    description: "Remote notes.",
-    e2e: "false",
-    contractsDir: library,
+    if (library === "packages/api-contracts") {
+      repo.generate("rpc-app", "api", "Local API.");
+    } else {
+      repo.seedPackage("notes", "library", "Notes.", "shared");
+      repo.generate("rpc-app", "api", "Local API.", library);
+    }
+
+    repo.generate("web", "desk", "Remote notes.", "false", library);
+    const { name } = repo.pkg(library);
+    assert.equal(repo.pkg(dir).dependencies?.[name], "workspace:*");
+    repo.linkTestingPackage(dir);
+    symlinkSync(
+      repo.file(library),
+      repo.file(`${dir}/node_modules/${name}`),
+      "junction"
+    );
+    repo.run("tsrs", "-b", library);
+    repo.run("--silent", "--cwd", dir, "typecheck");
+    repo.run("--silent", "--cwd", dir, "build");
+    repo.clean(dir);
+    repo.run("--silent", "workspace:sync:check");
+    repo.boundaries();
   });
-  const { name } = repo.pkg(library);
-  assert.equal(repo.pkg(dir).dependencies?.[name], "workspace:*");
-  repo.linkTestingPackage(dir);
-  symlinkSync(
-    repo.file(library),
-    repo.file(`${dir}/node_modules/${name}`),
-    "junction"
-  );
-  repo.run("tsrs", "-b", library);
-  repo.run("--silent", "--cwd", dir, "build");
-  repo.clean(dir);
-  repo.boundaries();
-});
+}
 
 test("web rejects invalid modes, names and non-library targets before writes", async () => {
   const repo = await fixture(makeTestDir("gen-"));
   repo.seedPackage("another", "app", "Another app.");
+  repo.seedPackage("plain", "library", "No RPC server.");
   const fields = { name: "desk", description: "Desk." };
 
   for (const invalid of [
@@ -143,6 +139,7 @@ test("web rejects invalid modes, names and non-library targets before writes", a
     { name: "tooling" },
     { e2e: "yes" },
     { contractsDir: "another" },
+    { contractsDir: "plain" },
     { contractsDir: "packages/testing" },
   ]) {
     repo.rejectUnchanged(

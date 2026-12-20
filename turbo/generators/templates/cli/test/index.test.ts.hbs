@@ -12,6 +12,8 @@ import { CliFailure, runWith } from "../src/index.ts";
 const TestClient = Layer.effect(Client, RpcTest.makeClient(Api)).pipe(
   Layer.provide(
     Api.toLayer({
+      SyncNotes: () => Effect.void,
+      GetNotes: () => Effect.succeed([]),
       GetItem: ({ key }) =>
         key === "first"
           ? Effect.succeed({ key, title: "Initial" })

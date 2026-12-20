@@ -3,8 +3,10 @@ import * as BunSocket from "@effect/platform-bun/BunSocket";
 import { Api, Client, Missing, settings } from "{{contractsPackage}}";
 import type { Success } from "{{contractsPackage}}";
 import {
+  Config,
   Console,
   Context,
+  DateTime,
   Effect,
   Layer,
   Redacted,
@@ -18,17 +20,22 @@ import {
   HttpServer,
   HttpServerRequest,
   HttpServerResponse,
+  HttpStaticServer,
 } from "effect/http";
 import { RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
 
 const handlers = Api.toLayer(
   Effect.gen(function* makeHandlers() {
+    const saved = yield* Ref.make<Success<"GetNotes">>([]);
+
     const current = yield* Ref.make<Success<"GetItem">>({
       key: "first",
       title: "Welcome",
     });
 
     return {
+      SyncNotes: ({ notes }) => Ref.set(saved, notes),
+      GetNotes: () => Ref.get(saved),
       GetItem: ({ key }) =>
         Ref.get(current).pipe(
           Effect.filterOrFail(
@@ -52,7 +59,8 @@ const handlers = Api.toLayer(
 
 const encoder = new TextEncoder();
 const sameSite = Schema.is(Schema.Literal("same-origin"));
-const denied = HttpServerResponse.empty({ status: 403 });
+const noStore = { "cache-control": "no-store" };
+const denied = HttpServerResponse.empty({ status: 403, headers: noStore });
 
 const routes = (token: Redacted.Redacted) =>
   HttpRouter.use((router) =>
@@ -63,8 +71,22 @@ const routes = (token: Redacted.Redacted) =>
       const host = origin.slice("http://".length);
       const expected = encoder.encode(`Bearer ${Redacted.value(token)}`);
       const random = yield* SecureRandom.SecureRandom;
-      const session = yield* random.uuidV4();
-      const browserKey = encoder.encode(`Bearer ${session}`);
+
+      const browser = yield* Effect.cachedWithTTL(
+        Effect.gen(function* issueSession() {
+          const approvedAt = yield* DateTime.now;
+          const expiresAt = DateTime.add(approvedAt, { hours: 1 });
+          const session = yield* random.uuidV4();
+
+          return {
+            session,
+            approvedAt: DateTime.toEpochMillis(approvedAt),
+            expiresAt: DateTime.toEpochMillis(expiresAt),
+          };
+        }),
+        "1 hour"
+      );
+
       const post = yield* RpcServer.toHttpEffect(Api);
       const upgrade = yield* RpcServer.toHttpEffectWebsocket(Api);
 
@@ -80,7 +102,10 @@ const routes = (token: Redacted.Redacted) =>
           local(req) &&
           (Mac.timingSafeEqual(expected, supplied) ||
             (sameSite(req.headers["sec-fetch-site"]) &&
-              Mac.timingSafeEqual(browserKey, supplied)))
+              Mac.timingSafeEqual(
+                encoder.encode(`Bearer ${(yield* browser).session}`),
+                supplied
+              )))
         );
       });
 
@@ -98,10 +123,17 @@ const routes = (token: Redacted.Redacted) =>
             return denied;
           }
 
-          return yield* HttpServerResponse.json(
-            { session },
-            { headers: { "cache-control": "no-store" } }
-          );
+          return yield* HttpServerResponse.json(yield* browser, {
+            headers: noStore,
+          });
+        })
+      );
+      yield* router.add(
+        "POST",
+        "/api/identity",
+        HttpServerResponse.empty({
+          status: 405,
+          headers: { ...noStore, allow: "GET" },
         })
       );
       yield* router.add(
@@ -127,8 +159,17 @@ const routes = (token: Redacted.Redacted) =>
     ])
   );
 
+const publicFiles = Layer.unwrap(
+  Config.String("RPC_PUBLIC_DIR").pipe(
+    Config.withDefault(""),
+    Effect.map((root) =>
+      root ? HttpStaticServer.layer({ root, cacheControl: "no-store" }) : Layer.empty
+    )
+  )
+);
+
 export const server = ({ port, token }: Effect.Success<typeof settings>) =>
-  HttpRouter.serve(routes(token), {
+  HttpRouter.serve(Layer.merge(routes(token), publicFiles), {
     disableLogger: true,
     disableListenLog: true,
   }).pipe(

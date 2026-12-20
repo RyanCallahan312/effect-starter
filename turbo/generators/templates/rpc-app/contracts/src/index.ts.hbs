@@ -12,7 +12,16 @@ export class Missing extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("Missing", { key: Key }) {}
 
+export const Notes = Schema.Array(
+  Schema.Struct({
+    title: Schema.NonEmptyString,
+    pinned: Schema.Boolean,
+  })
+);
+
 export const Api = RpcGroup.make(
+  Rpc.make("SyncNotes", { payload: { notes: Notes }, success: Schema.Void }),
+  Rpc.make("GetNotes", { success: Notes }),
   Rpc.make("GetItem", { payload: { key: Key }, success: Item, error: Missing }),
   Rpc.make("SetTitle", { payload: Item, success: Item, error: Missing }),
   Rpc.make("WatchEvents", { success: Item, stream: true })
@@ -46,11 +55,11 @@ export const settings = Config.all({
   token: Config.schema(Schema.Redacted(Schema.NonEmptyString), "RPC_TOKEN"),
 });
 
-export const httpClient = (port: number, token: Redacted.Redacted) =>
+export const rpcClient = (url: string, token: Redacted.Redacted) =>
   Client.layer.pipe(
     Layer.provide(
       RpcClient.layerProtocolHttp({
-        url: `http://127.0.0.1:${port}/rpc`,
+        url,
         transformClient: (client) =>
           HttpClient.mapRequest(client, HttpClientRequest.bearerToken(token)),
       }).pipe(
@@ -58,6 +67,9 @@ export const httpClient = (port: number, token: Redacted.Redacted) =>
       )
     )
   );
+
+export const httpClient = (port: number, token: Redacted.Redacted) =>
+  rpcClient(`http://127.0.0.1:${port}/rpc`, token);
 
 export const liveClient = Layer.unwrap(
   settings.pipe(Effect.map(({ port, token }) => httpClient(port, token)))

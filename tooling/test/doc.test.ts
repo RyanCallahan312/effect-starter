@@ -63,7 +63,13 @@ const decodeMise = Schema.decodeUnknownEffect(
   Schema.Struct({ tools: Schema.Struct({ bun: Schema.String }) })
 );
 
-const docs = ["README.md", "AGENTS.md", ".changeset/README.md"] as const;
+const generatorDocs = ["README.md", "AGENTS.md"] as const;
+const docs = [...generatorDocs, ".changeset/README.md"] as const;
+
+const namesIn = (text: string, pattern: RegExp) =>
+  new Set(
+    Array.from(text.matchAll(pattern), (match) => match.groups?.["name"])
+  );
 
 const readPackage = Effect.fn("DocContract.readPackage")(function* readPackage(
   file: string
@@ -211,6 +217,51 @@ layer(BunServices.layer, { excludeTestServices: true })(
                 `${doc} references "bun run ${script}", which is not in root scripts or node_modules/.bin`
               ).toBe(true);
             }
+          }
+        })
+    );
+
+    it.effect(
+      "every registered generator has a documented --args example in root docs",
+      () =>
+        Effect.gen(function* checkGeneratorExamples() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+
+          const config = yield* fs.readFileString(
+            path.join(root, "turbo/generators/config.ts")
+          );
+
+          const rootManifest = yield* readRootManifest();
+
+          const registered = namesIn(
+            config,
+            /\bregister\s*\(\s*"(?<name>[a-z][a-z0-9-]*)"\s*,/gu
+          );
+
+          expect(registered.has("init")).toBe(true);
+
+          if (
+            rootManifest.name !== "effect-starter" ||
+            rootManifest.devDependencies?.["@starter/tooling"] === undefined
+          ) {
+            registered.delete("init");
+          }
+
+          for (const doc of generatorDocs) {
+            const text = yield* fs
+              .stream(path.join(root, doc))
+              .pipe(Stream.decodeText(), Stream.mkString);
+
+            const documented = namesIn(
+              text,
+              /\bbun run gen (?<name>[\w-]+) --args [^\s`]/gu
+            );
+
+            expect(documented, `${doc}: generator examples`).toEqual(
+              registered
+            );
           }
         })
     );

@@ -51,10 +51,17 @@ const Manifest = Schema.Struct({
   imports: Schema.Record(Schema.String, Schema.Json),
 });
 
+type BackendTemplate =
+  | "sqlite"
+  | "rpc-app/contracts"
+  | "rpc-app/server"
+  | "cli"
+  | "mcp";
+
 const specialize = Effect.fn("Generator.specialize")(function* specialize(
   content: string,
   contractsPackage: string | undefined,
-  database: boolean
+  template: BackendTemplate
 ) {
   const value: unknown = yield* Schema.decodeEffect(
     Schema.fromJsonString(Schema.Json)
@@ -64,7 +71,7 @@ const specialize = Effect.fn("Generator.specialize")(function* specialize(
     return yield* failure("Invalid generated manifest");
   }
 
-  if (database) {
+  if (template === "sqlite") {
     return json({
       ...value,
       imports: {
@@ -83,6 +90,7 @@ const specialize = Effect.fn("Generator.specialize")(function* specialize(
 
   return json({
     ...value,
+    rpcContracts: template === "rpc-app/server" ? contractsPackage : undefined,
     dependencies:
       contractsPackage === undefined
         ? value.dependencies
@@ -93,7 +101,7 @@ const specialize = Effect.fn("Generator.specialize")(function* specialize(
 // Why: retain the package generator's validation, group handling, scripts and depth-aware configs in one plan.
 const scaffold = Effect.fn("Generator.scaffold")(function* scaffold(
   project: typeof Sqlite.Type,
-  template: "sqlite" | "rpc-app/contracts" | "rpc-app/server" | "cli" | "mcp",
+  template: BackendTemplate,
   contractsPackage?: string
 ) {
   const workspace = yield* Workspace;
@@ -123,7 +131,7 @@ const scaffold = Effect.fn("Generator.scaffold")(function* scaffold(
 
     const output =
       relative === "package.json" && Schema.is(Schema.String)(content)
-        ? yield* specialize(content, contractsPackage, template === "sqlite")
+        ? yield* specialize(content, contractsPackage, template)
         : content;
 
     yield* workspace.add(file, output);
@@ -297,6 +305,8 @@ const existingContracts = Effect.fn("Generator.existingContracts")(
       "Item",
       "Key",
       "Missing",
+      "Notes",
+      "rpcClient",
       "httpClient",
       "liveClient",
       "settings",

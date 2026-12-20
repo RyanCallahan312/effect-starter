@@ -17,6 +17,8 @@ const handlers = Api.toLayer(
     });
 
     return {
+      SyncNotes: () => Effect.void,
+      GetNotes: () => Effect.succeed([]),
       GetItem: ({ key }) =>
         blocked
           ? Effect.logInfo("MCP_TEST_BLOCKED").pipe(

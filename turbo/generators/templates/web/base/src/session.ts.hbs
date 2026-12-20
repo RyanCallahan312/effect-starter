@@ -1,7 +1,6 @@
 import { DateTime, Effect, Schema } from "effect";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
-const Approval = Schema.Struct({
+export const Approval = Schema.Struct({
   approvedAt: Schema.DateTimeUtcFromMillis,
   expiresAt: Schema.DateTimeUtcFromMillis,
 });
@@ -22,21 +21,4 @@ export const checkResponse = Effect.fn("Session.checkResponse")(
 
     return validAt(approval, completedAt);
   }
-);
-
-export const identity = HttpClient.HttpClient.pipe(
-  Effect.map((client) =>
-    checkResponse(
-      client.get("/api/identity").pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap(HttpClientResponse.schemaBodyJson(Approval)),
-        Effect.provideService(FetchHttpClient.RequestInit, {
-          credentials: "same-origin",
-          cache: "no-store",
-          redirect: "error",
-          mode: "same-origin",
-        })
-      )
-    )
-  )
 );

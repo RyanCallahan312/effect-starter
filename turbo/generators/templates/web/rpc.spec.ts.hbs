@@ -1,0 +1,47 @@
+import { Notes } from "{{contracts}}";
+import { Redacted, Schema } from "effect";
+
+import { addNote, expect, test } from "./fixture.ts";
+
+const decode = Schema.decodeSync(
+  Schema.fromJsonString(
+    Schema.Struct({
+      exit: Schema.Struct({ value: Notes }),
+    })
+  )
+);
+
+test("keeps a failed sync pending and retries against the live RPC server", async ({
+  page,
+  request,
+  server,
+}) => {
+  const read = async () => {
+    const response = await request.post(`${server.origin}/rpc`, {
+      headers: {
+        "content-type": "application/x-ndjson",
+        authorization: `Bearer ${Redacted.value(server.token)}`,
+      },
+      data: '{"_tag":"Request","id":"1","tag":"GetNotes","payload":null,"headers":[]}\n',
+    });
+
+    expect(response.ok()).toBe(true);
+
+    return decode(await response.text()).exit.value;
+  };
+
+  await page.goto(server.origin);
+  await page.route(
+    "**/api/identity",
+    async (route) => {
+      await route.fulfill({ json: {} });
+    },
+    { times: 1 }
+  );
+  await addNote(page, "Send to server");
+  await expect(page.locator("output")).toHaveText("Pending");
+  expect(await read()).toEqual([]);
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.locator("output")).toHaveText("Online");
+  expect(await read()).toEqual([{ title: "Send to server", pinned: false }]);
+});

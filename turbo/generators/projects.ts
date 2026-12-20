@@ -187,7 +187,7 @@ export const init = Effect.fn("Generator.init")(function* init(input: string) {
 
       const updated =
         doc === "AGENTS.md"
-          ? renamed.replace("`init`, `package`", "`package`")
+          ? renamed.replace(/^\| [^\n]*`bun run gen init --args [^\n]*\n/mu, "")
           : renamed;
 
       if (updated !== content) {

@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,30 +8,39 @@ import { createInterface } from "node:readline";
 
 import { expect, test as base } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { Schema } from "effect";
+import { Redacted, Schema } from "effect";
 
 export { expect } from "@playwright/test";
 
-const Ready = Schema.Struct({
-  port: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 })),
+const Server = Schema.Struct({
+  origin: Schema.String.check(
+    Schema.isPattern(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/u),
+    Schema.makeFilter((origin) => URL.canParse(origin) || "Invalid server URL")
+  ),
+  token: Schema.Redacted(Schema.NonEmptyString),
 });
-
-const decodeReady = Schema.decodeSync(Schema.fromJsonString(Ready));
 
 const serve = async (
   temp: string,
-  use: (server: { readonly origin: string }) => Promise<void>
+  use: (server: typeof Server.Type) => Promise<void>
 ) => {
   const publicDir = path.join(temp, "public");
   await cp(path.resolve(import.meta.dirname, "../dist/public"), publicDir, {
     recursive: true,
   });
 
+  const token = randomUUID();
+
   const child = spawn(
     "bun",
-    [path.join(import.meta.dirname, "server.ts"), publicDir],
+    [path.join(import.meta.dirname, "{{serverEntry}}"), publicDir],
     {
       cwd: temp,
+      env: {
+        RPC_TOKEN: token,
+        RPC_PORT: "0",
+        RPC_PUBLIC_DIR: publicDir,
+      },
       stdio: ["ignore", "pipe", "inherit"],
     }
   );
@@ -53,8 +63,9 @@ const serve = async (
       throw new Error("Missing server address");
     }
 
-    const { port } = decodeReady(first.value);
-    await use({ origin: `http://127.0.0.1:${port}` });
+    await use(
+      Schema.decodeSync(Server)({ origin: first.value, token: Redacted.make(token) })
+    );
   } finally {
     lines.close();
 
@@ -76,7 +87,7 @@ export const addNote = async (page: Page, title: string) => {
   await expect(page.locator(".card").filter({ hasText: title })).toBeVisible();
 };
 
-export const test = base.extend<{ server: { readonly origin: string } }>({
+export const test = base.extend<{ server: typeof Server.Type }>({
   page: async ({ page, server }, use) => {
     const errors: string[] = [];
     const unexpected: string[] = [];

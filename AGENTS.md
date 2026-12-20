@@ -18,12 +18,27 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 
 ### Generator and workspace commands
 
-Use `bun run gen` with the generator name; see [generator examples](README.md#generators).
+Use `bun run gen` with the generator name; see [generator examples](README.md#generators). Names use kebab-case, entities use PascalCase, and `--args` values follow the prompt order. Run `bun install` after adding a workspace package or generator dependencies. Optional group arguments on `package` (fourth argument) and `sqlite` (third argument) place libraries under `packages/<group>/<name>`. Use a library slug or full library directory for `contractsDir`.
 
-| Task | Generator |
+| Task | Non-interactive example |
 | --- | --- |
-| Initialize, create a workspace, add a capability | `init`, `package` (optional fourth argument after `--args` for the library group), `slice` |
-| Deployment, configuration and test add-ons | `infra`, `env`, `mutation`, `oracles` |
+| Initialize project identity and private workspace scopes | `bun run gen init --args my-app "@my-org" "An Effect application."` |
+| Create a library or Bun app | `bun run gen package --args accounts library "Account management."` |
+| Add a vertical Effect slice | `bun run gen slice --args accounts billing Invoice` |
+| Create a SQLite library | `bun run gen sqlite --args storage "Storage"` |
+| Add private artifact storage to a library | `bun run gen artifact-store --args packages/storage` |
+| Create an HTTP and WebSocket RPC server | `bun run gen rpc-app --args api "Local API"` |
+| Create an RPC command line client | `bun run gen cli --args command "Command client" packages/api-contracts` |
+| Create a local stdio MCP server | `bun run gen mcp --args bridge "Local tools" packages/api-contracts` |
+| Add an Effect UI browser app | `bun run gen web --args desk "Local notebook." true packages/api-contracts` |
+| Add an Alchemy Cloudflare deployment | `bun run gen infra --args my-app example.com my-profile proton-pass` |
+| Add Varlock and an Effect configuration boundary | `bun run gen env --args accounts env` |
+| Add Stryker mutation testing | `bun run gen mutation --args 90` |
+| Add `@tanstack/oracles` verification | `bun run gen oracles --args accounts` |
+
+Run `rpc-app` before `cli`, `mcp`, or connected `web`. The `api` example creates `packages/api-contracts`, shared by all three clients. Omit `contractsDir` on `web` for in-memory sync. After `bun install` and `bun run build`, set `RPC_TOKEN` and use the connected web app's `start` script to serve the UI and API together on `127.0.0.1` (`RPC_PORT` defaults to 3000). Keep the token server-side; the browser uses a same-origin session.
+
+For Playwright (`e2e` defaults to `true`), install Chromium with `bun run --cwd apps/<name> playwright install chromium`. The generated root `e2e` script runs each app's tests with an isolated server.
 
 - Run `bun run doctor` to check the Bun runtime and version pins.
 - After a toolchain upgrade, run `bun run toolchain:sync` and review the [installed version reference](.agents/skills/effect-ts/references/installed-version.md). Use `bun run toolchain:sync:check` to check derived pins without writing.

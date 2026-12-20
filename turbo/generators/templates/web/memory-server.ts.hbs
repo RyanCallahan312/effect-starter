@@ -2,8 +2,6 @@ import path from "node:path";
 
 import { DateTime } from "effect";
 
-{{rpcImport}}
-
 const HOST = "127.0.0.1";
 const WINDOW_MS = 60 * 60_000;
 const approvedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
@@ -82,8 +80,6 @@ const handle = (
     return error(403, "Forbidden");
   }
 
-  {{rpcRoute}}
-
   if (url.pathname === "/api/identity") {
     if (request.method !== "GET") {
       return error(405, "Method Not Allowed", "GET");
@@ -114,4 +110,4 @@ const server = Bun.serve({
 
 origin = `http://${HOST}:${server.port}`;
 
-console.log(JSON.stringify({ port: server.port }));
+console.log(origin);
