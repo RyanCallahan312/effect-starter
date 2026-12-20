@@ -8,7 +8,7 @@ below from the repository root, not from this reference directory.
 - Installed and locked: `effect@4.2.1`, `@effect/vitest@4.2.1`, `@effect/platform-bun@4.2.1`.
 - The root installs `@effect/platform-bun` for Bun apps and scripts. Declare it
   in apps that import it; keep pure libraries dependent on `effect` alone.
-- Runtime and test runner: `bun@1.4.5` and `vitest@5.1.2`.
+- Runtime and test runner: `bun@1.5.0` and `vitest@5.1.2`.
 - Lint, parse, and format: `oxlint@1.97.0`, `oxlint-tsgolint@7.0.2009`,
   `@rc312/oxlint-rules@0.4.0`, `oxc-parser@0.150.0`, `ultracite@8.3.2`, and `oxfmt@0.82.0`.
 - The Effect peer in `packages/testing/package.json` uses `catalog:effect`.
