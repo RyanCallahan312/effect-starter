@@ -8,7 +8,7 @@ Contents: [Server](#choose-a-server) · [Client](#choose-a-client) · [Rules](#r
   routes or `HttpApi` from `effect/http-api` for schema-defined endpoints,
   typed clients and OpenAPI. Compose routes with `HttpRouter.serve`, provide
   `BunHttpServer.layer({ port })` from `@effect/platform-bun`, and launch
-  the server layer at the app entrypoint. (`@effect/platform-bun@4.2.1` defaults
+  the server layer at the app entrypoint. (`@effect/platform-bun@4.2.2` defaults
   to `idleTimeout: 0`, disabling the idle timeout. For public servers, set an
   explicit `idleTimeout` or use a proxy that enforces one.)
 - **Cloudflare Workers:** build the handler once, then export its `handler`

@@ -64,20 +64,24 @@ interface OracleModules {
     pkg: string,
     entries: Map<string, string[]>
   ) => { ownsAny: (source: string) => boolean };
-  readOwns: (
-    ts: OracleCompiler,
+  declarationsOf: (
     filePath: string,
-    text: string
+    text: string,
+    ts: OracleCompiler
   ) => {
     entries: string[];
     problem?: string;
   };
 }
 
-const isAnalysis = Schema.is(
+const isDeclarations = Schema.is(
   Schema.Struct({
     cliTypeScript: Schema.declare((value): value is () => OracleCompiler =>
       Predicate.isFunction(value)
+    ),
+    declarationsOf: Schema.declare(
+      (value): value is OracleModules["declarationsOf"] =>
+        Predicate.isFunction(value)
     ),
   })
 );
@@ -87,9 +91,6 @@ const isOwners = Schema.is(
     ownership: Schema.declare((value): value is OracleModules["ownership"] =>
       Predicate.isFunction(value)
     ),
-    readOwns: Schema.declare((value): value is OracleModules["readOwns"] =>
-      Predicate.isFunction(value)
-    ),
   })
 );
 
@@ -97,17 +98,17 @@ const loadOracleModules = (manifest: string): OracleModules => {
   // Match oracle-gaps without executing test modules or treating assertions as declarations.
   const fromOracle = createRequire(manifest);
 
-  const analysis: unknown = fromOracle("./oracle-gaps/analysis.mjs");
+  const declarations: unknown = fromOracle("./oracle-gaps/declarations.mjs");
   const owners: unknown = fromOracle("./oracle-gaps/owners.mjs");
 
-  if (!(isAnalysis(analysis) && isOwners(owners))) {
+  if (!(isDeclarations(declarations) && isOwners(owners))) {
     throw new Error("Unsupported @tanstack/oracles compiler API");
   }
 
   return {
-    compiler: analysis.cliTypeScript(),
+    compiler: declarations.cliTypeScript(),
     ownership: owners.ownership,
-    readOwns: owners.readOwns,
+    declarationsOf: declarations.declarationsOf,
   };
 };
 
@@ -229,7 +230,7 @@ const analyze = (
   daemon: boolean
 ) => {
   const modules = loadOracleModules(manifest);
-  const { compiler, readOwns } = modules;
+  const { compiler, declarationsOf } = modules;
   const changed = new Set(files.map(slash));
 
   const packages = new Map<string, Map<string, string[]>>();
@@ -245,7 +246,7 @@ const analyze = (
       continue;
     }
 
-    const result = readOwns(compiler, file, text);
+    const result = declarationsOf(file, text, compiler);
 
     if (result.problem !== undefined) {
       throw new Error(`${file}: ${result.problem}`);

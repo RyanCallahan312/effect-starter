@@ -4,7 +4,7 @@ Contents: [Component and host](#component-and-host) · [Kit chooser](#kit-choose
 
 ## Component and host
 
-These 4.2.1 APIs are experimental. The integrated workspace permits them via
+These 4.2.2 APIs are experimental. The integrated workspace permits them via
 `"allowedExperimentalApis": ["effect/ui"]` in the Effect plugin in
 `tsconfig.base.json`. The unstable API setting alone does not cover them.
 
@@ -94,7 +94,7 @@ Read the part anatomy, event schemas, focus and keyboard behavior in the
 installed module. Check its export in `index.ts`; task names are not always
 component names.
 
-| Task | 4.2.1 primitive and decision |
+| Task | 4.2.2 primitive and decision |
 | --- | --- |
 | Invoke an action | `Button` with a message in `onPress` |
 | Edit in a modal / confirm a destructive action | `Dialog` / `AlertDialog` |
@@ -110,7 +110,7 @@ component names.
 | Roving focus among actions | `Toolbar` |
 | Navigation | `NavigationLinks` for links, `NavigationMenu` for richer panels |
 
-Two 4.2.1 traps:
+Two 4.2.2 traps:
 
 - `Button` throws at render if the projected element has a raw `onClick`
   (including a chained click handler) alongside `onPress`. Use one press

@@ -27,7 +27,7 @@ Run `init` once, before adding packages. It sets the root name, testing and tool
 
 ## Toolchain and workspace maintenance
 
-The root manifest pins `bun@1.5.0`, `tsrs@7.1.0`, `@effect/tsgo@0.79.0` and `effect@4.2.1`. In each new worktree review `mise.toml`, run `mise trust` and `mise install`, then `bun install --frozen-lockfile` and `bun run doctor`. Installation runs `bun run prepare` to patch `tsrs` with Effect diagnostics. `bun run dev` uses `turbo watch build` for Windows-compatible recompilation.
+The root manifest pins `bun@1.5.0`, `tsrs@7.1.0`, `@effect/tsgo@0.79.0` and `effect@4.2.2`. In each new worktree review `mise.toml`, run `mise trust` and `mise install`, then `bun install --frozen-lockfile` and `bun run doctor`. Installation runs `bun run prepare` to patch `tsrs` with Effect diagnostics. `bun run dev` uses `turbo watch build` for Windows-compatible recompilation.
 
 - Change Bun in `packageManager` or update compiler and Effect catalogs, then run `bun run toolchain:sync`, `bun install` and `bun run toolchain:sync:check`. Review the skill’s installed version reference alongside pin changes.
 - Register directories in root `workspaces`. `bun run workspace:sync` derives sorted project references and Turbo clean/build edges from workspace manifests. `bun run workspace:sync:check` rejects drift. Generators stage the same updates. After parallel changes, one integrator should sync and regenerate `bun.lock` once.

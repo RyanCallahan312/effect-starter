@@ -50,7 +50,7 @@ const playwright = Effect.fn("Generator.playwright")(function* playwright(
       ...root,
       catalogs: {
         ...root.catalogs,
-        testing: { "@playwright/test": "1.64.1", ...testing },
+        testing: { "@playwright/test": "1.66.1", ...testing },
       },
       scripts: {
         ...root.scripts,

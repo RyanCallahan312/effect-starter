@@ -40,8 +40,8 @@ const Adapter = Schema.Struct({
 });
 
 const drivers = {
-  "@effect/sql-sqlite-bun": "4.2.1",
-  "@effect/sql-sqlite-node": "4.2.1",
+  "@effect/sql-sqlite-bun": "4.2.2",
+  "@effect/sql-sqlite-node": "4.2.2",
 };
 
 const platform = { "@effect/platform-bun": "catalog:effect" };

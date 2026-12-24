@@ -285,7 +285,7 @@ const Infra = Schema.Struct({
 const infrastructure = {
   alchemy: "2.0.0-beta.88",
   "@alchemy.run/cloudflare": "2.0.0-beta.88",
-  "@distilled.cloud/cloudflare": "1.0.0-rc.23",
+  "@distilled.cloud/cloudflare": "1.0.0-rc.25",
 };
 
 const infraScripts = () => {
@@ -453,7 +453,7 @@ const mutationCatalog = {
   "@systemfsoftware/stryker-js": "23.3.0",
   "@systemfsoftware/stryker-js-typescript-checker": "10.0.4",
   "@systemfsoftware/stryker-js-vitest-runner": "10.2.0",
-  "mutant-cafe": "0.2.0",
+  "mutant-cafe": "0.3.1",
 } as const;
 
 const mutationPatches = {
@@ -463,7 +463,7 @@ const mutationPatches = {
     "patches/@systemfsoftware%2Fstryker-js-typescript-checker@10.0.4.patch",
   "@systemfsoftware/stryker-js-vitest-runner@10.2.0":
     "patches/@systemfsoftware%2Fstryker-js-vitest-runner@10.2.0.patch",
-  "mutant-cafe@0.2.0": "patches/mutant-cafe@0.2.0.patch",
+  "mutant-cafe@0.3.1": "patches/mutant-cafe@0.3.1.patch",
 } as const;
 
 const mutationScripts = {
@@ -577,9 +577,9 @@ const Oracles = Schema.Struct({
 });
 
 const oracleCatalog = {
-  "@tanstack/oracles": "0.0.7",
+  "@tanstack/oracles": "0.0.9",
   esbuild: "0.28.2",
-  "fast-check": "4.11.0",
+  "fast-check": "4.11.1",
 };
 
 const oracleRootFiles = [

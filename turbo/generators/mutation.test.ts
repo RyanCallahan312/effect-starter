@@ -132,7 +132,7 @@ describe("offline Turborepo generators", () => {
       "@systemfsoftware/stryker-js": "23.3.0",
       "@systemfsoftware/stryker-js-typescript-checker": "10.0.4",
       "@systemfsoftware/stryker-js-vitest-runner": "10.2.0",
-      "mutant-cafe": "0.2.0",
+      "mutant-cafe": "0.3.1",
     };
 
     const expectedPatches: Record<string, string> = {};
@@ -239,7 +239,7 @@ describe("offline Turborepo generators", () => {
       "other-pkg@1.0.0": "patches/other-pkg@1.0.0.patch",
     };
 
-    const testing = { "mutant-cafe": "0.2.0", custom: "1.0.0" };
+    const testing = { "mutant-cafe": "0.3.1", custom: "1.0.0" };
 
     const scripts = {
       "mutate:ci":

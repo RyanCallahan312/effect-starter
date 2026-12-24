@@ -64,8 +64,8 @@ describe("offline Turborepo generators", () => {
     const rootPkg = repo.pkg();
 
     const versions = {
-      "@tanstack/oracles": "0.0.7",
-      "fast-check": "4.11.0",
+      "@tanstack/oracles": "0.0.9",
+      "fast-check": "4.11.1",
       esbuild: "0.28.2",
     };
 

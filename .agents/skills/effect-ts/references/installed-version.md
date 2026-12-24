@@ -3,7 +3,7 @@
 Read this before version-sensitive work or adapting beta examples. Resolve paths
 below from the repository root, not from this reference directory.
 
-## Effect 4.2.1 Export-Path Map
+## Effect 4.2.2 Export-Path Map
 
 | Need | Public import |
 | --- | --- |
@@ -20,14 +20,14 @@ below from the repository root, not from this reference directory.
 
 ## Verify the Target
 
-- Installed and locked: `effect@4.2.1`, `@effect/vitest@4.2.1`, `@effect/platform-bun@4.2.1`.
+- Installed and locked: `effect@4.2.2`, `@effect/vitest@4.2.2`, `@effect/platform-bun@4.2.2`.
 - The root installs `@effect/platform-bun` for Bun apps and scripts. Declare it
   in apps that import it; keep pure libraries dependent on `effect` alone.
 - Runtime and test runner: `bun@1.5.0` and `vitest@5.1.2`.
-- Lint, parse, and format: `oxlint@1.97.0` (type-aware via `tsrs-lint` from `tsrs@7.1.0`),
-  `@rc312/oxlint-rules@0.4.0`, `oxc-parser@0.150.0`, `ultracite@8.3.2`, and `oxfmt@0.82.0`.
+- Lint, parse, and format: `oxlint@1.99.0` (type-aware via `tsrs-lint` from `tsrs@7.1.0`),
+  `@rc312/oxlint-rules@0.4.0`, `oxc-parser@0.164.0`, `ultracite@8.4.1`, and `oxfmt@0.84.0`.
 - The Effect peer in `packages/testing/package.json` uses `catalog:effect`.
-  The root `package.json` pins it to exactly `4.2.1`.
+  The root `package.json` pins it to exactly `4.2.2`.
 - Source root: `node_modules/effect/src/`.
 - Documentation index: installed `effect/AGENTS.md`; examples: `effect/ai-docs/src/`.
 - Public exports: installed `effect/package.json`; declarations: `effect/dist/`.
@@ -43,7 +43,7 @@ Follow the [source priority](../SKILL.md#source-rule): package guidance can be s
 
 ## Replace Beta-Era Names
 
-| Earlier API names | Installed 4.2.1 equivalents |
+| Earlier API names | Installed 4.2.2 equivalents |
 | --- | --- |
 | Schema.TaggedErrorClass | `Schema.TaggedError<Self, { readonly brand: unique symbol }>()("Tag", fields)` |
 | SchemaTransformation.transformOrFail | `SchemaTransformation.transformEffect` |

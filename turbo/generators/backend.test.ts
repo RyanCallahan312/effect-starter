@@ -147,8 +147,8 @@ describe("backend generators", () => {
     }
 
     assert.partialDeepStrictEqual(repo.pkg().catalogs?.["effect"], {
-      "@effect/sql-sqlite-bun": "4.2.1",
-      "@effect/sql-sqlite-node": "4.2.1",
+      "@effect/sql-sqlite-bun": "4.2.2",
+      "@effect/sql-sqlite-node": "4.2.2",
     });
     assert.deepEqual(repo.pkg(db).imports?.["#sqlite"], {
       bun: "@effect/sql-sqlite-bun/SqliteClient",

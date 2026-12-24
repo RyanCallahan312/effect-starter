@@ -54,8 +54,8 @@
   "packageManager": "bun@1.5.0",
   "catalogs": {
     "effect": {
-      "@effect/platform-bun": "4.2.1",
-      "effect": "4.2.1"
+      "@effect/platform-bun": "4.2.2",
+      "effect": "4.2.2"
     },
     "typescript": {
       "@effect/tsgo": "0.79.0",
@@ -64,20 +64,20 @@
     },
     "quality": {
       "@rc312/oxlint-rules": "0.4.0",
-      "oxc-parser": "0.150.0",
-      "oxfmt": "0.82.0",
-      "oxlint": "1.97.0",
-      "ultracite": "8.3.2"
+      "oxc-parser": "0.164.0",
+      "oxfmt": "0.84.0",
+      "oxlint": "1.99.0",
+      "ultracite": "8.4.1"
     },
     "tooling": {
-      "@changesets/cli": "3.0.3",
-      "@tanstack/intent": "0.0.41",
-      "@turbo/gen": "2.11.14",
-      "turbo": "2.11.14",
+      "@changesets/cli": "3.2.0",
+      "@tanstack/intent": "0.5.7",
+      "@turbo/gen": "2.11.17",
+      "turbo": "2.11.17",
       "@starter/tooling": "workspace:*"
     },
     "testing": {
-      "@effect/vitest": "4.2.1",
+      "@effect/vitest": "4.2.2",
       "vitest": "5.1.2"
     }
   },
