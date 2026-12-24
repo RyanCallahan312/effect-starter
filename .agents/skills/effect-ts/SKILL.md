@@ -44,7 +44,8 @@ change crosses concerns.
 | Sorting, instant cutoffs, uniqueness, indexes and random selection | [Collections, order and time](./references/collections-order-time.md) |
 | Schemas, brands, variants, errors, codecs, recursion, evolution | [Schema](./references/schema-advanced.md) |
 | Services, `make` factories, Layers, colocation, `Effect.fn`, scoped workers | [Services and Layers](./references/services-layers.md) |
-| Workspace boundaries, slice layout, shared records, dependency direction | [Architecture](./references/architecture.md) |
+| Workspace boundaries, slice layout, generators, dependency direction | [Architecture](./references/architecture.md) |
+| Graduation ladder, subdomains, guarded records, ports and pattern glossary | [Domain and Slice Design](./references/domain-design.md) |
 | Environment or runtime configuration, `ConfigProvider` | [Config](./references/config.md) |
 | Retry, repeat, polling, backoff, jitter, timeout policy | [Scheduling](./references/scheduling.md) |
 | TTL caches, memoization, concurrent dedupe, request batching | [Caching](./references/caching.md) |

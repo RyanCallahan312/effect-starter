@@ -311,6 +311,7 @@ describe("offline Turborepo generators", () => {
         ...builds,
       ]);
       assert.deepEqual(seededTurbo.tasks["test:contracts"].dependsOn, [
+        "test:inputs",
         "@my-org/testing#build",
       ]);
       assert.deepEqual(seededRoot.tasks["//#lint"].dependsOn, builds);

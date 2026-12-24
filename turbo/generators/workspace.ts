@@ -479,3 +479,38 @@ export class Workspace extends Context.Service<
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }
+
+export const installTestingReference = Effect.fn(
+  "Generator.installTestingReference"
+)(function* installTestingReference(
+  name: "oracles-and-mutation" | "web-and-e2e",
+  routerRow: string,
+  values?: Readonly<Record<string, string>>
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const workspace = yield* Workspace;
+  const reference = `.agents/skills/testing/references/${name}.md`;
+
+  if (!(yield* fs.exists(reference))) {
+    yield* workspace.add(
+      reference,
+      yield* workspace.template(`testing/${name}.md`, values)
+    );
+  }
+
+  const skill = ".agents/skills/testing/SKILL.md";
+
+  if (yield* fs.exists(skill)) {
+    const current = yield* workspace.readText(skill);
+
+    if (!current.includes(`./references/${name}.md`)) {
+      const marker = "\nSee the [shared harness]";
+
+      const updated = current.includes(marker)
+        ? current.replace(marker, `${routerRow}\n${marker}`)
+        : `${current.trimEnd()}\n${routerRow}\n`;
+
+      yield* workspace.update(skill, updated);
+    }
+  }
+});

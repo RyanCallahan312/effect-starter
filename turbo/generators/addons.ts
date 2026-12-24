@@ -5,6 +5,7 @@ import {
   ensure,
   failure,
   insertFirst,
+  installTestingReference,
   json,
   PackageDependencies,
   packageTarget,
@@ -489,6 +490,9 @@ const McpConfig = Schema.Struct({
   mcpServers: Schema.optional(Schema.Record(Schema.String, Schema.Unknown)),
 });
 
+const oraclesMutationRouterRow =
+  "| Stateful domain laws, AST/concurrency mutation, exported Effect contracts | `@tanstack/oracles`, `stryker-js-effect`, `mutant-cafe` | [Oracles and mutation](./references/oracles-and-mutation.md) |";
+
 export const mutation = Effect.fn("Generator.mutation")(function* mutation(
   input: string
 ) {
@@ -509,9 +513,13 @@ export const mutation = Effect.fn("Generator.mutation")(function* mutation(
   }
 
   yield* workspace.tree("mutation", ".", args);
+  yield* installTestingReference(
+    "oracles-and-mutation",
+    oraclesMutationRouterRow
+  );
   yield* appendGuidance({
     "mutation-testing":
-      "## Mutation Testing\n\nUse Node.js `^24.13.1 || >=26.0.0`. Run `bun run test:mutation [package]` for mutation coverage or `bun run mutate:local` for changes since `origin/main`. Inspect changed contracts with `bun run mutate:contracts:list` and test them with `bun run mutate:contracts`.",
+      "## Mutation Testing\n\nUse Node.js `^24.13.1 || >=26.0.0`. Run `bun run test:mutation [package]` (or `--changed` for diff-affected scopes in parallel) for mutation coverage, or `bun run mutate:local` for changes since `origin/main`. Inspect changed contracts with `bun run mutate:contracts:list` and test them with `bun run mutate:contracts`. See [oracles and mutation](.agents/skills/testing/references/oracles-and-mutation.md).",
   });
 
   yield* install(
@@ -589,11 +597,12 @@ const oracleRootFiles = [
 
 const oraclesAgentsSection = `## Oracle-Owned Code (\`@tanstack/oracles\`)
 
-Use the \`.agents/skills/oracles-*\` skills (\`oracles-setup\`, \`oracles-explore\`, \`oracles-design\`, \`oracles-review\`, \`oracles-evaluate-review\`) when working on oracle files (\`{apps,packages}/**/test/**/*.oracle.ts\`) or oracle-owned \`src/\` files. Repo-specific constraints:
+Use the \`.agents/skills/oracles-*\` skills (\`oracles-setup\`, \`oracles-explore\`, \`oracles-design\`, \`oracles-review\`, \`oracles-evaluate-review\`) and [oracles and mutation](.agents/skills/testing/references/oracles-and-mutation.md) when working on oracle files (\`{apps,packages}/**/test/**/*.oracle.ts\`) or oracle-owned \`src/\` files. Repo-specific constraints:
 
+- Work oracle-first: reproduce confirmed bugs as a failing law or history on unchanged production before fixing production.
 - Use Node.js \`^24.13.1 || >=26.0.0\` for \`oracle:gaps\`, \`oracle:gaps:changed\`, and \`oracle:replay\` (\`test:oracles\` runs on Bun).
-- Run package oracle suites with \`bun run test:oracles\` after setting \`ORACLE_SEED=42\` in your environment (PowerShell: \`$env:ORACLE_SEED="42"; bun run test:oracles\`), and check changed owned sources against a base ref with \`bun run oracle:gaps:changed\` (pass \`--base <ref>\` to override \`origin/main...HEAD\`).
-- Judge oracle work through the gap check—\`bun run oracle:gaps --package <workspace-directory> --config vitest.oracle.config.ts --source <src/file.ts> --seed <n>\`—and run the exact replay command printed by a failing oracle, including the seed, path, property, and test file.
+- Run package oracle suites with \`bun run test:oracles\` after setting \`ORACLE_SEED=42\` in your environment (PowerShell: \`$env:ORACLE_SEED="42"; bun run test:oracles\`), and check changed owned sources against a base ref with \`bun run oracle:gaps:changed\` (uses \`--daemon\` by default; pass \`--no-daemon\` for a one-off run or \`--base <ref>\` to override \`origin/main...HEAD\`).
+- Batch package-relative sources per package—\`bun run oracle:gaps --package <workspace-directory> --config vitest.oracle.config.ts --source src/a.ts,src/b.ts --seed 42 --daemon\`—and use \`--gaps-of <prev-dir>\` for focused retries. Run the exact \`bun run oracle:replay\` command printed by a failing oracle.
 - Production \`src/\` files cannot use \`process.env.NODE_ENV\` state probes (\`anti-slop/no-dev-env-branch\`, \`processEnvInEffect\`); use \`reached(...)\` or \`observe("reach", ...)\` in the oracle instead.
 - **\`Effect.fnUntraced\` ownership caveat:** Compiler-backed \`ownership(...)\` follows normal TypeScript references but treats \`Effect.fnUntraced(...)\` initializers as module data and skips their generator bodies. List helper modules called only inside \`Effect.fnUntraced\` explicitly in \`owns:\` and confirm selection with \`bun run oracle:gaps:changed\`.`;
 
@@ -666,5 +675,9 @@ export const oracles = Effect.fn("Generator.oracles")(function* oracles(
     }
   }
 
+  yield* installTestingReference(
+    "oracles-and-mutation",
+    oraclesMutationRouterRow
+  );
   yield* appendGuidance({ "@tanstack/oracles": oraclesAgentsSection });
 });

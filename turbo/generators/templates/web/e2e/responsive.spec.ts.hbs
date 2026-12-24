@@ -25,43 +25,77 @@ const assertLayout = async (page: Page) => {
 
     const texts: {
       readonly hasMatrix: boolean;
+      readonly isSvg: boolean;
       readonly renderedPx: number;
       readonly text: string;
     }[] = [];
 
-    for (const node of document.querySelectorAll<SVGTextElement>("svg text")) {
+    const svgTextNodes = new Set(
+      document.querySelectorAll<SVGTextElement>("svg text")
+    );
+
+    for (const node of document.querySelectorAll<Element>("*")) {
       const style = getComputedStyle(node);
 
       if (node.getClientRects().length === 0 || style.visibility === "hidden") {
         continue;
       }
 
-      const matrix = node.getScreenCTM();
+      const hasVisibleText = [...node.childNodes].some(
+        (child) =>
+          child.nodeType === Node.TEXT_NODE &&
+          Boolean(child.textContent?.trim())
+      );
+
+      if (!hasVisibleText) {
+        continue;
+      }
+
       const fontSize = Number(style.fontSize.replace("px", ""));
-      texts.push({
-        hasMatrix: matrix !== null,
-        renderedPx:
-          matrix === null ? 0 : fontSize * Math.hypot(matrix.c, matrix.d),
-        text: node.textContent ?? "",
-      });
+      const svgText = [...svgTextNodes].find((entry) => entry === node);
+
+      if (svgText !== undefined) {
+        const matrix = svgText.getScreenCTM();
+        texts.push({
+          hasMatrix: matrix !== null,
+          isSvg: true,
+          renderedPx:
+            matrix === null ? 0 : fontSize * Math.hypot(matrix.c, matrix.d),
+          text: svgText.textContent ?? "",
+        });
+      } else {
+        texts.push({
+          hasMatrix: true,
+          isSvg: false,
+          renderedPx: fontSize,
+          text: node.textContent?.trim() ?? "",
+        });
+      }
     }
 
-    return { overflow: root.scrollWidth - root.clientWidth, texts };
+    return {
+      overflow: root.scrollWidth - root.clientWidth,
+      viewportOverflow: root.scrollWidth - window.innerWidth,
+      texts,
+    };
   });
 
   expect(report.overflow).toBe(0);
+  expect(report.viewportOverflow).toBeLessThanOrEqual(0);
   expect(report.texts.length).toBeGreaterThan(0);
-  const labels = report.texts.map((item) => item.text);
-  expect(labels).toContain("Pinned");
-  expect(labels).toContain("Other");
+  const svgLabels = report.texts
+    .filter((item) => item.isSvg)
+    .map((item) => item.text);
+  expect(svgLabels).toContain("Pinned");
+  expect(svgLabels).toContain("Other");
 
   for (const item of report.texts) {
     expect(item.hasMatrix).toBe(true);
-    expect(item.renderedPx).toBeGreaterThanOrEqual(12);
+    expect(item.renderedPx, `Rendered text too small: ${item.text}`).toBeGreaterThanOrEqual(12);
   }
 };
 
-for (const width of [375, 1440, 2560]) {
+for (const width of [375, 1440, 2560, 3440]) {
   test(`keeps a long note and chart labels legible without overflow at ${width}px`, async ({
     page,
     server,

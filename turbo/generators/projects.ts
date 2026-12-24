@@ -174,8 +174,11 @@ export const init = Effect.fn("Generator.init")(function* init(input: string) {
   for (const doc of [
     "AGENTS.md",
     ".agents/skills/effect-ts/references/architecture.md",
+    ".agents/skills/effect-ts/references/domain-design.md",
     ".agents/skills/testing/SKILL.md",
     ".agents/skills/testing/references/effect-native-and-concurrency.md",
+    ".agents/skills/testing/references/oracles-and-mutation.md",
+    ".agents/skills/testing/references/web-and-e2e.md",
   ]) {
     if (yield* fs.exists(doc)) {
       const content = yield* workspace.readText(doc);

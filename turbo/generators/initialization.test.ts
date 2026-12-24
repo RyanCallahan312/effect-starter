@@ -53,6 +53,7 @@ describe("offline Turborepo generators", () => {
       ...builds,
     ]);
     assert.deepEqual(toolingTurbo.tasks["test:contracts"].dependsOn, [
+      "test:inputs",
       "@demo/testing#build",
     ]);
 

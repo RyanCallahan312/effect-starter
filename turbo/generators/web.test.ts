@@ -83,6 +83,15 @@ test("web defaults to app-owned Playwright without a root workspace dependency",
   assert.partialDeepStrictEqual(repo.json(`${dir}/e2e/tsconfig.json`), {
     compilerOptions: { noEmit: true },
   });
+  assert.ok(
+    existsSync(repo.file(".agents/skills/testing/references/web-and-e2e.md"))
+  );
+  assert.ok(
+    repo
+      .read(".agents/skills/testing/SKILL.md")
+      .includes("./references/web-and-e2e.md")
+  );
+  assert.ok(repo.read(`${dir}/e2e/responsive.spec.ts`).includes("3440"));
   verifyApp(repo);
   repo.clean(`${dir}/src`, `${dir}/test`, `${dir}/bundle.ts`);
   repo.run("oxfmt", "--check", `${dir}/e2e`);

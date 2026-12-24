@@ -163,6 +163,12 @@ export default defineConfig({
         ],
       },
     },
+    {
+      files: ["packages/testing/support/**/*.{ts,tsx,mts,cts}"],
+      rules: {
+        "strict/no-raw-time": "error",
+      },
+    },
     ...sourceOverrides,
   ],
   rules: {

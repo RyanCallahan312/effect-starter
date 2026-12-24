@@ -12,7 +12,12 @@ import {
   Schema,
 } from "effect";
 
-import { publishArguments, tagArguments } from "../src/commands/release.ts";
+import {
+  publishArguments,
+  qualifyPackedPackage,
+  tagArguments,
+  verifyCleanGitTree,
+} from "../src/commands/release.ts";
 import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { discoverWorkspaces } from "../src/workspace-discovery.ts";
 import type { Manifest } from "./helpers.ts";
@@ -642,6 +647,79 @@ layer(BunServices.layer, { excludeTestServices: true })(
         expect(preview.stdout).toMatch(/Tag: next/u);
         expect(preview.stdout).not.toMatch(/@fixture\/helper/u);
       })
+    );
+
+    it.effect(
+      "release qualification verifies clean Git trees and packed tarballs",
+      () =>
+        Effect.gen(function* verifyQualification() {
+          const paths = yield* Path.Path;
+          const fs = yield* FileSystem.FileSystem;
+
+          const scratch = yield* fs.makeTempDirectoryScoped({
+            prefix: "starter-qualify-",
+          });
+
+          const git = (args: readonly string[]) =>
+            runChecked("git", args, { cwd: scratch });
+
+          const commit = [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--quiet",
+            "--no-gpg-sign",
+          ];
+
+          yield* git(["init", "--quiet"]);
+          yield* writeFile(scratch, ".gitignore", "*.local\n");
+          yield* writeManifest(scratch, {
+            name: "@fixture/public",
+            version: "1.0.0",
+            type: "module",
+            files: ["dist/**/*.js"],
+            exports: {
+              ".": "./dist/index.js",
+              "./package.json": "./package.json",
+            },
+          });
+          yield* writeFile(scratch, "src/index.ts", "export const ok = 1;\n");
+          yield* writeFile(scratch, "dist/index.js", "export const ok = 1;\n");
+          yield* git(["add", "."]);
+          yield* git([...commit, "-m", "initial"]);
+
+          const sha = yield* verifyCleanGitTree(scratch, ["src"]);
+          expect(sha).toMatch(/^[\da-f]{40}$/u);
+
+          const qualified = yield* qualifyPackedPackage(scratch);
+          expect(qualified.name).toBe("@fixture/public");
+          expect(qualified.version).toBe("1.0.0");
+          expect(qualified.sha256).toMatch(/^[\da-f]{64}$/u);
+
+          yield* writeFile(scratch, "src/ignored.local", "ignored\n");
+
+          const ignoredError = yield* Effect.flip(
+            verifyCleanGitTree(scratch, ["src"])
+          );
+
+          expect(ignoredError.message).toContain("Ignored files under packed");
+          yield* fs.remove(paths.join(scratch, "src/ignored.local"));
+
+          yield* writeFile(scratch, "untracked.txt", "dirty\n");
+          const dirtyError = yield* Effect.flip(verifyCleanGitTree(scratch));
+          expect(dirtyError.message).toContain("clean Git tree");
+          yield* fs.remove(paths.join(scratch, "untracked.txt"));
+
+          yield* fs.remove(paths.join(scratch, "dist/index.js"));
+
+          const missingExport = yield* Effect.flip(
+            qualifyPackedPackage(scratch)
+          );
+
+          expect(missingExport.message).toContain("missing export target");
+        })
     );
 
     it.effect(

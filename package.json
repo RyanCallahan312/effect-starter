@@ -46,7 +46,6 @@
     "oxc-parser": "catalog:quality",
     "oxfmt": "catalog:quality",
     "oxlint": "catalog:quality",
-    "oxlint-tsgolint": "catalog:quality",
     "tsrs": "catalog:typescript",
     "turbo": "catalog:tooling",
     "ultracite": "catalog:quality",
@@ -68,8 +67,7 @@
       "oxc-parser": "0.150.0",
       "oxfmt": "0.82.0",
       "oxlint": "1.97.0",
-      "ultracite": "8.3.2",
-      "oxlint-tsgolint": "7.0.2009"
+      "ultracite": "8.3.2"
     },
     "tooling": {
       "@changesets/cli": "3.0.3",

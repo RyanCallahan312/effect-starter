@@ -8,6 +8,7 @@ import { discoverPackages, resolveScope } from "./tooling/mutation/scopes.ts";
 
 const scopes = discoverPackages(import.meta.dirname);
 const scope = process.env["MUTATION_SCOPE"]?.trim() || undefined;
+const rawWorkers = process.env["MUTATION_WORKERS"]?.trim();
 const matchedScopes = resolveScope(scopes, scope);
 
 if (scope !== undefined && matchedScopes.length === 0) {
@@ -35,10 +36,12 @@ const reportDir =
     ? "reports/mutation"
     : `reports/mutation/${canonicalScope}`;
 
-const defaultConcurrency = Math.max(
-  2,
-  Math.min(4, Math.floor(availableParallelism() / 4))
-);
+const workers = Number(rawWorkers);
+
+const defaultConcurrency =
+  Number.isSafeInteger(workers) && workers > 0
+    ? workers
+    : Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
 
 export default defineConfig(({ isCi }) => ({
   // Why: In-process Vitest threads keep local loops fast and avoid Windows
@@ -50,6 +53,7 @@ export default defineConfig(({ isCi }) => ({
       : {
           configFile: "tooling/mutation/vitest.config.ts",
           pool: "threads",
+          // On Windows, related mode can skip every covering test for a mutant.
           related: false,
         },
   },
@@ -80,7 +84,11 @@ export default defineConfig(({ isCi }) => ({
     "/mutants.out*",
     "/reports",
   ],
-  concurrency: defaultConcurrency,
+  concurrency: isCi ? Math.min(4, defaultConcurrency) : defaultConcurrency,
+  progressStreamFile:
+    canonicalScope === undefined
+      ? "reports/mutation-stream.jsonl"
+      : `${reportDir}/mutation-stream.jsonl`,
   incremental: !isCi,
   incrementalFile:
     scopeSlug === undefined

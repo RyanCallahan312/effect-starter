@@ -29,4 +29,4 @@ Use the [workspace verification commands](../../../AGENTS.md#verification--compl
 
 Reserve Turbo `--force` (or `TURBO_FORCE=true`) for build-graph changes or cache invalidation; it is not routine verification. When defining or reporting verification benchmarks, name the mode explicitly and do not mix them: forced (`--force`, ignores cache), cold (empty cache and no existing build outputs), existing builds (build outputs present), or cached check (`bun run check` reusing cache hits). A forced run can still have warm compiler artifacts. Record the exact command, initial outputs, cache hits and concurrency so repeated runs are comparable.
 
-Type-aware Oxlint (`oxlint-tsgolint`) runs alongside the [package test rules](../../../tooling/src/plugins/oxlint-package-tests.ts). Check [runner and enforcement](./references/effect-native-and-concurrency.md#runner-and-enforcement) before changing fixtures.
+Type-aware Oxlint (`tsrs-lint` from `tsrs`) runs alongside the [package test rules](../../../tooling/src/plugins/oxlint-package-tests.ts). Check [runner and enforcement](./references/effect-native-and-concurrency.md#runner-and-enforcement) before changing fixtures.

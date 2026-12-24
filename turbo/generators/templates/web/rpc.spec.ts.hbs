@@ -44,4 +44,6 @@ test("keeps a failed sync pending and retries against the live RPC server", asyn
   await page.getByRole("button", { name: "Retry" }).click();
   await expect(page.locator("output")).toHaveText("Online");
   expect(await read()).toEqual([{ title: "Send to server", pinned: false }]);
+  await page.reload();
+  await expect(page.locator(".card")).toContainText("Send to server");
 });

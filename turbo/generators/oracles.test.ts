@@ -100,6 +100,17 @@ describe("offline Turborepo generators", () => {
       assert.ok(repo.read(file).includes("@tanstack/oracles"), file);
     }
 
+    assert.ok(
+      existsSync(
+        repo.file(".agents/skills/testing/references/oracles-and-mutation.md")
+      )
+    );
+    assert.ok(
+      repo
+        .read(".agents/skills/testing/SKILL.md")
+        .includes("./references/oracles-and-mutation.md")
+    );
+
     for (const dir of ["packages/demo-lib", "apps/demo-app"]) {
       assert.ok(
         repo

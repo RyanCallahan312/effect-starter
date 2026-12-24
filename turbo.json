@@ -93,6 +93,10 @@
       "dependsOn": ["^build", "clean"],
       "outputs": ["dist/**", ".cache/build.tsbuildinfo"]
     },
+    "dev": {
+      "cache": false,
+      "persistent": true
+    },
     "typecheck": {
       "dependsOn": ["build"],
       "outputs": []
@@ -117,7 +121,22 @@
     },
     "//#test:build": {
       "dependsOn": ["//#test:clean", "@starter/testing#build"],
-      "outputs": []
+      "inputs": [
+        "package.json",
+        "bun.lock",
+        "apps/**",
+        "packages/**",
+        "!**/dist/**",
+        "!**/.cache/**",
+        "!**/node_modules/**",
+        "!**/.turbo/**"
+      ],
+      "outputs": [
+        "apps/*/dist/**",
+        "packages/*/dist/**",
+        "packages/*/*/dist/**",
+        "!packages/testing/dist/**"
+      ]
     }
   }
 }

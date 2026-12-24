@@ -117,11 +117,12 @@ const failure = (cause: unknown) =>
   });
 
 export const diffArgs = (args: readonly string[], root = ".") => {
-  const [flag, ref] = args;
+  const options = args.filter((arg) => arg !== "--no-daemon");
+  const [flag, ref] = options;
 
   if (
-    args.length !== 0 &&
-    (args.length !== 2 ||
+    options.length !== 0 &&
+    (options.length !== 2 ||
       flag !== "--base" ||
       ref === undefined ||
       ref === "" ||
@@ -129,7 +130,7 @@ export const diffArgs = (args: readonly string[], root = ".") => {
   ) {
     return Effect.fail(
       new OracleGapsFailed({
-        message: "Usage: oracle:gaps:changed [--base <ref>]",
+        message: "Usage: oracle:gaps:changed [--base <ref>] [--no-daemon]",
       })
     );
   }
@@ -224,7 +225,8 @@ const analyze = (
   files: readonly string[],
   oracles: Iterable<readonly [string, string]>,
   root: string,
-  workspaces: readonly string[]
+  workspaces: readonly string[],
+  daemon: boolean
 ) => {
   const modules = loadOracleModules(manifest);
   const { compiler, readOwns } = modules;
@@ -255,35 +257,47 @@ const analyze = (
   }
 
   return [...packages]
-    .flatMap(([pkg, entries]) =>
-      packageSources(modules, path, root, pkg, entries, changed).map((file) => ({
-        file,
+    .toSorted(([left], [right]) => Order.String(left, right))
+    .flatMap(([pkg, entries]) => {
+      const sources = packageSources(modules, path, root, pkg, entries, changed)
+        .map((file) => file.slice(pkg.length + 1))
+        .toSorted((left, right) => Order.String(left, right));
+
+      if (sources.length === 0) {
+        return [];
+      }
+
+      const command = [
+        "run",
+        "oracle:gaps",
+        "--package",
         pkg,
-      }))
-    )
-    .toSorted((left, right) => Order.String(left.file, right.file))
-    .map(({ file, pkg }) => [
-      "run",
-      "oracle:gaps",
-      "--package",
-      pkg,
-      "--config",
-      "vitest.oracle.config.ts",
-      "--source",
-      file.slice(pkg.length + 1),
-      "--seed",
-      "42",
-    ]);
+        "--config",
+        "vitest.oracle.config.ts",
+        "--source",
+        sources.join(","),
+        "--seed",
+        "42",
+      ];
+
+      if (daemon) {
+        command.push("--daemon");
+      }
+
+      return [command];
+    });
 };
 
 export const gapCommands = Effect.fn("OracleGaps.commands")(
   function* gapCommands(
     files: readonly string[],
     oracles: Iterable<readonly [string, string]> | undefined,
-    root: string
+    root: string,
+    daemon?: boolean
   ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const useDaemon = daemon ?? true;
 
     const workspaces = yield* Effect.try({
       try: () => discoverWorkspaces(root)
@@ -331,7 +345,16 @@ export const gapCommands = Effect.fn("OracleGaps.commands")(
 
     // The oracle compiler and ownership API are synchronous and may throw.
     return yield* Effect.try({
-      try: () => analyze(manifest, path, files, declarations, root,workspaces),
+      try: () =>
+        analyze(
+          manifest,
+          path,
+          files,
+          declarations,
+          root,
+          workspaces,
+          useDaemon
+        ),
       catch: failure,
     });
   }
@@ -355,9 +378,16 @@ const main = Effect.fn("OracleGaps.main")(function* main(
     });
   }
 
-  const commands = yield* gapCommands(diff.stdout.split("\0"), undefined, root);
+  const commands = yield* gapCommands(
+    diff.stdout.split("\0"),
+    undefined,
+    root,
+    !args.includes("--no-daemon")
+  );
 
-  yield* Console.log(`oracle:gaps:changed: ${commands.length} owned sources`);
+  yield* Console.log(
+    `oracle:gaps:changed: ${commands.length} affected packages`
+  );
 
   if (commands.length === 0) {
     return yield* Effect.void;
@@ -365,21 +395,26 @@ const main = Effect.fn("OracleGaps.main")(function* main(
 
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
 
-  for (const command of commands) {
-    const code = yield* spawner.exitCode(
-      ChildProcess.make(bun, command, {
-        cwd: root,
-        stdin: "inherit",
-        stdout: "inherit",
-        stderr: "inherit",
-      })
-    );
+  const codes = yield* Effect.forEach(
+    commands,
+    (command) =>
+      spawner.exitCode(
+        ChildProcess.make(bun, command, {
+          cwd: root,
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit",
+        })
+      ),
+    { concurrency: "unbounded" }
+  );
 
-    if (code !== 0) {
-      return yield* new OracleGapsFailed({
-        message: `Failed: bun ${command.join(" ")}`,
-      });
-    }
+  const failed = commands.filter((_, index) => codes[index] !== 0);
+
+  if (failed.length > 0) {
+    return yield* new OracleGapsFailed({
+      message: failed.map((command) => `Failed: bun ${command.join(" ")}`).join("\n"),
+    });
   }
 
   return yield* Effect.void;

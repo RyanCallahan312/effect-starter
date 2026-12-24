@@ -1,0 +1,36 @@
+# Effect UI, Browser E2E, and Visual QA
+
+Run `bun run build` (or the app's `e2e` script, which runs `turbo run build --filter=.` first) before invoking Playwright directly—browser tests load built `dist/` bundles and silently test stale output if you skip rebuilding.
+
+## Headless Effect UI test doubles
+
+Prove UI state transitions, commands, focus, queries, and teardown without launching a browser first:
+
+- **Pure update/command/subscription logic:** Use `Story` from `effect/ui/testing`.
+- **Mounted interaction models:** Use `HtmlPlay` from `effect/ui/html/testing` with `TestHost`, `TestHtmlHost` (asserting `TestHtmlHost.activeElement()` focus), `TestQuery` (asserting `TestQuery.fetches`), `TestClock`, and `sleepWitness` from `{{testingPackage}}/sync`.
+- **Browser capability hooks:** Use `TestImages.layer` for image preload/fallback, and `TestAnimationFrames`, `TestMediaQueries`, and `TestGlobalEvents` for subscription hooks—verify active listener counts return to `0` on scope teardown.
+- **Static SSR parity:** Verify server rendering with `HtmlServer.renderToHtml(...)` before checking browser hydration.
+
+## Persisted-mutation E2E gate
+
+A unit test or HTTP `200` status alone cannot prove an end-to-end write:
+
+1. Start from a known persisted state through the real UI and API, and choose a valid **different** value (not re-saving the default over itself).
+2. Arm any RPC/network observer before clicking Save, matching the method and record, and operate real user controls.
+3. Decode the actual RPC exit with its contract schema; require `Exit.Success` and assert the returned value. HTTP `200` carrying a defect, typed failure, or malformed payload must fail the test.
+4. Assert visible confirmation and draft cleanup, then **hard-reload** (`page.reload()`) and reopen the record to confirm both summary and controls render the saved server value—never pass on optimistic UI or cached client drafts alone.
+5. Exercise Cancel and invalid-input recovery: failure must preserve a usable screen, keep corrections possible, and avoid false success indicators.
+
+## Viewport, legibility, and accessibility matrix
+
+Test responsive layouts across narrow, desktop, wide, and ultrawide viewports (`375`, `1440`, `2560`, and `3440px`), waiting for `document.fonts.ready` and real content before measuring:
+
+- Require zero document overflow (`documentElement.scrollWidth <= documentElement.clientWidth` and `<= window.innerWidth`).
+- Check rendered font size ≥ `12px` across all visible text nodes, including SVG `<text>` labels scaled by `getScreenCTM()`.
+- Keep local table scroll inside its wrapper; inspect focus restoration (`Escape` dismissal returning focus to the opener), keyboard navigation, and zero console/page errors.
+
+## Playwright hygiene
+
+- Assert semantic roles, labels, alerts, and controls rather than brittle full-tree snapshots or long copy strings.
+- Isolate each spec with its own ephemeral loopback server (`port: 0`) and clean teardown; never share a fixed port or mutable data directory across parallel workers.
+- Clean up `page.route` / `page.routeWebSocket` handlers deterministically (for example via `Effect.acquireUseRelease` or scoped fixtures) so interceptors never leak across tests.

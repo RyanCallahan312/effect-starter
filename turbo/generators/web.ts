@@ -6,6 +6,7 @@ import {
   ensure,
   failure,
   generatorError,
+  installTestingReference,
   json,
   packageTarget,
   Workspace,
@@ -236,6 +237,11 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
       extends: ["//"],
       tags: ["app"],
     })
+  );
+  yield* installTestingReference(
+    "web-and-e2e",
+    "| Mounted Effect UI logic, persisted-mutation E2E, responsive legibility | `Story`, `HtmlPlay`, `TestHtmlHost`, Playwright persisted-mutation & viewport checks | [Web and E2E](./references/web-and-e2e.md) |",
+    { testingPackage }
   );
   yield* workspace.register(dir, name, true);
 });

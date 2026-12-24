@@ -102,7 +102,12 @@ layer(BunServices.layer)((it) => {
       Effect.gen(function* diffOptions() {
         const { root } = yield* workspace;
         expect(yield* diffArgs([], root)).toContain("origin/main...HEAD");
-        expect(yield* diffArgs(["--base", "release"], root)).toEqual([
+        expect(yield* diffArgs(["--no-daemon"], root)).toContain(
+          "origin/main...HEAD"
+        );
+        expect(
+          yield* diffArgs(["--base", "release", "--no-daemon"], root)
+        ).toEqual([
           "git",
           "diff",
           "--name-only",
@@ -197,6 +202,7 @@ layer(BunServices.layer)((it) => {
             "src/entry.ts",
             "--seed",
             "42",
+            "--daemon",
           ],
         ]);
 
@@ -204,7 +210,8 @@ layer(BunServices.layer)((it) => {
           yield* gapCommands(
             ["packages/group/nested-lib/src/entry.ts"],
             undefined,
-            root
+            root,
+            false
           )
         ).toEqual([
           [
@@ -267,9 +274,9 @@ layer(BunServices.layer)((it) => {
           root
         );
 
-        const sources = commands.map((args) => args[7]);
-        expect(sources).toContain("src/entry.ts");
-        expect(sources).toContain("src/helper.ts");
+        const sources = commands.flatMap((args) => (args[7] ?? "").split(","));
+        expect(commands).toHaveLength(1);
+        expect(sources).toEqual(["src/entry.ts", "src/helper.ts"]);
         expect(sources).not.toContain("src/other.ts");
       })
   );

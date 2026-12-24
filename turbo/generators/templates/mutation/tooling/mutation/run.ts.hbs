@@ -1,7 +1,19 @@
+import { availableParallelism } from "node:os";
+
 import { BunServices } from "@effect/platform-bun";
-import { Effect, Layer, Runtime, Schema } from "effect";
+import {
+  Config,
+  Console,
+  Effect,
+  Layer,
+  Result,
+  Runtime,
+  Schema,
+} from "effect";
+import type { PlatformError } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { childOutput } from "../src/runtime/child-output.ts";
 import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
 import { discoverPackages, resolveScope, strykerCli } from "./scopes.ts";
@@ -26,47 +38,135 @@ class MutationFailed extends Schema.TaggedError<
 class UnknownScope extends Schema.TaggedError<
   UnknownScope,
   { readonly brand: unique symbol }
->()("UnknownScope", { message: Schema.String }) {}
+>()("UnknownScope", { message: Schema.String }) {
+  override readonly [Runtime.errorExitCode] = 1;
+}
 
-const runScope = Effect.fn("Mutation.run")(function* runScope(
-  scope: typeof Scope.Type,
-  args: readonly string[],
-  cli: string
+const sharedInputs = new Set([
+  "stryker.config.ts",
+  "package.json",
+  "bun.lock",
+  "tsconfig.base.json",
+]);
+
+const affectedScopes = (
+  file: string,
+  scopes: readonly string[]
+): readonly string[] => {
+  const normalized = file.replaceAll("\\", "/");
+
+  if (normalized.endsWith(".oracle.ts")) {
+    return [];
+  }
+
+  const owned = scopes.filter((scope) => normalized.startsWith(`${scope}/`));
+
+  if (owned.length > 0) {
+    return owned;
+  }
+
+  return normalized.startsWith("packages/testing/") ||
+    normalized.startsWith("tooling/") ||
+    normalized.startsWith("patches/") ||
+    sharedInputs.has(normalized)
+    ? scopes
+    : [];
+};
+
+const gitPaths = Effect.fn("Mutation.gitPaths")(function* gitPaths(
+  args: readonly string[]
 ) {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const result = yield* childOutput(
+    ChildProcess.make("git", args, { stdin: "ignore" })
+  );
 
-  const { node, nodeChildEnv } = yield* NodeRuntime;
+  if (result.code !== 0) {
+    return yield* new UnknownScope({
+      message: `Failed: git ${args.join(" ")}: ${result.stderr.trim()}`,
+    });
+  }
 
-  const child = ChildProcess.make(node, [cli, "run", ...args], {
-    env: nodeChildEnv({
-      ALLOW_LOCAL_MUTATION: "1",
-      MUTATION_SCOPE: scope,
-    }),
-    extendEnv: true,
-    stdin: "ignore",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-
-  const code = yield* spawner.exitCode(child);
-
-  return yield* code === 0 ? Effect.void : new MutationFailed({ code, scope });
+  return result.stdout.split("\0").filter(Boolean);
 });
 
-const main = Effect.fn("Mutation.main")(function* main(
-  rawArgs: readonly string[]
+const changedFiles = Effect.fn("Mutation.changedFiles")(function* changedFiles(
+  base: string
 ) {
-  const [first, ...rest] = rawArgs;
+  const [committed, working, untracked] = yield* Effect.all(
+    [
+      gitPaths([
+        "diff",
+        "--name-only",
+        "-z",
+        "--diff-filter=ACMRT",
+        `${base}...HEAD`,
+        "--",
+      ]),
+      gitPaths(["diff", "--name-only", "-z", "HEAD", "--"]),
+      gitPaths(["ls-files", "-z", "--others", "--exclude-standard"]),
+    ],
+    { concurrency: 3 }
+  );
 
-  const selected =
-    first !== undefined && first && !first.startsWith("-") ? first : undefined;
+  return [...committed, ...working, ...untracked];
+});
 
-  const args = selected === undefined ? rawArgs : rest;
+const parsePlanArgs = Effect.fn("Mutation.parsePlanArgs")(
+  function* parsePlanArgs(argv: readonly string[]) {
+    const rest = [...argv];
+    const args: string[] = [];
 
-  const scopes = yield* Effect.try({
-    try: () => discoverPackages("."),
-    catch: (cause) => new UnknownScope({ message: `Cannot discover mutation scopes: ${String(cause)}` }),
-  });
+    let selected =
+      rest[0] !== undefined && rest[0] !== "" && !rest[0].startsWith("-")
+        ? rest.shift()
+        : undefined;
+
+    let base = "origin/main";
+    let changed = false;
+    let all = false;
+
+    while (rest.length > 0) {
+      const arg = rest.shift();
+
+      if (arg === "--changed") {
+        changed = true;
+      } else if (arg === "--all") {
+        all = true;
+      } else if (arg === "--scope" || arg === "--base") {
+        const value = rest.shift();
+
+        if (value === undefined || value === "" || value.startsWith("-")) {
+          return yield* new UnknownScope({
+            message: `Expected a value for ${arg}`,
+          });
+        }
+
+        if (arg === "--base") {
+          base = value;
+        } else {
+          selected = value;
+        }
+      } else if (arg !== undefined) {
+        args.push(arg);
+      }
+    }
+
+    return { all, args, base, changed, selected };
+  }
+);
+
+export const mutationPlan = Effect.fn("Mutation.plan")(function* mutationPlan(
+  argv: readonly string[],
+  scopes: readonly string[],
+  changes: (
+    base: string
+  ) => Effect.Effect<
+    readonly string[],
+    PlatformError.PlatformError | UnknownScope,
+    ChildProcessSpawner.ChildProcessSpawner
+  > = changedFiles
+) {
+  const { all, args, base, changed, selected } = yield* parsePlanArgs(argv);
 
   if (scopes.length === 0) {
     return yield* new UnknownScope({
@@ -75,9 +175,9 @@ const main = Effect.fn("Mutation.main")(function* main(
     });
   }
 
-  const targets = resolveScope(scopes, selected);
-
   if (selected !== undefined) {
+    const targets = resolveScope(scopes, selected);
+
     if (targets.length === 0) {
       return yield* new UnknownScope({
         message: `Unknown mutation scope "${selected}". Available: ${scopes.join(", ")}`,
@@ -89,27 +189,117 @@ const main = Effect.fn("Mutation.main")(function* main(
         message: `Ambiguous mutation scope "${selected}". Specify one of: ${targets.join(", ")}`,
       });
     }
+
+    return { args, scopes: targets };
+  }
+
+  if (!changed || all) {
+    return { args, scopes };
+  }
+
+  // Why: --since can fall back to a full run on manifest edits; select entire
+  // affected scopes here, including working-tree and untracked files.
+  const files = yield* changes(base);
+
+  const affected = new Set(
+    files.flatMap((file) => affectedScopes(file, scopes))
+  );
+
+  return {
+    args,
+    scopes: scopes.filter((scope) => affected.has(scope)),
+  };
+});
+
+const runScope = Effect.fn("Mutation.run")(function* runScope(
+  scope: typeof Scope.Type,
+  args: readonly string[],
+  cli: string,
+  workers: string | undefined
+) {
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const { node, nodeChildEnv } = yield* NodeRuntime;
+
+  const child = ChildProcess.make(node, [cli, "run", ...args], {
+    env: nodeChildEnv({
+      ALLOW_LOCAL_MUTATION: "1",
+      MUTATION_SCOPE: scope,
+      MUTATION_WORKERS: workers,
+    }),
+    extendEnv: true,
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+
+  const code = yield* spawner.exitCode(child);
+  yield* Console.error(`mutation: ${scope} exited ${code}`);
+
+  return yield* code === 0 ? Effect.void : new MutationFailed({ code, scope });
+});
+
+const main = Effect.fn("Mutation.main")(function* main(
+  rawArgs: readonly string[]
+) {
+  const scopes = yield* Effect.try({
+    try: () => discoverPackages("."),
+    catch: (cause) =>
+      new UnknownScope({
+        message: `Cannot discover mutation scopes: ${String(cause)}`,
+      }),
+  });
+
+  const { args, scopes: targets } = yield* mutationPlan(rawArgs, scopes);
+
+  if (targets.length === 0) {
+    yield* Console.log("mutation: no affected scopes");
+
+    return;
   }
 
   const cli = yield* strykerCli;
+  const cores = availableParallelism();
 
-  return yield* Effect.forEach(
+  const concurrency = Math.min(
+    3,
+    targets.length,
+    Math.max(1, Math.floor(cores / 2))
+  );
+
+  const configuredWorkers = yield* Config.String("MUTATION_WORKERS").pipe(
+    Config.withDefault("")
+  );
+
+  const defaultWorkers =
+    concurrency > 1
+      ? String(Math.max(1, Math.min(6, Math.floor(cores / concurrency))))
+      : undefined;
+
+  const workers =
+    configuredWorkers === "" ? defaultWorkers : configuredWorkers;
+
+  const results = yield* Effect.forEach(
     targets,
     (scope) =>
       Schema.decodeEffect(Scope)(scope).pipe(
-        Effect.flatMap((decoded) => runScope(decoded, args, cli))
+        Effect.flatMap((decoded) => runScope(decoded, args, cli, workers)),
+        Effect.result
       ),
-    {
-      concurrency: 1,
-      discard: true,
-    }
+    { concurrency }
   );
+
+  const failure = results.find(Result.isFailure);
+
+  yield* failure === undefined ? Effect.void : failure.failure;
 });
 
-runMainStderr(
-  main(Bun.argv.slice(2)).pipe(
-    Effect.provide(
-      NodeRuntime.layer.pipe(Layer.provideMerge(BunServices.layer))
+if (import.meta.main) {
+  runMainStderr(
+    main(Bun.argv.slice(2)).pipe(
+      Effect.provide(
+        NodeRuntime.layer.pipe(Layer.provideMerge(BunServices.layer))
+      )
     )
-  )
-);
+  );
+}

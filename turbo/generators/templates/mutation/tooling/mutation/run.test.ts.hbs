@@ -1,0 +1,83 @@
+import { BunServices } from "@effect/platform-bun";
+import { expect, layer } from "@effect/vitest";
+import { Effect } from "effect";
+
+import { mutationPlan } from "./run.ts";
+
+const scopes = ["apps/web", "packages/accounts", "packages/billing"] as const;
+
+layer(BunServices.layer, { excludeTestServices: true })(
+  "mutation scope planner",
+  (it) => {
+    it.effect("defaults to all scopes and supports positional or --scope selection", () =>
+      Effect.gen(function* selectScopes() {
+        expect(yield* mutationPlan([], scopes)).toEqual({ args: [], scopes });
+
+        expect(yield* mutationPlan(["accounts", "--force"], scopes)).toEqual({
+          args: ["--force"],
+          scopes: ["packages/accounts"],
+        });
+
+        expect(
+          yield* mutationPlan(["--scope", "apps/web", "--dryRunOnly"], scopes)
+        ).toEqual({
+          args: ["--dryRunOnly"],
+          scopes: ["apps/web"],
+        });
+
+        expect(
+          (yield* Effect.flip(mutationPlan(["missing"], scopes))).message
+        ).toContain('Unknown mutation scope "missing"');
+
+        expect(
+          (yield* Effect.flip(mutationPlan(["--scope"], scopes))).message
+        ).toContain("Expected a value for --scope");
+      })
+    );
+
+    it.effect("selects only affected scopes for --changed and expands shared inputs", () =>
+      Effect.gen(function* changedSelection() {
+        const calls: string[] = [];
+
+        const changes = (base: string) => {
+          calls.push(base);
+
+          return Effect.succeed([
+            "packages\\accounts\\src\\index.ts",
+            "packages/billing/test/billing.oracle.ts",
+          ]);
+        };
+
+        expect(
+          yield* mutationPlan(["--changed", "--base", "main"], scopes, changes)
+        ).toEqual({
+          args: [],
+          scopes: ["packages/accounts"],
+        });
+        expect(calls).toEqual(["main"]);
+
+        expect(
+          yield* mutationPlan(
+            ["--changed"],
+            scopes,
+            () => Effect.succeed(["stryker.config.ts"])
+          )
+        ).toEqual({
+          args: [],
+          scopes,
+        });
+
+        expect(
+          yield* mutationPlan(
+            ["--changed", "--all"],
+            scopes,
+            () => Effect.succeed(["packages/accounts/src/index.ts"])
+          )
+        ).toEqual({
+          args: [],
+          scopes,
+        });
+      })
+    );
+  }
+);

@@ -94,7 +94,6 @@ const starterDependencies = new Set([
   "oxc-parser",
   "oxfmt",
   "oxlint",
-  "oxlint-tsgolint",
   "tsrs",
   "turbo",
   "ultracite",
@@ -109,6 +108,7 @@ const pick = (
 
 export const testingDocs = [
   ".agents/skills/effect-ts/references/architecture.md",
+  ".agents/skills/effect-ts/references/domain-design.md",
   ".agents/skills/testing/SKILL.md",
   ".agents/skills/testing/references/effect-native-and-concurrency.md",
 ];
@@ -122,6 +122,7 @@ export const mutationOutputs = [
   "patches",
   "stryker.config.ts",
   "mcp.json",
+  ".agents/skills/testing/references/oracles-and-mutation.md",
 ];
 
 export const strykerServer = { command: "bun", args: ["run", "mutate:mcp"] };

@@ -1,0 +1,52 @@
+# Oracles, Stryker, and Contract Mutation
+
+When both `@tanstack/oracles` and Stryker are enabled, keep ownership disjoint:
+
+- `@tanstack/oracles` (`bun run oracle:gaps --daemon`) exclusively mutation-tests oracle-owned `src/` files.
+- Stryker (`bun run test:mutation` / `bun run mutate:local`) targets non-oracle sources in `stryker.config.ts` and runs `*.test.ts` suites. Remove a target from Stryker when an oracle takes ownership.
+
+The three fault-injection layers catch distinct regression classes:
+
+| Dimension | `@tanstack/oracles` (`oracle:gaps`) | `stryker-js-effect` (`mutate:local`) | `mutant-cafe` (`mutate:contracts`) |
+| --- | --- | --- | --- |
+| **Role** | Prove stateful domain laws against an independent model and expose oracle blind spots | Grade Vitest suites for internal logic and Effect concurrency blind spots | Grade Vitest suites for exported Effect type and contract blind spots |
+| **Faults injected** | Expression/control-flow schemata (`===`/`!==`, `<`/`<=`, `&&`/`||`, `field-drop`, `delete-call`, `return-undefined`) and authored patches | Oxc AST mutators, TS filter, and Effect 4 concurrency mutators (`AtomicUpdateSplit`, `SynchronizationRemoval`, `FinalizerEscape`) | Type-directed body stubs: `Effect.succeed(synthesized)`, `Effect.fail(tag)`, error swallowing (`E` → success), `TagToDefect`, `Effect.die`, `Effect.never`, failing `Layer`s |
+| **Tests run** | Owning `*.oracle.ts` suites only | Package `*.test.ts` suites via `tooling/mutation/vitest.config.ts` | Related Vitest tests (full-suite fallback) |
+| **Survivor policy** | Close every gap (missing law, history, observation, dead code, or upstream issue) | Kill meaningful gaps; mark genuine equivalents with `stryker feedback <id> --not-useful` | Missed mutants expose an unasserted exported `E` tag, return union member, or `Layer` failure |
+
+## `@tanstack/oracles` conventions
+
+Follow `.agents/skills/oracles-*` for general workflow, plus these workspace standards:
+
+- **Work oracle-first:** Reproduce confirmed bugs as a failing law or history on unchanged production before fixing production.
+- **Timely, granular checkpoints:** Observe state at each promised transition—especially **before** `Fiber.interrupt` or scope teardown—so finalizers cannot hide handle or resource leaks. Keep distinct invariants as separate structured fields rather than one collapsed boolean.
+- **`ORC-015` reach quality:** Build constructed histories from varied `base` plans (`build: (base) => ...` preserving unrelated fields) rather than constant fixtures. Express `reached` with semantic predicates on the plan, trace, or probes—not fixture equality or hardcoded seed coordinates.
+- **Durable `law.authority` (`ORC-001`):** Cite lasting sources (`README.md` sections, contract modules, active specs, or dated decisions) rather than transient comments or deleted docs.
+- **No `NODE_ENV` probes in `src/`:** Production `src/` files cannot branch on `process.env.NODE_ENV` (`anti-slop/no-dev-env-branch`, `processEnvInEffect`); use `reached(...)` or `observe("reach", ...)` in the oracle instead.
+- **`Effect.fnUntraced` ownership caveat:** Compiler-backed `ownership(...)` follows normal TypeScript references but treats `Effect.fnUntraced(...)` initializers as module data and skips their generator bodies. List helper modules called only inside `Effect.fnUntraced` explicitly in `owns:` and confirm selection with `bun run oracle:gaps:changed`.
+- **Unkillable framework mutants:** Module-load `setup-error` mutants (such as `Context.Service` or top-level `Schema` mutated to `undefined`) and TypeScript-narrowing no-ops cannot be killed by any oracle; record their exact keys rather than silently waiving them.
+
+### Gap closure loop
+
+1. Run `bun run test:oracles` with `ORACLE_SEED=42` in your environment. Fix broken baselines before launching gap checks.
+2. Batch package-relative files in one command per package: `bun run oracle:gaps --package <workspace> --config vitest.oracle.config.ts --source src/a.ts,src/b.ts --seed 42 --daemon`. Never overlap non-daemon runs against the same evidence store.
+3. For focused retries after a fix, re-run with `--gaps-of <prev-dir>` pointing to the completed run directory containing `results.json`, keeping `--daemon` warm. Finish with the full batch without `--gaps-of` to catch newly exposed gaps.
+4. For branch changes, run `bun run oracle:gaps:changed` (uses `--daemon` by default; pass `--no-daemon` for a one-off run or `--base <ref>` to override `origin/main...HEAD`). Reproduce failures with the exact `bun run oracle:replay` command printed by the oracle.
+
+## Stryker mutation workflow
+
+- **Diff-scoped loop:** Run `bun run mutate:local` (`stryker run --since origin/main`), inspect survivors via the `stryker` MCP server (`bun run mutate:mcp`, registered in `mcp.json`), add the minimal behavioral assertion, and re-verify the single mutant.
+- **Per-scope isolation:** Run `bun run test:mutation` (all scopes in parallel), `bun run test:mutation --changed` (diff-affected scopes including working-tree and untracked files), or `bun run test:mutation <scope>` (one package) so high scores in one package cannot mask weak coverage in another.
+- **Survivor taxonomy:**
+  - *Equivalent:* Mark with `bun run stryker feedback <id> --not-useful --reason "..."` instead of writing a tautological test.
+  - *Low-value* (span names, brand strings, diagnostic prose): Avoid coupling tests to internal text.
+  - *Meaningful gap* (retryability, lock/synchronization removal, state transitions, bounds): Kill with a caller-visible behavioral assertion.
+- **Sandbox pitfalls:**
+  - `tooling/mutation/vitest.config.ts` aliases workspace package exports directly to `src/` so cross-package tests hit mutated sources rather than stale `dist/` builds.
+  - Bypass incremental cache (`--force` or a single-mutant MCP re-run) when confirming a new assertion kills a prior survivor.
+
+## `mutant-cafe` contract mutation
+
+- Run `bun run mutate:contracts` (or `bun run mutate:contracts -- --file <workspace>/src/<file>.ts` for a single file) and inspect `mutants.out/missed.txt` plus `mutants.out/diff/<id>.diff`.
+- `TagToDefect` or error-swallowing survivors mean tests checked generic failure instead of the specific tagged error in `E`; `Layer` survivors mean no test observes service construction failure.
+- `tooling/mutation/contracts.ts` generates a temporary per-package tsconfig with `composite: false`, `incremental: false`, and `noUnused*` disabled so whole-body stubs typecheck cleanly, and merges multi-package `--list --format json` outputs into one JSON array.

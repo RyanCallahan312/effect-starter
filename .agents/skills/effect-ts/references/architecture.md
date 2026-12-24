@@ -84,7 +84,7 @@ test/
   Expose named transitions, rebuild validated field groups through their owners,
   and serialize the read/check/write sequence. A layer-local lock only protects
   callers sharing that instance; use storage-level concurrency control across
-  processes. Never expose arbitrary partial updates.
+  processes. Never expose arbitrary partial updates. See [Domain and Slice Design](./domain-design.md) for the graduation ladder, subdomain organization, guarded field groups, and port-inversion patterns.
 
 ## Enforced conventions
 

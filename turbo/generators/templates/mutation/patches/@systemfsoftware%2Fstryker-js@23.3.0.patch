@@ -11,6 +11,11 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  const parseWithOxc = dual((args) => args.length >= 3, fn(SpanTaxonomy_exports.Spans.instrumentParserParseWithOxc.name)(function* (text, fileName, lang) {
  	const result = (yield* loadOxc).parseSync(fileName, text, {
  		lang,
+@@ -80742,3 +80742,3 @@
+ const methodKindText = (kind) => value(kind).pipe(when("get", () => "get "), when("set", () => "set "), orElse$1(() => ""));
+-const propertyDefinitionModifiers = (node) => `${flagText(node.declare, "declare ")}${flagText(node.accessibility, `${node.accessibility} `)}${flagText(node.static, "static ")}${flagText(node.readonly, "readonly ")}${flagText(node.override, "override ")}`;
++const propertyDefinitionModifiers = (node) => `${flagText(node.declare, "declare ")}${flagText(node.accessibility, `${node.accessibility} `)}${flagText(node.static, "static ")}${flagText(node.override, "override ")}${flagText(node.readonly, "readonly ")}`;
+ const BARE_DEFAULT_EXPORT_KINDS = {
 @@ -82714,7 +82714,7 @@ const instrumentFilesCell = Sandwich_exports.named("stryker.instrument.files")((
  	}))
  });
@@ -38,6 +43,12 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  const UNCLAIMED_LANGUAGE = "javascript";
  const determineLanguage = (fileName, registry) => match$8(registry.entryForExtension(Format_exports.extensionOf(fileName)), {
  	onNone: () => UNCLAIMED_LANGUAGE,
+@@ -103847,1 +103847,1 @@
+-	const finalVerdict = match$6(classifyExit(ClassifyExitCommand.make({ pending: [verdict, terminalDrain].filter((candidate) => candidate !== null) })), {
++	const finalVerdict = match$6(classifyExit(ClassifyExitCommand.make({ pending: [verdict, terminalDrain, metrics.metrics.runtimeErrors > 0 ? "RuntimeError" : null].filter((candidate) => candidate !== null) })), {
+@@ -103853,1 +103853,1 @@
+-	yield* match$1(input.options.incremental, {
++	yield* match$1(input.options.incremental && metrics.metrics.runtimeErrors === 0, {
 @@ -107789,7 +107789,7 @@ var GitDiff = class GitDiff extends Service$1()("@systemfsoftware/stryker-js/git
  var SourceParser = class extends Service$1()("@systemfsoftware/stryker-js/source-parser.service/SourceParser") {};
  //#endregion
@@ -47,7 +58,11 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  const isOxcArray = (value) => Array.isArray(value);
  const isOxcRecord = (value) => isObject$1(value);
  const itemOf = (value) => getOrElse(jsonOf$1(value), () => null);
-@@ -108541,11 +108541,11 @@ const overwriteCommandOf = (handle, fileName) => flatMap$4(handle.stat, (info) =
+@@ -107868,1 +107868,2 @@
+-		const clientLayer = layerWorkerProtocol(layerNet({ path: socketPath }));
++		yield* forkScoped(runDrain(handle.stdout)); // Keep oracle output from blocking the worker RPC pipe.
++		const clientLayer = layerWorkerProtocol(layerNet({ path: socketPath }));
+@@ -108541,11 +108542,11 @@ const overwriteCommandOf = (handle, fileName) => flatMap$4(handle.stat, (info) =
  		leadingText: ""
  	}))
  }));
@@ -62,7 +77,7 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  const drainToSinks = fn(SpanTaxonomy_exports.Spans.runEventStreamDrainToSinks.name)(function* (fs, path, stdio, fileName, toStdout, framed) {
  	yield* scoped$4(gen(function* () {
  		const opened = yield* fs.makeDirectory(path.dirname(fileName), { recursive: true }).pipe(andThen$1(openStreamFile(fs, fileName)), tapError$2(logFileFailure), option$1);
-@@ -113470,7 +113470,7 @@ const mergeInstrumentedFile = (input) => ({
+@@ -113470,7 +113471,7 @@ const mergeInstrumentedFile = (input) => ({
  		onFalse: () => new Map([...input.project.filesToMutate, [input.file.name, input.file]])
  	})
  });
@@ -71,7 +86,7 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  	project: current,
  	file: {
  		...existing,
-@@ -114388,7 +114388,8 @@ const POSSIBLE_CAUSES_OF = (loadedPlugins) => `Possible causes:
+@@ -114388,7 +114389,8 @@ const POSSIBLE_CAUSES_OF = (loadedPlugins) => `Possible causes:
       * The plugin that is using it did not contribute explicit validation. 
        (disable "warnings.unknownOptions" to ignore this warning)`;
  const unknownOptionWarnings = (options, schema) => {
@@ -81,7 +96,7 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  };
  const excessOptionWarningsOf = (options, schema) => value(warningRequested("unknownOptions", options.warnings)).pipe(when(true, () => unknownOptionWarnings(options, schema)), orElse$1(() => []));
  const NON_JSON_PRIMITIVE_TYPES = {
-@@ -123875,7 +123876,7 @@ const priorMutantsOf = (text, basePath) => match$8(decodeOption(fromJsonString(P
+@@ -123875,7 +123877,7 @@ const priorMutantsOf = (text, basePath) => match$8(decodeOption(fromJsonString(P
  		return fileResult.mutants.map((mutant) => ({
  			_tag: "Mutant",
  			id: mutant.id,
@@ -90,11 +105,11 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
  			mutatorName: Mutant_exports.MutatorName.make(mutant.mutatorName),
  			replacement: mutant.replacement ?? mutant.mutatorName,
  			location: mutant.location,
-@@ -126833,2 +126834,3 @@
+@@ -126833,2 +126835,3 @@
  });
 +import { symlink as createLink } from "node:fs/promises";
  const symlinkJunction = fn(SpanTaxonomy_exports.Spans.sandboxSymlinkJunction.name)(function* (to, from) {
-@@ -126838,2 +126840,12 @@ const symlinkJunction
+@@ -126838,2 +126841,12 @@ const symlinkJunction
 -	yield* fsService.symlink(to, from);
 +	if (process.platform === "win32") {
 +		yield* tryPromise({
@@ -108,7 +123,7 @@ index e72c22819e177e1aa89e5ba47518930c8da74951..7302f465281123c15f4263b4349dda03
 +		yield* fsService.symlink(to, from);
 +	}
  });
-@@ -127285,7 +127297,7 @@ const tsconfigOf = (content, input, pathService) => match$2(parseTsConfig(conten
+@@ -127285,7 +127298,7 @@ const tsconfigOf = (content, input, pathService) => match$2(parseTsConfig(conten
  const readSandboxTsconfig = fnUntraced(function* (input) {
  	const pathService = yield* Path$1;
  	const files = yield* ProjectFiles;

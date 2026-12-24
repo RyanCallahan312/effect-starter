@@ -66,7 +66,7 @@ For lifecycle, ownership, or authority changes, record five lines in the plan or
 
 | Change | During iteration |
 | --- | --- |
-| CSS, layout or chart sizing | Format, bundle the web app, run affected responsive specs at 375, 1440 and 2560px; check overflow and rendered label size. |
+| CSS, layout or chart sizing | Format, bundle the web app, run affected responsive specs at 375, 1440, 2560 and 3440px; check overflow and rendered label size. |
 | UI reducer, command or kit control | Mounted interaction tests, web lint and typecheck, then affected keyboard or browser specs. |
 | Transport or API contract | Typecheck both ends; run contract tests and real client/server tests on ephemeral ports, including disconnect and failure paths. |
 | Generators or shared configuration | Run `test:generators`, check sync for drift, build affected fixtures and verify workspace boundaries. |
@@ -80,6 +80,6 @@ Work from the narrowest check outward:
 - Workspace checks: `bun run lint`, `bun run typecheck`, `bun run boundaries`, `bun run check:effect-skill`, and `bun run test`.
 - Standard completion gate: `bun run check` (`workspace:sync:check`, `toolchain:sync:check`, `lint`, `typecheck`, `check:effect-skill`, `boundaries`, and `test`).
 
-**Zero-diagnostic invariant:** Lint, formatting, typecheck, builds, and tests must exit `0` with zero errors, warnings, hints, Vitest stderr, skipped tests, or unexpected Effect `Warn`/`Error`/`Fatal` logs. Capture intentional logged warnings via `createLogCapture()` and its `expectWarnings` method from `@starter/testing/logs`. Fix causes rather than silencing diagnostics with disable comments, ignores, or relaxed configs.
+**Zero-diagnostic invariant:** Lint, formatting, typecheck, builds, and tests must exit `0` with zero errors, warnings, hints, Vitest stderr, skipped tests, or unexpected Effect `Warn`/`Error`/`Fatal` logs. `ignoreEffectSuggestionsInTscExitCode: false` causes Effect language-service suggestions to fail `tsrs`. Capture intentional logged warnings via `createLogCapture()` and its `expectWarnings` method from `@starter/testing/logs`. Fix causes rather than silencing diagnostics with disable comments, ignores, or relaxed configs.
 
 Shared test utilities live in [packages/testing/support/](packages/testing/support/). See the [harness guide](.agents/skills/testing/references/effect-native-and-concurrency.md#shared-test-harness) and [harness.test.ts](packages/testing/test/harness.test.ts) for examples.

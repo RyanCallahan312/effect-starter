@@ -21,6 +21,7 @@ describe("offline Turborepo generators", () => {
     const watched = [
       "package.json",
       "AGENTS.md",
+      ".agents/skills/testing/SKILL.md",
       "tooling/tsconfig.json",
       "tooling/package.json",
       ".gitignore",
@@ -191,6 +192,16 @@ describe("offline Turborepo generators", () => {
     }
 
     assert.ok(existsSync(repo.file("tooling/mutation/scopes.ts")));
+    assert.ok(
+      existsSync(
+        repo.file(".agents/skills/testing/references/oracles-and-mutation.md")
+      )
+    );
+    assert.ok(
+      repo
+        .read(".agents/skills/testing/SKILL.md")
+        .includes("./references/oracles-and-mutation.md")
+    );
     assert.deepEqual(repo.json("mcp.json"), {
       mcpServers: { stryker: strykerServer },
     });
@@ -209,10 +220,11 @@ describe("offline Turborepo generators", () => {
       "tooling",
       "test",
       "--",
-      "tooling/mutation/contracts.test.ts"
+      "tooling/mutation/contracts.test.ts",
+      "tooling/mutation/run.test.ts"
     );
 
-    assert.match(contractTests, /"numPassedTests":9\b/u);
+    assert.match(contractTests, /"numPassedTests":11\b/u);
   });
 
   test("mutation merges existing mcp.json servers and patchedDependencies", async () => {

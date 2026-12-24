@@ -63,8 +63,51 @@ const decodeMise = Schema.decodeUnknownEffect(
   Schema.Struct({ tools: Schema.Struct({ bun: Schema.String }) })
 );
 
+const decodeTsBase = Schema.decodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      compilerOptions: Schema.Struct({
+        plugins: Schema.Array(
+          Schema.Struct({
+            ignoreEffectSuggestionsInTscExitCode: Schema.optional(
+              Schema.Boolean
+            ),
+            name: Schema.String,
+          })
+        ),
+      }),
+    })
+  )
+);
+
+const extractTurboRunTasks = (command: string): readonly string[] => {
+  const tasks: string[] = [];
+
+  for (const segment of command.split(/&&|\|\||;/u)) {
+    const tokens = segment.trim().split(/\s+/u);
+
+    if (tokens[0] !== "turbo" || tokens[1] !== "run") {
+      continue;
+    }
+
+    for (const token of tokens.slice(2)) {
+      if (token !== "" && !token.startsWith("-")) {
+        tasks.push(token);
+      }
+    }
+  }
+
+  return tasks;
+};
+
 const generatorDocs = ["README.md", "AGENTS.md"] as const;
 const docs = [...generatorDocs, ".changeset/README.md"] as const;
+
+const commandDocs = [
+  ...docs,
+  ".agents/skills/effect-ts/SKILL.md",
+  ".agents/skills/testing/SKILL.md",
+] as const;
 
 const namesIn = (text: string, pattern: RegExp) =>
   new Set(
@@ -153,6 +196,27 @@ layer(BunServices.layer, { excludeTestServices: true })(
               ).toBe(true);
             }
           }
+
+          for (const [scriptName, command] of Object.entries(
+            rootManifest.scripts ?? {}
+          )) {
+            for (const task of extractTurboRunTasks(command)) {
+              if (task.startsWith("//#")) {
+                const target = task.slice("//#".length);
+                expect(
+                  rootScripts.has(target),
+                  `root script "${scriptName}" invokes Turbo root task "${task}", but root script "${target}" does not exist`
+                ).toBe(true);
+              } else {
+                expect(
+                  workspaceScripts.has(task) ||
+                    (Object.hasOwn(turbo.tasks, `//#${task}`) &&
+                      rootScripts.has(task)),
+                  `root script "${scriptName}" forwards Turbo task "${task}", which no workspace or root task implements`
+                ).toBe(true);
+              }
+            }
+          }
         })
     );
 
@@ -171,7 +235,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
             (yield* fs.exists(binDir)) ? yield* fs.readDirectory(binDir) : []
           );
 
-          for (const doc of docs) {
+          for (const doc of commandDocs) {
             const text = yield* fs
               .stream(path.join(root, doc))
               .pipe(Stream.decodeText(), Stream.mkString);
@@ -322,7 +386,6 @@ layer(BunServices.layer, { excludeTestServices: true })(
           "@rc312/oxlint-rules",
           "oxfmt",
           "oxlint",
-          "oxlint-tsgolint",
           "tsrs",
           "ultracite",
           "vitest",
@@ -448,6 +511,51 @@ layer(BunServices.layer, { excludeTestServices: true })(
         expect(result.stderr).toBe("");
         expect(result.stdout.trim().split(/\r?\n/u)).toEqual(ignored);
       })
+    );
+
+    it.effect(
+      "Effect skill and AGENTS.md policy match compiler and import conventions",
+      () =>
+        Effect.gen(function* checkSkillPolicy() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+
+          const tsBase = yield* decodeTsBase(
+            yield* fs.readFileString(path.join(root, "tsconfig.base.json"))
+          );
+
+          const effectPlugin = tsBase.compilerOptions.plugins.find(
+            (plugin) => plugin.name === "@effect/language-service"
+          );
+
+          expect(effectPlugin?.ignoreEffectSuggestionsInTscExitCode).toBe(
+            false
+          );
+
+          const skill = yield* fs.readFileString(
+            path.join(root, ".agents/skills/effect-ts/SKILL.md")
+          );
+
+          const agents = yield* fs.readFileString(path.join(root, "AGENTS.md"));
+
+          expect(
+            skill,
+            "SKILL.md must not claim Effect LS suggestions exit 0 unconditionally"
+          ).not.toMatch(/\(suggestions exit `?0`?\)/iu);
+          expect(
+            skill.includes("ignoreEffectSuggestionsInTscExitCode: false"),
+            "SKILL.md must document ignoreEffectSuggestionsInTscExitCode: false"
+          ).toBe(true);
+          expect(
+            agents.includes("ignoreEffectSuggestionsInTscExitCode: false"),
+            "AGENTS.md must document ignoreEffectSuggestionsInTscExitCode: false"
+          ).toBe(true);
+          expect(
+            skill,
+            "SKILL.md must not forbid # imports used by workspace packages"
+          ).not.toMatch(/\bDo not introduce\s+`#`\s+aliases\b/iu);
+        })
     );
 
     it.effect("offline root scripts run without varlock", () =>
