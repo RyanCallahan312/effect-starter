@@ -132,7 +132,7 @@ test("fixture value", () => expect(value).toBe(${index}));
     assert.deepEqual(pkg.catalogs?.["infrastructure"], {
       alchemy: "2.0.0-beta.88",
       "@alchemy.run/cloudflare": "2.0.0-beta.88",
-      "@distilled.cloud/cloudflare": "1.0.0-rc.25",
+      "@distilled.cloud/cloudflare": "1.0.0-rc.23",
     });
     const release = "bun run --cwd packages/infra release";
     assert.partialDeepStrictEqual(pkg.scripts, {

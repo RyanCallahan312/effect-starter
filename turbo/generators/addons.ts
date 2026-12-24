@@ -285,7 +285,7 @@ const Infra = Schema.Struct({
 const infrastructure = {
   alchemy: "2.0.0-beta.88",
   "@alchemy.run/cloudflare": "2.0.0-beta.88",
-  "@distilled.cloud/cloudflare": "1.0.0-rc.25",
+  "@distilled.cloud/cloudflare": "1.0.0-rc.23",
 };
 
 const infraScripts = () => {
