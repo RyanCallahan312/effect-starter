@@ -28,8 +28,13 @@ export const renameUser = (user: User, name: string) =>
 
 ## Codecs and Recursion
 
-- Use `Schema.decodeTo` with `SchemaTransformation.transform` (infallible) or `SchemaTransformation.transformEffect` (fallible/effectful, returning `SchemaIssue.Issue`); test both decode and encode directions.
+- Use `Schema.decodeTo` with `SchemaTransformation.transform` (infallible) or `SchemaTransformation.transformEffect` (fallible/effectful, returning `SchemaIssue.Issue`); enforce domain bounds (e.g., `Schema.isGreaterThanOrEqualTo(0)` / non-negative patterns for money and quantities) and test both decode and encode directions.
 - Use `Schema.suspend` for recursive contracts and test malformed deep input alongside finite valid values.
+- **4.2.2 Quick Signatures:**
+  - `Schema.decodeTo(toSchema, SchemaTransformation.transformEffect({ decode: (e, opts) => Effect<T, SchemaIssue.Issue>, encode: (t, opts) => Effect<E, SchemaIssue.Issue> }))`
+  - `new SchemaIssue.InvalidValue({ message: "..." }, input)` — `annotations` is the **first** argument, `input` is the second.
+  - `const V = VariantSchema.make({ variants: ["select", "public"], defaultVariant: "select" })` -> `V.Struct(...)`, `V.FieldOnly(["select"])(s)`, `V.FieldExcept(["public"])(s)`, `V.extract(schema, "public")`.
+  - `Schema.suspend((): Schema.Codec<Node> => NodeSchema)` for recursive codecs.
 
 ## Variants and Errors
 

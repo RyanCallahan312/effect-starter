@@ -11,7 +11,8 @@ A `Stream<A, E, R>` is lazy and pull-based; a `run*` destructor starts acquisiti
 ## Backpressure, fan-out, and tracing
 
 - **Buffering:** `Stream.buffer({ capacity, strategy: "suspend" })` (default lossless; use `"dropping"`/`"sliding"` only when loss is product semantics).
-- **Fan-out:** `Stream.broadcastN(src, { n, capacity, strategy: "suspend" })` for a fixed group (consume concurrently); `Stream.broadcast` (with optional `replay`) for late joiners; `Stream.share` for overlapping shared upstream.
+- **Fan-out:** `const [left, right] = yield* src.pipe(Stream.broadcastN({ n: 2, capacity, strategy: "suspend" }))` inside `Effect.scoped` (returns `Effect<TupleOf<N, Stream<A, E>>, never, Scope | R>`; consume all branches concurrently); `Stream.broadcast` (with optional `replay`) for late joiners; `Stream.share` for overlapping shared upstream.
+- **Push callback:** `Stream.callback<A, E, R>((queue) => Effect.acquireRelease(subscribe(queue), unsubscribe), { bufferSize })` where `queue` is `Queue.Queue<A, E | Cause.Done>` (emit via `Queue.offer(queue, a)`, finish via `Queue.end(queue)`, fail via `Queue.failCause(queue, cause)`).
 - **Lifecycle & tracing:** run long-lived consumers via `Effect.forkScoped` in their owning Layer; end queues gracefully (`Queue.end`) and drain before failing pending callers ([subprocess-protocols.md](./subprocess-protocols.md)). Attach definition-site `Stream.withSpan("Domain.stream")` on lazy pipelines. Reserve `catchCauseIf` for explicit supervision boundaries.
 
 ```ts test

@@ -9,7 +9,7 @@ Prove caller-visible behavior at the smallest layer capable of rejecting a plaus
 
 - **Independent expectations:** Derive expected outcomes from domain rules or an independent reference model, not production helpers or mirrored branches.
 - **Reproduce before fixing:** Confirm a failing assertion on unchanged production first (a deterministic barrier for a race, or a targeted property/boundary check).
-- **Regression value:** Keep a test only when it guards a realistic regression that types, Effect Schemas, Oxlint (zero suppressions), and existing properties miss. Extend an existing property or table before adding another example test, and avoid brittle snapshots or tautological assertions.
+- **Regression value:** Keep a test only when it guards a realistic regression that types, Effect Schemas, Oxlint (zero suppressions), and existing properties miss. Extend an existing property or table before adding another example test, and avoid brittle snapshots or tautological assertions. For configurable bounds (capacity, concurrency, TTL, retry limits), test at least two distinct values so hardcoded constants cannot pass; test mixed `Cause.combine(Fail, Interrupt)` on cancellation-sensitive recovery paths; pipe `checkpoints.gate.enter` through `Effect.asVoid` when passing it as a `void` callback.
 
 ## Proof-Layer Router
 

@@ -43,6 +43,8 @@ The workspace sets `missingConcurrencyOption: "error"` globally in `tsconfig.bas
 
 Join fallible fibers or have a named supervisor report failures. Recover expected errors with `catchTag`, `catch`, or `catchIf`; reserve `catchCauseIf` for a true supervision boundary that must inspect defects or interruption. Do not turn interruption into a successful worker pass.
 
+**Mixed `Fail + Interrupt` causes:** `Effect.result` and `Effect.partition` recover a `Fail` reason even when `Cause.hasInterrupts(cause)` is true (unless a `Die` is present). In cancellation-sensitive batch loops, preserve interruption before partitioning (e.g., inspect `Cause.hasInterrupts(cause)` with `Effect.catchCause` / `Effect.exit` and re-fail with `Effect.failCause(cause)` instead of recording a rejection), and test `Cause.combine(Cause.fail(...), Cause.interrupt(...))` under `{ concurrency: 1 }` to verify later items never start.
+
 ## State and time
 
 Use `Ref` for process-local atomic state. Use transactional collections and `Effect.tx` when several in-memory changes must commit atomically. Neither is durable across process loss: persist checkpoints and leases.

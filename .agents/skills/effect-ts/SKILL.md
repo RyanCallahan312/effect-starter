@@ -56,7 +56,7 @@ Read the 1–2 references matching your active task surface; skip general refere
 - **First-pass lint/TS traps:**
   - Always brand `Schema.Class`/`TaggedClass`/`TaggedError` with `{ readonly brand: unique symbol }`; use `Schema.Finite`/`Schema.Int`; derive exported/service object types from schemas; use `Schema.Json` or a schema type instead of `unknown` params in `src/`.
   - Use `Schema.is(MyError)(x)` (never `instanceof`); wrap exported generators in `Effect.fn`; in `Effect.mapError`, name the original error and pass `cause: Redacted.make(cause)`; use `Effect.fail(...)` for expected/test errors (never `Effect.die`).
-  - Omit optional keys instead of passing `undefined` (`exactOptionalPropertyTypes`); use `void` only as a return type or generic type arg; add `/u` to RegExp literals; keep `expect(...)` directly inside `it.effect`/`it.live` and return the Effect (never `runPromise` in tests).
+  - Omit optional keys instead of passing `undefined` (`exactOptionalPropertyTypes`); avoid redeclaring imported/local names (`no-redeclare`); use `SqlSchema` helpers instead of manual row-type assertions on `sql` templates; use `void` only as a return type or generic type arg; add `/u` to RegExp literals; keep `expect(...)` directly inside `it.effect`/`it.live` and return the Effect (never `runPromise` in tests).
 
 ## Boundary Rules
 
@@ -73,7 +73,8 @@ Read the 1–2 references matching your active task surface; skip general refere
 ## Proof & Test Rigor
 
 - **Real boundary seams:** bind servers on `port: 0` (`BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 })`) and gate listener bind behind startup replay, exercise production transport/command wiring on error/reload paths, reopen SQL stores across disjoint scopes, and upgrade DBs with prior migrations recorded.
-- **Full invariants & infra failures:** decode full persisted payloads or remount from storage, assert unwrapped redacted causes preserve driver diagnostics and fail `Schema.toCodecJson`, cancel an _earlier_ (non-LIFO) subscriber, reject near-miss inputs (`--flag=false`, padded IDs, caller mutation), and test transport/disconnect, SQL `COMMIT`, stream read, and pre-registration synchronous throw errors.
+- **Full invariants & infra failures:** decode full persisted payloads or remount from storage, assert unwrapped redacted causes preserve driver diagnostics and fail `Schema.toCodecJson`, cancel an _earlier_ (non-LIFO) subscriber, reject near-miss inputs (`--flag=false`, padded IDs, negative money/quantities, caller mutation), and test transport/disconnect, SQL `COMMIT`, stream read, and pre-registration synchronous throw errors.
+- **Parametric bounds & hook barriers:** for configurable limits (capacity, concurrency, TTL, retry count), test at least **two distinct values** (e.g., capacity `1` vs `2`) asserting exact buffered/in-flight counts so hardcoded constants cannot pass; pipe `checkpoints.gate.enter` through `Effect.asVoid` whenever passing it as a `void` callback.
 
 ## Verification & Error Recovery
 
