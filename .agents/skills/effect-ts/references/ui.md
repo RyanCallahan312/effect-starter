@@ -80,9 +80,18 @@ Resolve a real container in the DOM-enabled browser entry. Launch the mount laye
 
 **One writer per external fact.** Only `HtmlSubscription.onConnectivity` drives `online`. Handle the offline-to-online edge in `Online` and issue one pending-sync command there. `Tick` updates time only; sampling connectivity there can consume the edge. Feed a mounted test `offline → edit → Tick → Online(true) → Online(true)` and count exactly one sync through a fake layer.
 
+**Stale refreshes & loopback offline.** When an async refresh can race with local editing, track a `generation` counter incremented on each local edit and discard refresh responses whose captured generation no longer matches. When `HtmlSubscription.onConnectivity` emits `online: false`, check whether the configured endpoint is loopback (`localhost` / `127.0.0.1`) before locking out local editing — remote sync respects offline, while loopback stays usable.
+
+**Mounted testing quick reference (`effect/ui/html/testing` + `effect/ui/testing`).**
+
+- `const play = yield* HtmlPlay.make(MyComponent, props)` with `Effect.provide(TestHost.layer())`
+- Locators: `HtmlLocator.role("button", { name })`, `HtmlLocator.label(text)`, `HtmlLocator.text(text)`
+- Actions & assertions: `play.click(loc)`, `play.fill(loc, value)`, `play.press(key)`, `play.expect(loc).toHaveAttribute(name, val)`, `play.expect(loc).toHaveValue(val)`, `play.expect(loc).toBeVisible()`, `play.expect(loc).toBeFocused()`, `play.expect(loc).toBeEnabled()`, `play.expect(loc).toBeDisabled()`
+- Global browser/window events (e.g. `online`/`offline`, `keydown`): merge `TestGlobalEvents.layer` next to `TestHost.layer()`, fire with `yield* TestGlobalEvents.fire("window", "offline")`, then `yield* TestHost.settle`.
+
 ## Kit chooser
 
-Inspect `node_modules/effect/src/ui/kit/` **before building a custom control**. Read the part anatomy, event schemas, focus and keyboard behavior in the installed module. Check its export in `index.ts`; task names are not always component names.
+Use the controls and snippets below before building a custom control; only run `bun run lookup-api --module effect/ui/kit <Control>` (or inspect `node_modules/effect/src/ui/kit/`) when you need an unlisted control or prop signature (task names are not always component names).
 
 | Task | 4.2.2 primitive and decision |
 | --- | --- |

@@ -96,6 +96,8 @@ Choose the constructor that matches acquisition:
 
 Use `Layer.provide` to satisfy and hide dependencies, `Layer.provideMerge` only when they must remain available, and `Layer.mergeAll` for independent peers. Compose a named, topologically ordered runtime layer near the entrypoint and provide it once. Reuse the same layer value when its scoped resource must be shared.
 
+**Layer acquisition errors & `.d.ts` hygiene.** Effect 4.2.2 has **no** layer-level mapError or fail helper — translate acquisition failures inside `make` or `Layer.effect` with `Effect.mapError` (preserving the original cause via `Schema.Redacted(Schema.Unknown)`). Export every error class and branded type referenced by an exported layer or service signature so `bun run build` emits clean `.d.ts` declarations without `TS2883`, `TS2527`, or `TS4023`.
+
 Fork long-lived streams, listeners, workers, and loops into layer scope with `Effect.forkScoped`; layer acquisition must complete. See [resource ownership](./resources-concurrency.md#ownership) for scoped and local acquisition.
 
 ```ts

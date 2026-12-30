@@ -1,6 +1,6 @@
 # RPC over HTTP and WebSocket
 
-Contents: [Contract and adapters](#contract-and-adapters) · [Ephemeral-port proof](#ephemeral-port-proof)
+Contents: [Contract and adapters](#contract-and-adapters) · [Readiness and disconnect cleanup](#readiness-and-disconnect-cleanup) · [Ephemeral-port proof](#ephemeral-port-proof)
 
 ## Contract and adapters
 
@@ -95,6 +95,37 @@ export const sample = Effect.fn("Catalog.sample")(function* sample(
 `Payload` describes constructor input, not encoded bytes. `Success` is the decoded result; for a streaming procedure it is the **stream**, not one item. Keep the client scope open through consumption. Provide `http` with the full HTTP `/rpc` URL or `websocket` with the WS `/rpc/ws` URL around `sample`. For repeated calls capture one client in a service layer as in the [CLI](./cli.md).
 
 Build both outer server effects **once** in the router layer scope. They fork servers and return request effects. Route those effects in the request scope. Before exposing the fixture beyond tests, apply [host, origin and auth checks](./http.md) to both paths, including before upgrade. Preserve `Accept` through proxies.
+
+## Readiness and disconnect cleanup
+
+**Acquire → replay → ready → bind.** Complete storage initialization and startup replay _inside_ the dependency layer's `Layer.effect` acquisition before `HttpRouter.serve` binds the listening socket. Never fork startup replay fire-and-forget while opening the port, or clients will observe transient not-ready failures and startup failures will be hidden.
+
+**Scoped stream subscriber cleanup.** Every streaming RPC handler that registers a queue or callback must release it via `Stream.unwrap` + `Effect.acquireRelease` or `Stream.ensuring` so client disconnect or stream cancellation unregisters the subscriber deterministically:
+
+```ts
+import { Effect, Queue, Ref, Stream } from "effect";
+
+export const subscribeRevisions = (
+  subscribers: Ref.Ref<ReadonlySet<Queue.Queue<number>>>
+) =>
+  Stream.unwrap(
+    Effect.acquireRelease(
+      Effect.gen(function* registerSubscriber() {
+        const queue = yield* Queue.bounded<number>(16);
+        yield* Ref.update(subscribers, (set) => new Set([...set, queue]));
+
+        return queue;
+      }),
+      (queue) =>
+        Ref.update(subscribers, (set) => {
+          const next = new Set(set);
+          next.delete(queue);
+
+          return next;
+        }).pipe(Effect.andThen(Queue.shutdown(queue)))
+    ).pipe(Effect.map((queue) => Stream.fromQueue(queue)))
+  ).pipe(Stream.withSpan("Revisions.subscribe"));
+```
 
 ## Ephemeral-port proof
 

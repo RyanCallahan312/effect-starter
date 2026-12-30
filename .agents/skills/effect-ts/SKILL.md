@@ -10,15 +10,19 @@ Use installed Effect 4 patterns and the target repository's conventions. Establi
 
 ## Source Rule
 
-Before guessing about an unfamiliar or unstable API, read in this order:
+Keep context lean so verification and iteration stay fast:
 
-1. The nearest `AGENTS.md` and package-local guidance.
-2. [Installed version and API changes](./references/installed-version.md).
-3. `bun run tooling lookup-api <query>` for fast local lookup of Effect 4.2.2 exported symbols and declarations.
-4. `node_modules/effect/AGENTS.md` and its linked `ai-docs/src/` examples.
-5. Source and declarations in that installed package (`src/` and `dist/`).
-
-The root Bun catalog pins `effect@4.2.2`. Check [migration names and optional integrations](./references/installed-version.md#replace-beta-era-names) before adapting v3 or beta examples (including catchAll, either, Layer.scoped and Context.Tag).
+1. **Read at most 1–2 primary references** matching the task surface below. Do **not** preload `installed-version.md`, `architecture.md`, `services-layers.md`, or `schema-advanced.md` when the defaults below or the existing package files already show the conventions.
+2. **Effect 4.2.2 export paths & beta renames** (root catalog pins `effect@4.2.2`):
+   - Public subpaths (never beta unstable subpaths or legacy scoped platform/schema packages): `effect` (`Schema`, `Effect`, `Layer`, `Context`, `Stream`, `Schedule`, `Cache`, `Config`, `Result`), `effect/sql`, `effect/rpc`, `effect/http`, `effect/cli`, `effect/ai`, `effect/workflow`, `effect/cluster`, `effect/process`, `effect/crypto`, `effect/ui`, `effect/ui/html`, `effect/ui/kit`, `effect/testing`.
+   - Common v3/beta renames: Context Tag -> `Context.Service`, scoped layer -> `Layer.effect`, catchAll -> `Effect.catch`, either -> `Effect.result`, Either -> `Result`, TaggedErrorClass -> `Schema.TaggedError`, lowercase Config helpers -> `Config.String`/`Config.Boolean`/`Config.Redacted`, Schedule both/either/take -> `Schedule.max([...])`/`Schedule.min([...])`/`Schedule.upTo({ times })`.
+   - **No layer-level mapError/fail helpers**: translate acquisition errors inside `make` / `Layer.effect` with `Effect.mapError` + `Redacted.make(cause)`.
+3. **Bounded API lookup before reading raw source**: Only for unfamiliar or specialized APIs (not routine `Effect`/`Schema`/`Ref` operations), run local declaration lookup before opening `node_modules/effect/src/`:
+   ```sh
+   bun run lookup-api <query>
+   bun run lookup-api --module <subpath> <query>
+   ```
+   Nearest `AGENTS.md` and package-local guidance still take precedence.
 
 ## Implementation Order
 
@@ -29,38 +33,42 @@ The root Bun catalog pins `effect@4.2.2`. Check [migration names and optional in
 
 ## Branch Chooser
 
-Read only the references matching the task. Read every matching branch when a change crosses concerns.
+Open **only the 1–2 primary references** directly needed for the current task.
+
+### Primary Task References
 
 | Task | Reference |
 | --- | --- |
-| Version checks, beta-to-stable API names, package exports | [Effect 4.2.2 export-path map](./references/installed-version.md#effect-422-export-path-map) |
-| Sorting, instant cutoffs, uniqueness, indexes and random selection | [Collections, order and time](./references/collections-order-time.md) |
-| Schemas, brands, variants, errors, codecs, recursion, evolution | [Schema](./references/schema-advanced.md) |
-| Services, `make` factories, Layers, colocation, `Effect.fn`, scoped workers | [Services and Layers](./references/services-layers.md) |
-| Workspace boundaries, slice layout, generators, dependency direction | [Architecture](./references/architecture.md) |
-| Graduation ladder, subdomains, guarded records, ports and pattern glossary | [Domain and Slice Design](./references/domain-design.md) |
-| Environment or runtime configuration, `ConfigProvider` | [Config](./references/config.md) |
-| Retry, repeat, polling, backoff, jitter, timeout policy | [Scheduling](./references/scheduling.md) |
-| TTL caches, memoization, concurrent dedupe, request batching | [Caching](./references/caching.md) |
-| Scope, resources, fibers, synchronization, bounded concurrency | [Resources and Concurrency](./references/resources-concurrency.md) |
-| Streams, event sources, pagination, backpressure, consumers | [Streams](./references/streams.md) |
-| Promises, callbacks, events, async iterables, native streams | [Foreign APIs](./references/foreign-apis.md) |
+| Schemas, brands, variants, errors, codecs, recursion | [Schema](./references/schema-advanced.md) |
+| Services, `make` factories, Layers, `Effect.fn`, scoped workers | [Services and Layers](./references/services-layers.md) |
+| Workspace boundaries, slice layout, generators, diagnostics | [Architecture](./references/architecture.md) |
+| SQLite WAL, `SqlSchema`, atomic transactions, `VACUUM INTO` backups | [SQLite](./references/sqlite.md) |
+| Shared RPC contracts, HTTP & WebSocket servers, readiness & cleanup | [RPC over HTTP](./references/rpc-http.md) |
+| Effect UI components, kit controls, storage isolation, `HtmlPlay` tests | [Effect UI](./references/ui.md) |
+| Contract-derived CLI commands, flags, structured stdout | [CLI](./references/cli.md) |
+| MCP stdio transport, explicit allowlists, stderr logging | [MCP](./references/mcp.md) |
+| Scope, resources, fibers, bounded concurrency, streams, retry, cache | [Resources and Concurrency](./references/resources-concurrency.md) · [Scheduling](./references/scheduling.md) · [Caching](./references/caching.md) · [Streams](./references/streams.md) |
+| Promises, callbacks, abort/unsubscribe cancellation | [Foreign APIs](./references/foreign-apis.md) |
+| Effect tests, `TestClock`, `sleepWitness`, service doubles | [Workspace testing skill](../testing/SKILL.md) · [Dual-tag test layer](./references/testing.md#stateful-test-services) |
+| Durable `Workflow` & `Activity` (`effect/workflow`) | [Workflows](./references/workflows.md) |
+| Sharded `Entity` & `TestRunner` (`effect/cluster`) | [Clustering](./references/clustering.md) |
+
+### Specialized References (Read Only When Specifically Needed)
+
+| Task | Reference |
+| --- | --- |
+| Full 4.2.2 export table & beta-to-stable migration checklist | [Installed version](./references/installed-version.md) |
+| Sorting, instant cutoffs, indexes, random selection | [Collections, order and time](./references/collections-order-time.md) |
+| Graduation ladder, subdomains, guarded records, ports | [Domain and Slice Design](./references/domain-design.md) |
+| Environment configuration & `ConfigProvider` | [Config](./references/config.md) |
 | `FileSystem`, `Path`, child processes, encoding, platform Layers | [Platform I/O](./references/platform.md) |
-| Effect tests, virtual time, service doubles, synchronization | [Workspace testing skill](../testing/SKILL.md) · [Dual-tag test layer](./references/testing.md#stateful-test-services) |
-| Effect SQL, Postgres, or Effect-native Drizzle | [SQL](./references/sql.md) |
-| SQLite under Bun and Node, WAL, transactions and recovery | [SQLite](./references/sqlite.md) |
-| Multiplexed subprocess requests, duplicate replies and EOF | [Subprocess protocols](./references/subprocess-protocols.md) |
-| Shared RPC contracts, HTTP and WebSocket clients and servers | [RPC over HTTP](./references/rpc-http.md) |
-| Contract-derived commands, flags and structured output | [CLI](./references/cli.md) |
-| MCP stdio transport and tool permissions | [MCP](./references/mcp.md) |
-| Browser components, kit controls, persistence and responsive layout | [Effect UI](./references/ui.md) |
-| HTTP clients, Bun servers, Workers, and provider adapters | [HTTP](./references/http.md) |
-| Bun entrypoints, `ManagedRuntime`, shutdown, telemetry | [Runtime and Observability](./references/runtime-observability.md) |
-| Durable workflows and activities | [Workflows](./references/workflows.md) |
-| Entities, sharding, cluster transport and storage | [Clustering](./references/clustering.md) |
-| AI, CLI, GraphQL, RPC, HTTP API, OpenAPI, other specialized modules | [Specialized Modules](./references/specialized.md) |
+| Postgres or Effect-native Drizzle | [SQL](./references/sql.md) |
+| Multiplexed NDJSON subprocess request/reply protocols | [Subprocess protocols](./references/subprocess-protocols.md) |
+| HTTP clients, Bun servers, Workers, origin/auth hardening | [HTTP](./references/http.md) |
+| Bun entrypoints, `ManagedRuntime`, graceful shutdown, telemetry | [Runtime and Observability](./references/runtime-observability.md) |
+| AI, GraphQL, HTTP API, OpenAPI, other specialized modules | [Specialized Modules](./references/specialized.md) |
 | Service families, plugins, optional capabilities, stored callbacks | [Service composition and scope](./references/composition.md) |
-| Atomic writes, storage and wire schemas, shared settings, HTTP errors | [Data boundaries](./references/data-boundaries.md) |
+| Atomic writes, storage/wire schemas, shared settings, HTTP errors | [Data boundaries](./references/data-boundaries.md) |
 | Chat isolation, typed decisions, generated schemas, browser RPC | [AI and RPC](./references/ai-and-rpc.md) |
 
 These last three references adapt patterns from Harry Solovay’s Effect Miami talk ([slides](https://github.com/harrysolovay/effect-miami/blob/main/slides.md), [recording](https://www.youtube.com/watch?v=_tSGby_q890)). Each describes what to test at the caller's boundary. In review, identify the triggering input or event order and the observable failure.
@@ -145,18 +153,26 @@ These last three references adapt patterns from Harry Solovay’s Effect Miami t
 - Synchronize tests with [explicit signals](../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers), not sleeps.
 - Do not hand-roll TTL/in-flight caches when `Cache` fits.
 
-## Error Recovery
+## Error Recovery & Zero-Churn Triage
+
+During iteration, run targeted package checks (`bun run fix <pkg>`, `bun run --cwd <pkg> typecheck`, `bun run --cwd <pkg> test`) before running root `bun run build` and `bun run check` once at completion. Do **not** run `bun run test:generators` unless you edited `turbo/generators/`.
 
 | Failure | Fix |
 | --- | --- |
-| Missing or renamed Effect API (v3/beta name) | Run `bun run tooling lookup-api <query>`, read [Installed Version](./references/installed-version.md), and check `node_modules/effect/src/` before retrying. |
-| Cascading typecheck errors (`TS2305`/`TS2307`/`TS2339` alongside `TS377030`) | **Zero-Churn Triage:** fix the earliest `TS2305`, `TS2307`, or `TS2339` (broken import, missing export, or wrong property) first before chasing downstream `TS377030` Effect diagnostics that often vanish once types resolve. |
-| `Schema.make` type/runtime mismatch or `newSchemaClass` (`TS377094`) | Module-level `Schema.make` builds a schema from an AST; construct schema class and tagged error instances with `MyClass.make(...)` or `MyClass.makeEffect(...)`, not `new MyClass(...)`. |
+| `TS377030 anyUnknownInErrorContext` or cascading `TS2305`/`TS2307`/`TS2339`/`no-unsafe-*` | **Zero-Churn Triage:** fix the **first** unresolved export, module, member, or non-yieldable error in the file before touching downstream `TS377030` lines; cascades usually vanish. |
+| Declaration emit (`TS2883`, `TS2527`, `TS4020/4023/4026`) | Export every error class, branded schema, or type referenced by an exported function/layer signature, or annotate the exported return type explicitly. |
+| Missing layer mapError/fail or v3/beta API | Translate acquisition errors inside `make` / `Layer.effect` with `Effect.mapError` + `Redacted.make(cause)`. Run `bun run lookup-api <query>` or check [Installed Version](./references/installed-version.md). |
+| `Schema.make` type/runtime mismatch or `newSchemaClass` (`TS377094`) | Module-level `Schema.make` builds a schema from an AST; construct `Schema.Class`, `Schema.TaggedClass`, and `Schema.TaggedError` values with `MyClass.make(...)` or `MyClass.makeEffect(...)`, not `new MyClass(...)`. |
 | `deterministicKeys` (`TS377049`) | Use the exact package+path identifier reported by `tsrs` for `Context.Service` (for example `@scope/pkg/slice/service/MyService`; `src/` and `index` are omitted, and matching filename/class names deduplicate). |
+| `eslint(no-redeclare)` on schema + type | Never export a value and `type` with identical names: name the schema `FooSchema` and derive `export type Foo = typeof FooSchema.Type` (or use `Schema.Class`). |
+| `TS377033 multipleEffectProvide` / `strict(no-incidental-facade)` | Merge layers (`Layer.merge` / `Layer.provideMerge`) into one `Effect.provide(...)` call; call owning functions directly instead of pass-through wrappers. |
+| `typescript(no-invalid-void-type)` | Keep `void` only as a return type or `Effect.Effect<void>`; use `undefined` in unions, `Deferred`/`Queue` payloads, or generic type args when flagged. |
+| `TS377006 missingReturnYieldStar` / `TS377037 schemaSyncInEffect` / `TS377188 missingConcurrencyOption` | Use `return yield*` for terminal failures, `Schema.decodeEffect`/`encodeEffect` inside generators, and explicit `{ concurrency: 1 }` or `{ concurrency: N }` on `Effect.forEach`. |
+| `strict(no-exported-plain-effect-gen)` / `package-tests(no-manual-runner)` / `strict(no-anonymous-table)` | Wrap exported generator ops in `Effect.fn`, return Effects to `it.effect` instead of `Effect.runPromise`, and place long-lived `Map`/`Set` state inside a named service module. |
+| `anti-slop-effect(no-manual-tagged-construction)` / `strict(no-name-comparison)` | Construct tagged values with `.make(...)` and compare branded/schema owners via `Schema.is` or `Union.match` rather than raw string checks. |
 | Scoped resource closes before service use | Remove inner `Effect.scoped` inside `Layer.effect`; the layer already owns the `Scope`. |
 | `TestClock` test hangs on sleep or retry | Use `sleepWitness` to confirm registration before advancing time. See [deterministic timers](../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers). |
-| Effect language-service diagnostic or suggestion (`schemaNumber`, `schemaClassMissingBrand`, `floatingEffect`) | Read the typecheck output and fix the cause: use `Schema.Finite`, add the schema brand, or compose/yield the Effect. `ignoreEffectSuggestionsInTscExitCode: false` makes suggestions fail typecheck in this workspace. |
-| Unstable Effect APIs | This workspace permits public APIs marked unstable in `effect` and `@effect/*`. Check the installed package exports and declarations, and use the current public subpath. |
+| Effect language-service diagnostic (`schemaNumber`, `schemaClassMissingBrand`, `floatingEffect`) | Fix the cause: use `Schema.Finite`, add the schema brand, or compose/yield the Effect. `ignoreEffectSuggestionsInTscExitCode: false` fails typecheck on suggestions. |
 
 ## Validate Skill Changes
 
