@@ -1,47 +1,91 @@
 /// <reference types="bun" />
 
+import { existsSync } from "node:fs";
 import { availableParallelism } from "node:os";
+import path from "node:path";
 
 import { defineConfig } from "@systemfsoftware/stryker-js/config";
+import {
+  Array as EffectArray,
+  Option,
+  pipe,
+  Schema,
+  String as EffectString,
+} from "effect";
 
 import { discoverPackages, resolveScope } from "./tooling/mutation/scopes.ts";
 
+const PositiveIntFromString = Schema.FiniteFromString.check(
+  Schema.isInt(),
+  Schema.isGreaterThan(0)
+);
+
 const scopes = discoverPackages(import.meta.dirname);
-const scope = process.env["MUTATION_SCOPE"]?.trim() || undefined;
-const rawWorkers = process.env["MUTATION_WORKERS"]?.trim();
-const matchedScopes = resolveScope(scopes, scope);
 
-if (scope !== undefined && matchedScopes.length === 0) {
+const scope = Option.fromUndefinedOr(process.env["MUTATION_SCOPE"]).pipe(
+  Option.map(EffectString.trim),
+  Option.filter(EffectString.isNonEmpty)
+);
+
+const matchedScopes = resolveScope(scopes, Option.getOrUndefined(scope));
+
+if (Option.isSome(scope) && matchedScopes.length === 0) {
   throw new Error(
-    `Unknown MUTATION_SCOPE "${scope}". Available: ${scopes.join(", ")}`
+    `Unknown MUTATION_SCOPE "${scope.value}". Available: ${EffectArray.join(scopes, ", ")}`
   );
 }
 
-if (scope !== undefined && matchedScopes.length > 1) {
+if (Option.isSome(scope) && matchedScopes.length > 1) {
   throw new Error(
-    `Ambiguous MUTATION_SCOPE "${scope}". Specify one of: ${matchedScopes.join(", ")}`
+    `Ambiguous MUTATION_SCOPE "${scope.value}". Specify one of: ${EffectArray.join(matchedScopes, ", ")}`
   );
 }
 
-const mutate = matchedScopes.flatMap((dir) => [
-  `${dir}/src/**/*.ts`,
-  `!${dir}/src/**/*.d.ts`,
-]);
+// Invariant: Keep Stryker and @tanstack/oracles ownership disjoint. Add negated
+// patterns below (e.g. "!packages/pkg/src/owned.ts") whenever an oracle takes
+// ownership of a module so oracle-owned files are verified exclusively via
+// `bun run oracle:gaps --daemon`.
+const oracleOwnedExclusions: readonly string[] = [];
 
-const canonicalScope = scope === undefined ? undefined : matchedScopes[0];
-const scopeSlug = canonicalScope?.replaceAll("/", "-");
+const mutate = [
+  ...pipe(
+    matchedScopes,
+    EffectArray.flatMap((dir) => {
+      const base = [`${dir}/src/**/*.ts`, `!${dir}/src/**/*.d.ts`];
 
-const reportDir =
-  canonicalScope === undefined
-    ? "reports/mutation"
-    : `reports/mutation/${canonicalScope}`;
+      return existsSync(path.join(import.meta.dirname, dir, "runtime"))
+        ? EffectArray.appendAll(base, [
+            `${dir}/runtime/**/*.ts`,
+            `!${dir}/runtime/**/*.d.ts`,
+          ])
+        : base;
+    })
+  ),
+  ...oracleOwnedExclusions,
+];
 
-const workers = Number(rawWorkers);
+const canonicalScope = scope.pipe(
+  Option.flatMap(() => EffectArray.head(matchedScopes))
+);
 
-const defaultConcurrency =
-  Number.isSafeInteger(workers) && workers > 0
-    ? workers
-    : Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)));
+const scopeSlug = canonicalScope.pipe(
+  Option.map((dir) => dir.replaceAll("/", "-"))
+);
+
+const reportDir = Option.match(canonicalScope, {
+  onNone: () => "reports/mutation",
+  onSome: (dir) => `reports/mutation/${dir}`,
+});
+
+const defaultConcurrency = Option.fromUndefinedOr(
+  process.env["MUTATION_WORKERS"]
+).pipe(
+  Option.map(EffectString.trim),
+  Option.flatMap(Schema.decodeOption(PositiveIntFromString)),
+  Option.getOrElse(() =>
+    Math.max(2, Math.min(12, Math.floor(availableParallelism() / 2)))
+  )
+);
 
 export default defineConfig(({ isCi }) => ({
   // Why: In-process Vitest threads keep local loops fast and avoid Windows
@@ -53,7 +97,7 @@ export default defineConfig(({ isCi }) => ({
       : {
           configFile: "tooling/mutation/vitest.config.ts",
           pool: "threads",
-          // On Windows, related mode can skip every covering test for a mutant.
+          // Why: On Windows, related mode can skip every covering test for a mutant.
           related: false,
         },
   },
@@ -66,7 +110,9 @@ export default defineConfig(({ isCi }) => ({
     "@systemfsoftware/stryker-js-vitest-runner",
     "@systemfsoftware/stryker-js-typescript-checker",
   ],
+  ignorers: ["@systemfsoftware/stryker-ignorer-effect-schema-declarations"],
   mutate,
+  mutator: { mutantSetPolicy: "default" },
   ignorePatterns: [
     "/.agents",
     "/.codex",
@@ -85,15 +131,19 @@ export default defineConfig(({ isCi }) => ({
     "/reports",
   ],
   concurrency: isCi ? Math.min(4, defaultConcurrency) : defaultConcurrency,
-  progressStreamFile:
-    canonicalScope === undefined
-      ? "reports/mutation-stream.jsonl"
-      : `${reportDir}/mutation-stream.jsonl`,
+  tempDirName: Option.match(scopeSlug, {
+    onNone: () => ".cache/stryker-tmp",
+    onSome: (slug) => `.cache/stryker-tmp-${slug}`,
+  }),
+  progressStreamFile: Option.match(canonicalScope, {
+    onNone: () => "reports/mutation-stream.jsonl",
+    onSome: () => `${reportDir}/mutation-stream.jsonl`,
+  }),
   incremental: !isCi,
-  incrementalFile:
-    scopeSlug === undefined
-      ? "reports/stryker-incremental.json"
-      : `reports/stryker-incremental-${scopeSlug}.json`,
+  incrementalFile: Option.match(scopeSlug, {
+    onNone: () => "reports/stryker-incremental.json",
+    onSome: (slug) => `reports/stryker-incremental-${slug}.json`,
+  }),
   reporters: ["clear-text", "progress", "html", "json"],
   htmlReporter: { fileName: `${reportDir}/mutation.html` },
   jsonReporter: { fileName: `${reportDir}/mutation.json` },

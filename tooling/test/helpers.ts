@@ -74,7 +74,7 @@ export const runChecked = Effect.fn("Contracts.runChecked")(
     if (result.status !== 0) {
       const [command, flags] = args;
 
-      return yield* new CommandFailed({
+      return yield* CommandFailed.make({
         message: `${command} ${flags.join(" ")} exited ${result.status}:\n${result.stdout}${result.stderr}`,
       });
     }

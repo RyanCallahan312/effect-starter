@@ -1,9 +1,8 @@
 import { symlinkSync } from "node:fs";
-import nodePath from "node:path";
 
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, FileSystem, Path } from "effect";
+import { DateTime, Effect, FileSystem, Path } from "effect";
 import { ChildProcess } from "effect/process";
 
 import { childOutput } from "../../../../tooling/src/runtime/child-output.ts";
@@ -47,13 +46,25 @@ const runScript = Effect.fnUntraced(function* runScript(
   return { exitCode: code, output: `${stdout}${stderr}` };
 }, Effect.provide(BunServices.layer));
 
-const testScript = (
+const rejects = (
   title: string,
   script: string,
-  files: Record<string, string>,
-  check: (result: { exitCode: number; output: string }) => void
+  markdown: string,
+  ...diagnostics: string[]
 ) => {
-  it.live(title, () => Effect.map(runScript(script, files), check));
+  it.live(title, () =>
+    Effect.gen(function* checkRejection() {
+      const { exitCode, output } = yield* runScript(script, {
+        "references/sample.md": markdown,
+      });
+
+      expect(exitCode, output).not.toBe(0);
+
+      for (const diagnostic of diagnostics) {
+        expect(output).toContain(diagnostic);
+      }
+    })
+  );
 };
 
 describe("effect skill validators", () => {
@@ -115,14 +126,17 @@ describe("effect skill validators", () => {
           for (const path of cleanupPaths) {
             yield* fs
               .remove(path, { recursive: true, force: true })
-              .pipe(Effect.catch(() => Effect.void));
+              .pipe(Effect.ignore);
           }
         })
       );
 
       const markerName = ".effect-skill-examples-owner";
       const markerContent = "effect-skill-examples\n";
-      const oldDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
+
+      const oldDate = DateTime.toDate(
+        DateTime.subtract(yield* DateTime.now, { hours: 48 })
+      );
 
       const writeOwner = (directory: string, content = markerContent) =>
         fs.writeFileString(join(directory, markerName), content);
@@ -178,26 +192,6 @@ describe("effect skill validators", () => {
     }).pipe(Effect.provide(BunServices.layer))
   );
 
-  const rejects = (
-    title: string,
-    script: string,
-    markdown: string,
-    ...diagnostics: string[]
-  ) => {
-    testScript(
-      title,
-      script,
-      { "references/sample.md": markdown },
-      ({ exitCode, output }) => {
-        expect(exitCode, output).not.toBe(0);
-
-        for (const diagnostic of diagnostics) {
-          expect(output).toContain(diagnostic);
-        }
-      }
-    );
-  };
-
   const examples = "typecheck-examples.ts";
   rejects(
     "isolates modules and platform types across batched fences",
@@ -218,31 +212,32 @@ describe("effect skill validators", () => {
     "Cannot find name 'privateValue'",
     "Cannot find name 'AbortSignal'"
   );
-  testScript(
+  it.live(
     "allows installed unstable Effect and Bun platform APIs without per-example configuration",
-    "typecheck-examples.ts",
-    {
-      "examples.md": [
-        "```ts",
-        'import { VariantSchema } from "effect/schema"',
-        "",
-        'export const views = VariantSchema.make({ variants: ["row"], defaultVariant: "row" })',
-        "```",
-        "",
-        "```ts",
-        'import { BunServices } from "@effect/platform-bun"',
-        'import { Layer } from "effect"',
-        "",
-        "export const installed = Layer.isLayer(BunServices.layer)",
-        "```",
-      ].join("\n"),
-    },
-    (result) => {
-      expect(result.exitCode, result.output).toBe(0);
-      expect(result.output).toContain(
-        "2 isolated TypeScript example(s) compile"
-      );
-    }
+    () =>
+      Effect.gen(function* checkUnstableAndBun() {
+        const result = yield* runScript("typecheck-examples.ts", {
+          "examples.md": [
+            "```ts",
+            'import { VariantSchema } from "effect/schema"',
+            "",
+            'export const views = VariantSchema.make({ variants: ["row"], defaultVariant: "row" })',
+            "```",
+            "",
+            "```ts",
+            'import { BunServices } from "@effect/platform-bun"',
+            'import { Layer } from "effect"',
+            "",
+            "export const installed = Layer.isLayer(BunServices.layer)",
+            "```",
+          ].join("\n"),
+        });
+
+        expect(result.exitCode, result.output).toBe(0);
+        expect(result.output).toContain(
+          "2 isolated TypeScript example(s) compile"
+        );
+      })
   );
 
   rejects(
@@ -270,24 +265,27 @@ describe("effect skill validators", () => {
     "~~~ts\nconst value = 1",
     "sample.md:1 unclosed TypeScript fence"
   );
-  testScript(
+  it.live(
     "reports missing fragments and files with their nested Markdown source lines",
-    "check-links.ts",
-    {
-      "guides/page.md":
-        "# Guide\n[missing anchor](../reference.md#does-not-exist)\n[missing file](./absent.md)\n",
-      "reference.md": "# Existing heading\n",
-    },
-    (result) => {
-      expect(result.exitCode).toBe(1);
-      expect(result.output.trim()).toBe(
-        [
-          "check-links: 2 broken link(s)",
-          `${nodePath.join("guides", "page.md")}:2 -> ../reference.md#does-not-exist`,
-          `${nodePath.join("guides", "page.md")}:3 -> ./absent.md`,
-        ].join("\n")
-      );
-    }
+    () =>
+      Effect.gen(function* checkMissingFragments() {
+        const path = yield* Path.Path;
+
+        const result = yield* runScript("check-links.ts", {
+          "guides/page.md":
+            "# Guide\n[missing anchor](../reference.md#does-not-exist)\n[missing file](./absent.md)\n",
+          "reference.md": "# Existing heading\n",
+        });
+
+        expect(result.exitCode).toBe(1);
+        expect(result.output.trim()).toBe(
+          [
+            "check-links: 2 broken link(s)",
+            `${path.join("guides", "page.md")}:2 -> ../reference.md#does-not-exist`,
+            `${path.join("guides", "page.md")}:3 -> ./absent.md`,
+          ].join("\n")
+        );
+      }).pipe(Effect.provide(BunServices.layer))
   );
 
   rejects(
@@ -296,30 +294,29 @@ describe("effect skill validators", () => {
     "[parent](../..)",
     "sample.md:1 -> ../.."
   );
-  testScript(
-    "ignores markdown links and headings inside code fences",
-    "check-links.ts",
-    {
-      "SKILL.md": [
-        "```md",
-        "# Not a rendered heading",
-        "[example](./missing.md)",
-        "```",
-        "",
-        "## `Effect<A>`",
-        "## <em>`Effect<A>`</em>",
-        "[generic](#effecta)",
-        "[duplicate](#effecta-1)",
-        "# Real heading",
-        "",
-        "[self](#real-heading)",
-        "[reference](./references/guide.md#next_section--details)",
-      ].join("\n"),
-      "references/guide.md": "## `next_section` & details\n",
-    },
-    (result) => {
+  it.live("ignores markdown links and headings inside code fences", () =>
+    Effect.gen(function* checkCodeFences() {
+      const result = yield* runScript("check-links.ts", {
+        "SKILL.md": [
+          "```md",
+          "# Not a rendered heading",
+          "[example](./missing.md)",
+          "```",
+          "",
+          "## `Effect<A>`",
+          "## <em>`Effect<A>`</em>",
+          "[generic](#effecta)",
+          "[duplicate](#effecta-1)",
+          "# Real heading",
+          "",
+          "[self](#real-heading)",
+          "[reference](./references/guide.md#next_section--details)",
+        ].join("\n"),
+        "references/guide.md": "## `next_section` & details\n",
+      });
+
       expect(result.exitCode).toBe(0);
-    }
+    })
   );
 
   rejects(
@@ -347,15 +344,14 @@ describe("effect skill validators", () => {
     "effect/unstable/ ->",
     "Schema.TaggedErrorClass -> Schema.TaggedError"
   );
-  testScript(
-    "accepts installed types, shorthand exports and Bun APIs",
-    "verify-apis.ts",
-    {
-      "SKILL.md":
-        "`Effect.Effect` `Effect.catch` `TestSchema.Asserts` `Arbitrary.checkEffect` `BunRuntime.runMain` `BunServices.layer`\n~~~md\n`Effect.catchAll`\n~~~",
-    },
-    ({ exitCode, output }) => {
+  it.live("accepts installed types, shorthand exports and Bun APIs", () =>
+    Effect.gen(function* checkValidApis() {
+      const { exitCode, output } = yield* runScript("verify-apis.ts", {
+        "SKILL.md":
+          "`Effect.Effect` `Effect.catch` `TestSchema.Asserts` `Arbitrary.checkEffect` `BunRuntime.runMain` `BunServices.layer`\n~~~md\n`Effect.catchAll`\n~~~",
+      });
+
       expect(exitCode, output).toBe(0);
-    }
+    })
   );
 });

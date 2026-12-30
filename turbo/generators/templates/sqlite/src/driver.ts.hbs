@@ -13,7 +13,7 @@ export class DatabaseError extends Schema.TaggedError<
 }) {}
 
 export const failure = (operation: string) => (cause: unknown) =>
-  new DatabaseError({ operation, cause: Redacted.make(cause) });
+  DatabaseError.make({ operation, cause: Redacted.make(cause) });
 
 type Parameter = string | number | boolean | null;
 

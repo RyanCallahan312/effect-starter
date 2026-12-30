@@ -54,7 +54,7 @@ const make = Effect.gen(function* make() {
             response.headers["location"]
           )
         ) {
-          return yield* new SmokeError({
+          return yield* SmokeError.make({
             message: `Expected Cloudflare Access at ${response.request.url}.`,
           });
         }
@@ -69,7 +69,7 @@ const make = Effect.gen(function* make() {
       Effect.mapError(effect, (cause) =>
         isSmokeError(cause)
           ? cause
-          : new SmokeError({
+          : SmokeError.make({
               cause: Redacted.make(cause),
               message: `Failed to verify ${target.url}.`,
             })
@@ -82,7 +82,7 @@ const make = Effect.gen(function* make() {
 export class GatewayVerifier extends Context.Service<
   GatewayVerifier,
   Effect.Success<typeof make>
->()("{{packageName}}/GatewayVerifier") {
+>()("{{packageName}}/deployment/smoke/GatewayVerifier") {
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }

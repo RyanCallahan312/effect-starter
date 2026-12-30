@@ -1,10 +1,11 @@
 import { it } from "@effect/vitest";
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Schema } from "effect";
 import { expect } from "vitest";
 
 import { guardHostname, HostnameError } from "../src/cloudflare/binding.ts";
 import worker from "../src/cloudflare/worker.ts";
 import { targetFor } from "../src/deployment/target.ts";
+import edge, { LocalServer } from "./edge.ts";
 
 it.effect("rejects a hostname or Worker already bound elsewhere", () =>
   Effect.gen(function* bindings() {
@@ -29,7 +30,8 @@ it.effect("serves only GET / and /health without caching", () =>
 
     const send = (path: string, method = "GET") =>
       Effect.tryPromise({
-        try: (): PromiseLike<Response> => worker.fetch(new Request(url + path, { method })),
+        try: (): PromiseLike<Response> =>
+          Promise.resolve(worker.fetch(new Request(url + path, { method }))),
         catch: (cause) =>
           new Cause.UnknownError(cause, "Worker request failed"),
       });
@@ -45,7 +47,11 @@ it.effect("serves only GET / and /health without caching", () =>
           new Cause.UnknownError(cause, "Could not read Worker response"),
       });
 
-      expect(JSON.parse(body)).toEqual({ ok: true });
+      const decoded = yield* Schema.decodeEffect(
+        Schema.fromJsonString(Schema.Json)
+      )(body);
+
+      expect(decoded).toEqual({ ok: true });
     }
 
     for (const path of ["/admin", "/health/"]) {
@@ -63,4 +69,42 @@ it.effect("serves only GET / and /health without caching", () =>
       }
     }
   })
+);
+
+it.effect(
+  "enforces origin boundaries, forwards Range/POST, and wakes upstream via scheduled cron",
+  () =>
+    Effect.gen(function* verifyEdge() {
+      const upstream = new LocalServer();
+      const tasks: Promise<unknown>[] = [];
+
+      yield* Effect.tryPromise({
+        try: async () => {
+          await edge.test(
+            {},
+            {
+              PUBLIC_ORIGIN: "https://{{appSlug}}.{{domain}}",
+              UPSTREAM: upstream,
+            },
+            {
+              waitUntil(task) {
+                tasks.push(task);
+              },
+            }
+          );
+        },
+        catch: (cause) => new Cause.UnknownError(cause, "Edge test failed"),
+      });
+
+      yield* Effect.forEach(
+        tasks,
+        (task) =>
+          Effect.tryPromise({
+            try: async () => await task,
+            catch: (cause) =>
+              new Cause.UnknownError(cause, "Edge scheduled task failed"),
+          }),
+        { concurrency: 4, discard: true }
+      );
+    })
 );

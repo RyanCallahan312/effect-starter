@@ -1,11 +1,56 @@
-import { Effect, Order, Path } from "effect";
-import { badArgument } from "effect/PlatformError";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import nodePath from "node:path";
+
+import {
+  Array as EffectArray,
+  Config,
+  Effect,
+  Option,
+  Order,
+  Path,
+  pipe,
+  PlatformError,
+  Schema,
+  String as EffectString,
+} from "effect";
 
 import { discoverWorkspaces } from "../src/workspace-discovery.ts";
 
-export const discoverPackages = (root: string, includeTesting = false) =>
-  discoverWorkspaces(root)
-    .flatMap(({ dir, kind, sourceRoots }) => {
+const TsconfigSchema = Schema.fromJsonString(
+  Schema.Struct({
+    compilerOptions: Schema.optional(
+      Schema.Struct({ emitDeclarationOnly: Schema.optional(Schema.Boolean) })
+    ),
+  })
+);
+
+export const normalizeScopePath = (value: string): string =>
+  value.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "");
+
+export const isDeclarationOnlyPackage = (
+  root: string,
+  dir: string
+): boolean => {
+  const file = nodePath.join(root, dir, "tsconfig.json");
+
+  if (!existsSync(file)) {
+    return false;
+  }
+
+  return Schema.decodeOption(TsconfigSchema)(readFileSync(file, "utf-8")).pipe(
+    Option.exists(
+      (config) => config.compilerOptions?.emitDeclarationOnly === true
+    )
+  );
+};
+
+export const discoverPackages = (
+  root: string,
+  includeTesting = false
+): readonly string[] =>
+  pipe(
+    discoverWorkspaces(root),
+    EffectArray.flatMap(({ dir, kind, sourceRoots }) => {
       if (kind === "tooling") {
         return [];
       }
@@ -14,24 +59,50 @@ export const discoverPackages = (root: string, includeTesting = false) =>
         return includeTesting ? [dir] : [];
       }
 
-      return sourceRoots.includes(`${dir}/src`) ? [dir] : [];
-    })
-    .toSorted((left, right) => Order.String(left, right));
+      const runtime = nodePath.join(root, dir, "runtime");
 
-export const resolveScope = (packages: readonly string[], target?: string) => {
-  if (target === undefined || target === "") {
-    return packages;
-  }
+      if (
+        existsSync(runtime) &&
+        pipe(
+          readdirSync(runtime, { recursive: true, withFileTypes: true }),
+          EffectArray.some(
+            (entry) =>
+              entry.isFile() &&
+              entry.name.endsWith(".ts") &&
+              !entry.name.endsWith(".d.ts")
+          )
+        )
+      ) {
+        return [dir];
+      }
 
-  const scope = target
-    .replaceAll("\\", "/")
-    .replace(/^\.\//u, "")
-    .replace(/\/+$/u, "");
+      if (isDeclarationOnlyPackage(root, dir)) {
+        return [];
+      }
 
-  return packages.filter(
-    (dir) => dir === scope || dir.endsWith(`/${scope}`)
+      return EffectArray.contains(sourceRoots, `${dir}/src`) ? [dir] : [];
+    }),
+    EffectArray.sortBy(Order.String)
   );
-};
+
+export const resolveScope = (
+  packages: readonly string[],
+  target?: string
+): readonly string[] =>
+  Option.fromUndefinedOr(target).pipe(
+    Option.map(normalizeScopePath),
+    Option.filter(EffectString.isNonEmpty),
+    Option.match({
+      onNone: () => packages,
+      onSome: (scope) =>
+        pipe(
+          packages,
+          EffectArray.filter(
+            (dir) => dir === scope || dir.endsWith(`/${scope}`)
+          )
+        ),
+    })
+  );
 
 export const resolvePackageCli = Effect.fn("Mutation.resolvePackageCli")(
   function* resolvePackageCli(pkg: string, entry: string) {
@@ -41,7 +112,7 @@ export const resolvePackageCli = Effect.fn("Mutation.resolvePackageCli")(
     const url = yield* Effect.try({
       try: () => new URL(entry, import.meta.resolve(manifest)),
       catch: (cause) =>
-        badArgument({
+        PlatformError.badArgument({
           module: "Mutation",
           method: "resolveCli",
           description: `Cannot resolve ${manifest}`,
@@ -50,6 +121,24 @@ export const resolvePackageCli = Effect.fn("Mutation.resolvePackageCli")(
     });
 
     return yield* paths.fromFileUrl(url);
+  }
+);
+
+export const strykerEnv = Effect.fn("Mutation.strykerEnv")(
+  function* strykerEnv() {
+    const configured = yield* Config.option(
+      Config.String("ALLOW_LOCAL_MUTATION")
+    );
+
+    if (Option.isSome(configured)) {
+      return { ALLOW_LOCAL_MUTATION: configured.value } as const;
+    }
+
+    const ci = yield* Config.option(Config.String("CI")).pipe(
+      Effect.map(Option.filter(EffectString.isNonEmpty))
+    );
+
+    return Option.isSome(ci) ? {} : ({ ALLOW_LOCAL_MUTATION: "1" } as const);
   }
 );
 

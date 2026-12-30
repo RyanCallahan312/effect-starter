@@ -30,7 +30,7 @@ const make = Effect.gen(function* make{{entity}}Service() {
 export class {{entity}}Service extends Context.Service<
   {{entity}}Service,
   Effect.Success<typeof make>
->()("{{packageName}}/{{entity}}Service") {
+>()("{{packageName}}/{{name}}/service/{{entity}}Service") {
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }

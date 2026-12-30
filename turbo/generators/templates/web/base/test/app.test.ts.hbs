@@ -11,7 +11,14 @@ import { expect } from "vitest";
 
 import { recovery, restore } from "../src/browser.ts";
 import { App } from "../src/index.ts";
-import { Msg, Sync } from "../src/model.ts";
+import {
+  Msg,
+  PAGE_SIZE,
+  Route,
+  routeForFilter,
+  routeHref,
+  Sync,
+} from "../src/model.ts";
 import { checkResponse } from "../src/session.ts";
 
 const storage = (raw: string | null) => {
@@ -228,4 +235,28 @@ it.effect(
       expect(play.root.text()).toContain("Field notes");
       expect(play.root.text()).not.toContain("Unsorted");
     }).pipe(Effect.provide(host))
+);
+
+it.effect("routes collections with a typed TaggedUnion ADT and paginates", () =>
+  Effect.gen(function* routeAndPaginate() {
+    const notes = Array.from({ length: PAGE_SIZE + 1 }, (_, index) => ({
+      title: `Note ${index + 1}`,
+      pinned: index === 0,
+    }));
+
+    const { play } = yield* mount(storage(null));
+    play.root.send(Msg.Edit({ notes }));
+    yield* TestHost.settle;
+
+    expect(play.root.model()?.route).toEqual(Route.cases.All.make({ page: 1 }));
+    expect(routeHref(routeForFilter("All", 1))).toBe("#notes");
+    expect(routeHref(routeForFilter("All", 2))).toBe("#notes/page/2");
+    expect(routeHref(routeForFilter("Pinned", 1))).toBe("#notes/pinned");
+    expect(play.root.text()).toContain("Note 1");
+    expect(play.root.text()).not.toContain(`Note ${PAGE_SIZE + 1}`);
+
+    yield* play.click(HtmlLocator.role("button", { name: "Next page" }));
+    expect(play.root.model()?.route).toEqual(Route.cases.All.make({ page: 2 }));
+    expect(play.root.text()).toContain(`Note ${PAGE_SIZE + 1}`);
+  }).pipe(Effect.provide(host))
 );

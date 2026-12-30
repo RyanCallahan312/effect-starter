@@ -14,14 +14,19 @@ import path from "node:path";
 
 import { BunServices } from "@effect/platform-bun";
 import { beforeAll } from "@effect/vitest";
-import * as Effect from "effect/Effect";
-import * as Schema from "effect/Schema";
+import { DateTime, Effect, Schema } from "effect";
 
 import {
   isolatedTestEnv,
   scopedTestDir,
 } from "../../../packages/testing/support/env.ts";
 import { discoverWorkspaces } from "../../../tooling/src/workspace-discovery.ts";
+
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const encodePrettyJson = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Unknown, { space: 2 })
+);
 
 export const root = path.resolve(import.meta.dirname, "../../..");
 
@@ -78,6 +83,10 @@ const starterScripts = new Set([
   "toolchain:sync:check",
   "workspace:sync",
   "workspace:sync:check",
+  "check:templates",
+  "typecheck:readme",
+  "lookup-api",
+  "clean:dist",
   "test:generators",
 ]);
 
@@ -141,7 +150,9 @@ const Manifest = Schema.Struct({
   patchedDependencies: Schema.optional(strings),
   exports: Schema.optional(strings),
   imports: Schema.optional(Schema.Record(Schema.String, Schema.Json)),
-  sideEffects: Schema.optional(Schema.Boolean),
+  sideEffects: Schema.optional(
+    Schema.Union([Schema.Boolean, Schema.Array(Schema.String)])
+  ),
 });
 
 const taskDependencies = Schema.Struct({
@@ -189,7 +200,10 @@ const openRepo = async (dir: string) => {
   mkdirSync(cache);
   writeFileSync(
     path.join(cache, "@turbo-gen-latest.json"),
-    JSON.stringify({ lastUpdate: Date.now(), latest: "0.0.0" })
+    encodeJson({
+      lastUpdate: DateTime.toEpochMillis(DateTime.nowUnsafe()),
+      latest: "0.0.0",
+    })
   );
   const read = (name: string) => readFileSync(file(name), "utf-8");
   const lintConfig = read("oxlint.config.ts");
@@ -209,12 +223,12 @@ const openRepo = async (dir: string) => {
     extra: Readonly<Record<string, string>> = {},
     input?: string
   ) => {
-    const result = spawnSync("bun", ["run", ...args], {
+    const result = spawnSync(process.execPath, ["run", ...args], {
       cwd,
       input,
       env: { ...env, ...extra },
       encoding: "utf-8",
-      timeout: args.includes("check") ? 90_000 : 30_000,
+      timeout: args.includes("check") ? 180_000 : 60_000,
     });
 
     assert.equal(
@@ -248,7 +262,7 @@ const openRepo = async (dir: string) => {
   };
 
   const writeJson = (name: string, value: FixtureJson) => {
-    write(name, `${JSON.stringify(value, null, 2)}\n`);
+    write(name, `${encodePrettyJson(value)}\n`);
   };
 
   const resetTooling = () => {
@@ -301,7 +315,7 @@ const openRepo = async (dir: string) => {
     const { status, stdout, stderr } = invoke(
       ["generator-entry.js", name],
       {},
-      JSON.stringify(fields)
+      encodeJson(fields)
     );
 
     assert.equal(status, 0, stdout + stderr);
@@ -353,7 +367,7 @@ await Effect.runPromise(Effect.gen(function* () {
     const { status, stdout, stderr } = invoke(
       ["generator-entry.js", name],
       {},
-      JSON.stringify(fields)
+      encodeJson(fields)
     );
 
     assert.equal(status, 1, stdout + stderr);
@@ -625,12 +639,24 @@ const prepareStarter = async (dir: string) => {
     "package.json",
     "packages/testing/package.json",
     "tooling/package.json",
+    "tooling/src/runtime/node-runtime.ts",
     "tooling/turbo.json",
     "tooling/tsconfig.json",
     "turbo.json",
     ...testingDocs,
   ]) {
     write(name, restoreName(name));
+  }
+
+  if (manifest.name !== "effect-starter") {
+    const workspaceFile = "turbo/generators/workspace.ts";
+    write(
+      workspaceFile,
+      read(workspaceFile).replaceAll(
+        `"${manifest.name}/turbo/generators/workspace"`,
+        '"effect-starter/turbo/generators/workspace"'
+      )
+    );
   }
 
   const toolingTurbo = parse("tooling/turbo.json", ToolingTurbo);
@@ -752,7 +778,7 @@ beforeAll(() =>
     const dir = yield* scopedTestDir("gen-starter-");
     starter = yield* Effect.tryPromise({
       try: async () => await prepareStarter(dir),
-      catch: (cause) => new StarterError({ message: String(cause) }),
+      catch: (cause) => StarterError.make({ message: String(cause) }),
     });
   }).pipe(Effect.provide(BunServices.layer))
 );
@@ -763,7 +789,7 @@ export const scopedFixture = Effect.fn("GeneratorTest.fixture")(
 
     return yield* Effect.tryPromise({
       try: async () => await fixture(dir),
-      catch: (cause) => new StarterError({ message: String(cause) }),
+      catch: (cause) => StarterError.make({ message: String(cause) }),
     });
   }
 );

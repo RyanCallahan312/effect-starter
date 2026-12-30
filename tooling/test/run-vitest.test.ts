@@ -24,7 +24,7 @@ const probe = Effect.fn("Vitest.probe")(function* probeRunner(
   const location = args[0]?.startsWith(":") === true ? args.shift() : "";
 
   return yield* runCommand(
-    "bun",
+    process.execPath,
     [
       "run",
       "test",
@@ -77,6 +77,9 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
         "--disableConsoleIntercept",
         "--retry=1",
         "--retry.count=1",
+        "--run",
+        "--passWithNoTests",
+        "--pass-with-no-tests",
         "--standalone",
         "--tags",
         "--watch",
@@ -233,5 +236,103 @@ it.skip("excluded case", () => {});`;
           expect(focused.stdout).toContain('"numPassedTests":1');
         }
       })
+  );
+
+  it.effect(
+    "rejects forbidden Vitest config overrides and allows filtered-out describe suites",
+    () =>
+      Effect.gen(function* strictConfigAndFilteredSuites() {
+        const paths = yield* Path.Path;
+        const cwd = paths.join(yield* repoRoot(), "packages/testing");
+        const dir = yield* scopedTransientDir(paths.join(cwd, ".cache"));
+
+        const testFile = yield* writeFile(
+          dir,
+          "test/filtered.test.ts",
+          `import { describe, it } from "vitest";
+describe("first group", () => {
+  it("runs selected", () => {});
+});
+describe("second group", () => {
+  it("is excluded by filter", () => {});
+});`
+        );
+
+        const filtered = yield* runCommand(
+          process.execPath,
+          [
+            "run",
+            "test",
+            "--",
+            "--dir",
+            dir,
+            "--fsModuleCachePath",
+            paths.join(dir, "modules"),
+            paths.relative(cwd, testFile),
+            "-t",
+            "runs selected",
+          ],
+          { cwd }
+        );
+
+        expect(filtered.status, filtered.stderr).toBe(0);
+        expect(filtered.stdout).toContain('"numPassedTests":1');
+
+        const cases = [
+          ["allowOnly", "allowOnly: true"],
+          [
+            "dangerouslyIgnoreUnhandledErrors",
+            "dangerouslyIgnoreUnhandledErrors: true",
+          ],
+          ["disableConsoleIntercept", "disableConsoleIntercept: true"],
+        ] as const;
+
+        yield* Effect.forEach(
+          cases,
+          ([optionName, optionSnippet]) =>
+            Effect.gen(function* rejectConfigOption() {
+              const configDir = yield* scopedTransientDir(
+                paths.join(cwd, ".cache")
+              );
+
+              const configFile = yield* writeFile(
+                configDir,
+                "vitest.bad.config.ts",
+                `import { defineConfig } from "vitest/config";
+export default defineConfig({
+  envDir: false,
+  test: { ${optionSnippet} },
+});`
+              );
+
+              const specFile = yield* writeFile(
+                configDir,
+                "test/pass.test.ts",
+                'import { it } from "vitest"; it("ok", () => {});'
+              );
+
+              const result = yield* runCommand(
+                process.execPath,
+                [
+                  "run",
+                  "test",
+                  "--",
+                  "--config",
+                  configFile,
+                  "--fsModuleCachePath",
+                  paths.join(configDir, "modules"),
+                  specFile,
+                ],
+                { cwd }
+              );
+
+              expect(result.status, result.stderr).toBe(1);
+              expect(result.stderr).toContain(
+                `StrictReporter requires ${optionName} to be disabled`
+              );
+            }),
+          { concurrency: 3 }
+        );
+      }).pipe(Effect.scoped)
   );
 });

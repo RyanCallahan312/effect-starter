@@ -1,13 +1,28 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, layer } from "@effect/vitest";
-import { Effect, FileSystem, Path, Schema } from "effect";
+import {
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Redacted,
+  Result,
+  Schema,
+} from "effect";
 
+import {
+  isShimPath,
+  parseSemver,
+  satisfiesNodeFloor,
+} from "../src/commands/doctor.ts";
+import { retryCleanup } from "../src/runtime/clean-retry.ts";
 import { encodeJson, repoRoot, runCommand, writeFile } from "./helpers.ts";
 
 const decodeFixtureManifest = Schema.decodeEffect(
   Schema.fromJsonString(
     Schema.Struct({
       packageManager: Schema.String,
+      overrides: Schema.optional(Schema.Record(Schema.String, Schema.String)),
       scripts: Schema.Record(Schema.String, Schema.String),
       catalogs: Schema.Record(
         Schema.String,
@@ -43,6 +58,30 @@ const fixtureManifest = (bunVersion: string) => ({
       "@effect/vitest": "4.2.1",
     },
   },
+});
+
+const scopedTempDir = Effect.fnUntraced(function* scopedTempDir(
+  prefix: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+
+  return yield* Effect.acquireRelease(
+    fs.makeTempDirectory({ prefix }),
+    (directory) => {
+      const remove = () =>
+        fs.remove(directory, { force: true, recursive: true });
+
+      return Effect.gen(function* cleanupTempDir() {
+        const initial = yield* Effect.result(remove());
+
+        if (Result.isFailure(initial)) {
+          yield* retryCleanup(Redacted.make(initial.failure), remove).pipe(
+            Effect.ignore
+          );
+        }
+      });
+    }
+  );
 });
 
 const runCli = Effect.fnUntraced(function* runCli(
@@ -115,11 +154,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
       "sync updates derived pins, respects read-only skill docs, and check detects drift",
       () =>
         Effect.gen(function* syncAndCheck() {
-          const fs = yield* FileSystem.FileSystem;
-
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "starter-toolchain-",
-          });
+          const directory = yield* scopedTempDir("starter-toolchain-");
 
           const manifest = fixtureManifest("1.5.0");
 
@@ -244,11 +279,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
       "check accepts minimal canonical pins without reformatting the manifest",
       () =>
         Effect.gen(function* canonicalCheck() {
-          const fs = yield* FileSystem.FileSystem;
-
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "starter-toolchain-",
-          });
+          const directory = yield* scopedTempDir("starter-toolchain-");
 
           const manifest = fixtureManifest("1.5.0");
 
@@ -283,9 +314,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const fs = yield* FileSystem.FileSystem;
           const paths = yield* Path.Path;
 
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "starter-toolchain-",
-          });
+          const directory = yield* scopedTempDir("starter-toolchain-");
 
           const manifest = fixtureManifest("1.5.0");
 
@@ -336,7 +365,6 @@ layer(BunServices.layer, { excludeTestServices: true })(
       "doctor passes when the running Bun matches mise and packageManager",
       () =>
         Effect.gen(function* doctorPass() {
-          const fs = yield* FileSystem.FileSystem;
           const actual = process.versions.bun;
           expect(actual).toBeDefined();
 
@@ -344,9 +372,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
             return;
           }
 
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "starter-toolchain-",
-          });
+          const directory = yield* scopedTempDir("starter-toolchain-");
 
           yield* writeFixture(directory, {
             manifest: fixtureManifest(actual),
@@ -367,7 +393,6 @@ layer(BunServices.layer, { excludeTestServices: true })(
       "doctor explains runtime mismatch with mise trust and worktree guidance",
       () =>
         Effect.gen(function* doctorMismatch() {
-          const fs = yield* FileSystem.FileSystem;
           const actual = process.versions.bun;
           expect(actual).toBeDefined();
 
@@ -375,9 +400,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
             return;
           }
 
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "starter-toolchain-",
-          });
+          const directory = yield* scopedTempDir("starter-toolchain-");
 
           yield* writeFixture(directory, {
             manifest: fixtureManifest("1.0.0"),
@@ -403,7 +426,6 @@ layer(BunServices.layer, { excludeTestServices: true })(
       "doctor reports disagreeing pins with toolchain sync guidance",
       () =>
         Effect.gen(function* doctorPinsDisagree() {
-          const fs = yield* FileSystem.FileSystem;
           const actual = process.versions.bun;
           expect(actual).toBeDefined();
 
@@ -411,9 +433,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
             return;
           }
 
-          const directory = yield* fs.makeTempDirectoryScoped({
-            prefix: "starter-toolchain-",
-          });
+          const directory = yield* scopedTempDir("starter-toolchain-");
 
           yield* writeFixture(directory, {
             manifest: fixtureManifest(actual),
@@ -427,6 +447,143 @@ layer(BunServices.layer, { excludeTestServices: true })(
           expect(result.stderr).toContain("Toolchain pins disagree");
           expect(result.stderr).toContain("bun run toolchain:sync");
           expect(result.stderr).toContain("mise trust");
+        })
+    );
+
+    it.effect(
+      "sync aligns overrides.effect and @effect/sql-sqlite-{bun,node} integration pins",
+      () =>
+        Effect.gen(function* syncOverridesAndSqlite() {
+          const directory = yield* scopedTempDir("starter-toolchain-");
+
+          const base = fixtureManifest("1.5.0");
+
+          const manifest = {
+            ...base,
+            overrides: { effect: "4.0.0" },
+            catalogs: {
+              ...base.catalogs,
+              effect: {
+                ...base.catalogs.effect,
+                "@effect/sql-sqlite-bun": "4.0.0",
+                "@effect/sql-sqlite-node": "4.0.0",
+              },
+            },
+          };
+
+          yield* writeFixture(directory, {
+            manifest,
+            mise: '[tools]\nbun = "1.5.0"\n',
+            readme: "",
+          });
+
+          const check = yield* runCli(directory, ["toolchain-sync", "--check"]);
+          expect(check.status).toBe(1);
+          expect(check.stderr).toContain("overrides.effect: 4.0.0 -> 4.2.1");
+          expect(check.stderr).toContain(
+            "@effect/sql-sqlite-bun: 4.0.0 -> 4.2.1"
+          );
+          expect(check.stderr).toContain(
+            "@effect/sql-sqlite-node: 4.0.0 -> 4.2.1"
+          );
+
+          const synced = yield* runCli(directory, ["toolchain-sync"]);
+          expect(synced.status, synced.stderr).toBe(0);
+
+          const decoded = yield* decodeFixtureManifest(
+            yield* readText(directory, "package.json")
+          );
+
+          expect(decoded.overrides?.["effect"]).toBe("4.2.1");
+          expect(decoded.catalogs["effect"]?.["@effect/sql-sqlite-bun"]).toBe(
+            "4.2.1"
+          );
+          expect(decoded.catalogs["effect"]?.["@effect/sql-sqlite-node"]).toBe(
+            "4.2.1"
+          );
+        })
+    );
+
+    it.effect(
+      "doctor helpers validate Node >=24.13.1 floor and detect shim paths",
+      () =>
+        Effect.sync(() => {
+          expect(parseSemver("v24.13.1")).toEqual(
+            Option.some({ major: 24, minor: 13, patch: 1 })
+          );
+          expect(satisfiesNodeFloor("v24.13.1")).toBe(true);
+          expect(satisfiesNodeFloor("v24.24.0")).toBe(true);
+          expect(satisfiesNodeFloor("v26.0.0")).toBe(true);
+          expect(satisfiesNodeFloor("v24.13.0")).toBe(false);
+          expect(satisfiesNodeFloor("v22.19.0")).toBe(false);
+          expect(satisfiesNodeFloor("invalid")).toBe(false);
+          expect(
+            isShimPath("C:\\Users\\user\\AppData\\Local\\mise\\shims\\bun.cmd")
+          ).toBe(true);
+          expect(isShimPath("/home/user/.local/share/mise/shims/bun")).toBe(
+            true
+          );
+          expect(
+            isShimPath(
+              "C:\\Users\\user\\AppData\\Local\\mise\\installs\\bun\\1.5.0\\bin\\bun.exe"
+            )
+          ).toBe(false);
+        })
+    );
+
+    it.effect(
+      "lookup-api and typecheck-readme CLI commands inspect local Effect APIs and README fences",
+      () =>
+        Effect.gen(function* cliTools() {
+          const root = yield* repoRoot();
+
+          const lookup = yield* runCli(root, [
+            "lookup-api",
+            "Schema.TaggedError",
+            "--limit",
+            "3",
+          ]);
+
+          expect(lookup.status, lookup.stderr).toBe(0);
+          expect(lookup.stderr).toBe("");
+          expect(lookup.stdout).toContain("effect/Schema :: const TaggedError");
+
+          const dir = yield* scopedTempDir("starter-readme-");
+
+          const goodDoc = yield* writeFile(
+            dir,
+            "GOOD.md",
+            [
+              "# Example",
+              "",
+              "```ts",
+              'import { Effect } from "effect";',
+              "export const answer = Effect.succeed(42);",
+              "```",
+              "",
+            ].join("\n")
+          );
+
+          const ok = yield* runCli(root, ["typecheck-readme", goodDoc]);
+          expect(ok.status, ok.stderr).toBe(0);
+          expect(ok.stdout).toContain("1 TypeScript code block(s)");
+
+          const badDoc = yield* writeFile(
+            dir,
+            "BAD.md",
+            [
+              "# Broken",
+              "",
+              "```ts",
+              "export const broken: number = 'oops';",
+              "```",
+              "",
+            ].join("\n")
+          );
+
+          const bad = yield* runCli(root, ["typecheck-readme", badDoc]);
+          expect(bad.status).toBe(1);
+          expect(bad.stderr).toContain("TS2322");
         })
     );
   }

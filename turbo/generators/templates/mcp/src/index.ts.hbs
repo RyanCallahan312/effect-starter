@@ -12,7 +12,7 @@ const ToolError = Schema.Union([Missing, Unavailable]);
 
 const safeFailure = Effect.mapError(
   (issue: Missing | RpcClientError.RpcClientError) =>
-    Schema.is(Missing)(issue) ? issue : new Unavailable()
+    Schema.is(Missing)(issue) ? issue : Unavailable.make()
 );
 
 const readTools = Toolkit.make(

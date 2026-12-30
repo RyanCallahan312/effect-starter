@@ -1,0 +1,129 @@
+import { BunServices } from "@effect/platform-bun";
+import { it } from "@effect/vitest";
+import { Cause, Deferred, Effect, Fiber, Redacted } from "effect";
+import { FetchHttpClient, HttpClient } from "effect/http";
+import { expect } from "vitest";
+
+import { bootServer, buildDetachedCommand } from "../src/index.ts";
+
+const reserveUnusedPort = Effect.tryPromise({
+  try: async () => {
+    const probe = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => new Response(null),
+    });
+
+    const port = probe.port ?? 0;
+    await probe.stop(true);
+
+    return port;
+  },
+  catch: (cause) => new Cause.UnknownError(cause, "Could not reserve port"),
+});
+
+it.live(
+  "refuses connections until acquire and replay complete before binding",
+  () =>
+    Effect.gen(function* startupReadiness() {
+      const port = yield* reserveUnusedPort;
+      expect(port).toBeGreaterThan(0);
+
+      const phases: string[] = [];
+      const acquired = yield* Deferred.make<undefined>();
+      const releaseReplay = yield* Deferred.make<undefined>();
+      const ready = yield* Deferred.make<string>();
+      const client = yield* HttpClient.HttpClient;
+
+      const serverFiber = yield* bootServer(
+        { port, token: Redacted.make("startup-key") },
+        Effect.gen(function* replayGate() {
+          phases.push("replay:start");
+          yield* Deferred.await(releaseReplay);
+          phases.push("replay:end");
+        }),
+        Effect.sync(() => {
+          phases.push("acquire");
+        }).pipe(Effect.andThen(Deferred.succeed(acquired, undefined))),
+        (origin) =>
+          Effect.sync(() => {
+            phases.push("ready");
+          }).pipe(Effect.andThen(Deferred.succeed(ready, origin)))
+      ).pipe(Effect.forkChild);
+
+      yield* Effect.ensuring(
+        Effect.gen(function* verifyReadiness() {
+          yield* Deferred.await(acquired);
+          expect(yield* Deferred.isDone(ready)).toBe(false);
+
+          // Invariant: Port must refuse connections while replay holds startup before bind.
+          const refused = yield* client
+            .get(`http://127.0.0.1:${port}/api/identity`)
+            .pipe(Effect.timeout("2 seconds"), Effect.flip);
+
+          expect(refused).toBeDefined();
+          expect(yield* Deferred.isDone(ready)).toBe(false);
+
+          yield* Deferred.succeed(releaseReplay, undefined);
+
+          const origin = yield* Deferred.await(ready).pipe(
+            Effect.timeout("5 seconds")
+          );
+
+          expect(origin).toBe(`http://127.0.0.1:${port}`);
+
+          const response = yield* client.get(`${origin}/api/identity`, {
+            headers: {
+              "sec-fetch-site": "same-origin",
+              "x-rpc-client": "web",
+              origin,
+            },
+          });
+
+          expect(response.status).toBe(200);
+          expect(phases).toEqual([
+            "acquire",
+            "replay:start",
+            "replay:end",
+            "ready",
+          ]);
+        }),
+        Fiber.interrupt(serverFiber)
+      );
+    }).pipe(Effect.provide([FetchHttpClient.layer, BunServices.layer]))
+);
+
+it("builds a detached daemon launcher using process.execPath without inheriting pipes", () => {
+  const posix = buildDetachedCommand(
+    { entry: "src/main.ts", args: ["--port", "0"] },
+    "linux"
+  );
+
+  expect(posix.command).toBe(process.execPath);
+  expect(posix.args).toEqual(["src/main.ts", "--port", "0"]);
+  expect(posix.options.detached).toBe(true);
+  expect(posix.options.windowsHide).toBe(true);
+  expect(posix.options.stdin).toBe("ignore");
+  expect(posix.options.stdout).toBe("ignore");
+  expect(posix.options.stderr).toBe("ignore");
+
+  const win = buildDetachedCommand(
+    {
+      entry: "src/main.ts",
+      cwd: "C:\\app",
+      logFile: "C:\\app\\.cache\\daemon.log",
+    },
+    "win32"
+  );
+
+  expect(win.command).toBe("powershell.exe");
+  expect(win.args.slice(0, 3)).toEqual([
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+  ]);
+  expect(win.args[3]).toContain("Start-Process");
+  expect(win.args[3]).toContain(process.execPath);
+  expect(win.options.detached).toBe(true);
+  expect(win.options.windowsHide).toBe(true);
+});

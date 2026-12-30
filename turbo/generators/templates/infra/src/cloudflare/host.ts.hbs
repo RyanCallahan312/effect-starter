@@ -31,7 +31,7 @@ export const checkHostname = Effect.fn("Cloudflare.checkHostname")(
       );
 
     if (!result?.some((zone) => isActiveZone(zone) && zone.account.id === accountId)) {
-      return yield* new HostnameError({
+      return yield* HostnameError.make({
         message: `Expected an active ${zoneName} zone in the configured Cloudflare account.`,
       });
     }
@@ -44,7 +44,7 @@ export const checkHostname = Effect.fn("Cloudflare.checkHostname")(
     );
 
     if (!isBindingList(domains.result)) {
-      return yield* new HostnameError({
+      return yield* HostnameError.make({
         message: `Could not read Worker bindings for ${target.hostname}.`,
       });
     }

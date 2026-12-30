@@ -1,83 +1,169 @@
 import { BunServices } from "@effect/platform-bun";
 import { expect, layer } from "@effect/vitest";
-import { Effect } from "effect";
+import { ConfigProvider, Effect, FileSystem, Path, Schema } from "effect";
 
 import { mutationPlan } from "./run.ts";
+import { discoverPackages, strykerEnv } from "./scopes.ts";
 
 const scopes = ["apps/web", "packages/accounts", "packages/billing"] as const;
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
 layer(BunServices.layer, { excludeTestServices: true })(
   "mutation scope planner",
   (it) => {
-    it.effect("defaults to all scopes and supports positional or --scope selection", () =>
-      Effect.gen(function* selectScopes() {
-        expect(yield* mutationPlan([], scopes)).toEqual({ args: [], scopes });
+    it.effect(
+      "defaults to all scopes and supports positional or --scope selection",
+      () =>
+        Effect.gen(function* selectScopes() {
+          expect(yield* mutationPlan([], scopes)).toEqual({ args: [], scopes });
 
-        expect(yield* mutationPlan(["accounts", "--force"], scopes)).toEqual({
-          args: ["--force"],
-          scopes: ["packages/accounts"],
-        });
+          expect(yield* mutationPlan(["accounts", "--force"], scopes)).toEqual({
+            args: ["--force"],
+            scopes: ["packages/accounts"],
+          });
 
-        expect(
-          yield* mutationPlan(["--scope", "apps/web", "--dryRunOnly"], scopes)
-        ).toEqual({
-          args: ["--dryRunOnly"],
-          scopes: ["apps/web"],
-        });
+          expect(
+            yield* mutationPlan(["--scope", "apps/web", "--dryRunOnly"], scopes)
+          ).toEqual({
+            args: ["--dryRunOnly"],
+            scopes: ["apps/web"],
+          });
 
-        expect(
-          (yield* Effect.flip(mutationPlan(["missing"], scopes))).message
-        ).toContain('Unknown mutation scope "missing"');
+          expect(
+            (yield* Effect.flip(mutationPlan(["missing"], scopes))).message
+          ).toContain('Unknown mutation scope "missing"');
 
-        expect(
-          (yield* Effect.flip(mutationPlan(["--scope"], scopes))).message
-        ).toContain("Expected a value for --scope");
-      })
+          expect(
+            (yield* Effect.flip(mutationPlan(["--scope"], scopes))).message
+          ).toContain("Expected a value for --scope");
+        })
     );
 
-    it.effect("selects only affected scopes for --changed and expands shared inputs", () =>
-      Effect.gen(function* changedSelection() {
-        const calls: string[] = [];
+    it.effect(
+      "selects only affected scopes for --changed and expands shared inputs",
+      () =>
+        Effect.gen(function* changedSelection() {
+          const calls: string[] = [];
 
-        const changes = (base: string) => {
-          calls.push(base);
+          const changes = (base: string) => {
+            calls.push(base);
 
-          return Effect.succeed([
-            "packages\\accounts\\src\\index.ts",
-            "packages/billing/test/billing.oracle.ts",
-          ]);
-        };
+            return Effect.succeed([
+              "packages\\accounts\\src\\index.ts",
+              "packages/billing/test/billing.oracle.ts",
+            ]);
+          };
 
-        expect(
-          yield* mutationPlan(["--changed", "--base", "main"], scopes, changes)
-        ).toEqual({
-          args: [],
-          scopes: ["packages/accounts"],
-        });
-        expect(calls).toEqual(["main"]);
+          expect(
+            yield* mutationPlan(
+              ["--changed", "--base", "main"],
+              scopes,
+              changes
+            )
+          ).toEqual({
+            args: [],
+            scopes: ["packages/accounts"],
+          });
+          expect(calls).toEqual(["main"]);
 
-        expect(
-          yield* mutationPlan(
-            ["--changed"],
+          expect(
+            yield* mutationPlan(["--changed"], scopes, () =>
+              Effect.succeed(["stryker.config.ts"])
+            )
+          ).toEqual({
+            args: [],
             scopes,
-            () => Effect.succeed(["stryker.config.ts"])
-          )
-        ).toEqual({
-          args: [],
-          scopes,
-        });
+          });
 
-        expect(
-          yield* mutationPlan(
-            ["--changed", "--all"],
+          expect(
+            yield* mutationPlan(["--changed", "--all"], scopes, () =>
+              Effect.succeed(["packages/accounts/src/index.ts"])
+            )
+          ).toEqual({
+            args: [],
             scopes,
-            () => Effect.succeed(["packages/accounts/src/index.ts"])
-          )
-        ).toEqual({
-          args: [],
-          scopes,
-        });
-      })
+          });
+        })
+    );
+
+    it.effect(
+      "discovers runtime packages, skips declaration-only packages, and derives strykerEnv via Config",
+      () =>
+        Effect.gen(function* scopeDiscoveryAndEnv() {
+          const fs = yield* FileSystem.FileSystem;
+          const paths = yield* Path.Path;
+          const dir = yield* fs.makeTempDirectoryScoped();
+
+          yield* fs.writeFileString(
+            paths.join(dir, "package.json"),
+            yield* encodeJson({
+              name: "fixture",
+              private: true,
+              workspaces: ["packages/*"],
+            })
+          );
+
+          yield* fs.makeDirectory(paths.join(dir, "packages/runtime-pkg/runtime"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            paths.join(dir, "packages/runtime-pkg/package.json"),
+            yield* encodeJson({ name: "@fixture/runtime-pkg", private: true })
+          );
+          yield* fs.writeFileString(
+            paths.join(dir, "packages/runtime-pkg/runtime/entry.ts"),
+            "export const value = 1;\n"
+          );
+
+          yield* fs.makeDirectory(paths.join(dir, "packages/types-only/src"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            paths.join(dir, "packages/types-only/package.json"),
+            yield* encodeJson({ name: "@fixture/types-only", private: true })
+          );
+          yield* fs.writeFileString(
+            paths.join(dir, "packages/types-only/tsconfig.json"),
+            yield* encodeJson({
+              compilerOptions: { emitDeclarationOnly: true },
+            })
+          );
+
+          expect(discoverPackages(dir)).toEqual(["packages/runtime-pkg"]);
+
+          const local = yield* strykerEnv().pipe(
+            Effect.provide(
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))
+            )
+          );
+
+          expect(local).toEqual({ ALLOW_LOCAL_MUTATION: "1" });
+
+          const ci = yield* strykerEnv().pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { CI: "true" } })
+              )
+            )
+          );
+
+          expect(ci).toEqual({});
+
+          const explicit = yield* strykerEnv().pipe(
+            Effect.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    ALLOW_LOCAL_MUTATION: "0",
+                    CI: "true",
+                  },
+                })
+              )
+            )
+          );
+
+          expect(explicit).toEqual({ ALLOW_LOCAL_MUTATION: "0" });
+        })
     );
   }
 );

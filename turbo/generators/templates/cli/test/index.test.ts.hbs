@@ -1,4 +1,4 @@
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
 import { Api, Client, Item, Missing } from "{{contractsPackage}}";
 import { Effect, Layer, Runtime, Schema, Stream } from "effect";
@@ -17,11 +17,11 @@ const TestClient = Layer.effect(Client, RpcTest.makeClient(Api)).pipe(
       GetItem: ({ key }) =>
         key === "first"
           ? Effect.succeed({ key, title: "Initial" })
-          : Effect.fail(new Missing({ key })),
+          : Effect.fail(Missing.make({ key })),
       SetTitle: ({ key, title }) =>
         key === "first"
           ? Effect.succeed({ key, title })
-          : Effect.fail(new Missing({ key })),
+          : Effect.fail(Missing.make({ key })),
       WatchEvents: () => Stream.make({ key: "first", title: "Initial" }),
     })
   )

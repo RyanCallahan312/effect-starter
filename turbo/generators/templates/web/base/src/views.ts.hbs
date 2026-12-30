@@ -1,8 +1,22 @@
 import { DateTime } from "effect";
 import type { Html } from "effect/ui/html";
-import { Checkbox, Progress, makeTabs, makeToggleGroup } from "effect/ui/kit";
+import {
+  Button,
+  Checkbox,
+  Progress,
+  makeTabs,
+  makeToggleGroup,
+} from "effect/ui/kit";
 
-import { Filter, isGrid, Layout, Msg, showAll } from "#model";
+import {
+  Filter,
+  isGrid,
+  Layout,
+  Msg,
+  PAGE_SIZE,
+  pageOfRoute,
+  showAll,
+} from "#model";
 import type { Message, State } from "#model";
 
 type H = Html.H<Message>;
@@ -139,28 +153,56 @@ const cards = (h: H, m: State) => {
       );
   }
 
-  return h.div.class(isGrid(m.layout) ? "cards" : "stack").children(
-    visible.map((note, index) =>
-      h.article.class("panel card").children(
-        h.h3(note.title),
-        h.footer(
-          Checkbox(h, {
-            key: String(index),
-            props: { checked: note.pinned },
-            onEmit: ({ checked }) =>
-              Msg.Edit({
-                notes: notes.map((item) =>
-                  item === note ? { ...item, pinned: checked } : item
-                ),
-              }),
-            view: (check) =>
-              check
-                .root(h.button)
-                .children(check.indicator(h.span).children("✓"), "Pin"),
-          })
+  const totalPages = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
+  const currentPage = Math.min(pageOfRoute(m.route), totalPages);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  const pageItems = visible.slice(start, start + PAGE_SIZE);
+
+  return h.div(
+    h.div.class(isGrid(m.layout) ? "cards" : "stack").children(
+      pageItems.map((note, index) =>
+        h.article.class("panel card").children(
+          h.h3(note.title),
+          h.footer(
+            Checkbox(h, {
+              key: String(start + index),
+              props: { checked: note.pinned },
+              onEmit: ({ checked }) =>
+                Msg.Edit({
+                  notes: notes.map((item) =>
+                    item === note ? { ...item, pinned: checked } : item
+                  ),
+                }),
+              view: (check) =>
+                check
+                  .root(h.button)
+                  .children(check.indicator(h.span).children("✓"), "Pin"),
+            })
+          )
         )
       )
-    )
+    ),
+    totalPages > 1 &&
+      h.nav
+        .class("pagination")
+        .attr("aria-label", "Pages")
+        .children(
+          Button(h, {
+            props: { disabled: currentPage <= 1 },
+            onPress:
+              currentPage > 1
+                ? Msg.Page({ page: currentPage - 1 })
+                : undefined,
+          }).children("Previous page"),
+          h.span(`Page ${currentPage} of ${totalPages}`),
+          Button(h, {
+            props: { disabled: currentPage >= totalPages },
+            onPress:
+              currentPage < totalPages
+                ? Msg.Page({ page: currentPage + 1 })
+                : undefined,
+          }).children("Next page")
+        )
   );
 };
 

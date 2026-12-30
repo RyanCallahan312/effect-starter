@@ -18,7 +18,7 @@ export class HostnameError extends Schema.TaggedError<
 }) {
   static wrap(message: string) {
     return (cause: unknown) =>
-      new HostnameError({ message, cause: Redacted.make(cause) });
+      HostnameError.make({ message, cause: Redacted.make(cause) });
   }
 }
 
@@ -32,7 +32,7 @@ export const guardHostname = (
       (binding.service === worker) !== (binding.hostname === hostname)
   )
     ? Effect.fail(
-        new HostnameError({
+        HostnameError.make({
           message: `Conflicting Cloudflare binding for ${hostname} or ${worker}. Refusing to change domains.`,
         })
       )

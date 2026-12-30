@@ -22,25 +22,33 @@ const decodeDiagnostics = Schema.decodeEffect(
   )
 );
 
+class LintInvocationError extends Schema.TaggedError<
+  LintInvocationError,
+  { readonly brand: unique symbol }
+>()("LintInvocationError", {
+  message: Schema.String,
+}) {}
+
 const lint = Effect.fnUntraced(function* lint(
   rootName: string,
-  files: Record<string, string>
+  files: Record<string, string>,
+  configPath = "oxlint.config.ts"
 ) {
   const path = yield* Path.Path;
   const root = yield* repoRoot();
   const dir = yield* scopedTransientDir(path.join(root, rootName));
 
-  const paths = [];
+  const paths = yield* Effect.forEach(
+    Object.entries(files),
+    ([name, text]) => writeFile(dir, name, text),
+    { concurrency: 6 }
+  );
 
-  for (const [name, text] of Object.entries(files)) {
-    paths.push(yield* writeFile(dir, name, text));
-  }
-
-  const result = yield* runCommand("bun", [
+  const result = yield* runCommand(process.execPath, [
     "run",
     "oxlint",
     "--config",
-    "oxlint.config.ts",
+    configPath,
     "--format",
     "json",
     "--no-ignore",
@@ -48,14 +56,29 @@ const lint = Effect.fnUntraced(function* lint(
     ...paths,
   ]);
 
-  expect(result.stderr).toBe("");
+  if (result.stderr !== "") {
+    return yield* LintInvocationError.make({
+      message: `Unexpected oxlint stderr: ${result.stderr}`,
+    });
+  }
 
   const { diagnostics, number_of_files } = yield* decodeDiagnostics(
     result.stdout
   );
 
-  expect(number_of_files).toBe(paths.length);
-  expect(result.status).toBe(diagnostics.length > 0 ? 1 : 0);
+  if (number_of_files !== paths.length) {
+    return yield* LintInvocationError.make({
+      message: `Expected oxlint to check ${paths.length} files, got ${number_of_files}`,
+    });
+  }
+
+  const expectedStatus = diagnostics.length > 0 ? 1 : 0;
+
+  if (result.status !== expectedStatus) {
+    return yield* LintInvocationError.make({
+      message: `Expected oxlint status ${expectedStatus}, got ${result.status}`,
+    });
+  }
 
   return (file: string) =>
     diagnostics
@@ -77,10 +100,27 @@ const times = (count: number, rule: string) =>
 const importCount = (codes: readonly string[]) =>
   codes.filter((code) => code === "eslint(no-restricted-imports)").length;
 
-const packageRules = (codes: readonly string[], ...rules: string[]) => {
+const trackedGuardrailRules = new Set([
+  "strict(no-effect-diagnostics-comment)",
+  "strict(no-bun-env)",
+  "strict(no-node-test)",
+  "strict(no-restricted-dynamic-import)",
+  "strict(no-flaky-test)",
+  "strict(no-manual-runner)",
+  "strict(no-redundant-scope)",
+  "strict(no-vitest-patching)",
+  "strict(require-property-seed)",
+  "strict(no-package-json-import-in-src)",
+  "strict(no-sticky-promise-cache)",
+  "anti-slop-effect(no-hidden-layer-build)",
+  "anti-slop-effect(no-fresh-reactivity)",
+  "anti-slop-effect(no-union-of-effects)",
+]);
+
+const guardrailRules = (codes: readonly string[], ...rules: string[]) => {
   expect(
-    codes.filter((code) => code.startsWith("package-tests(")).toSorted()
-  ).toEqual(rules.map((rule) => `package-tests(${rule})`).toSorted());
+    codes.filter((code) => trackedGuardrailRules.has(code)).toSorted()
+  ).toEqual(rules.toSorted());
 };
 
 layer(BunServices.layer, { excludeTestServices: true })((it) => {
@@ -132,7 +172,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the suppression CLI distinguishes comment tokens from literal text",
+    "the suppression CLI distinguishes comment tokens from literal text and bans coverage and formatter ignores",
     () =>
       Effect.gen(function* tokenScan() {
         const path = yield* Path.Path;
@@ -147,13 +187,15 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
             "const message = '// @ts-expect-error';",
             "const pattern = /[//] @effect-diagnostics/u;",
             `const value = \`example \${1} // oxlint-disable strict/no-comment\`;`,
+            "const coverage = '/* v8 ignore next */ /* istanbul ignore next */';",
+            "const formatter = '// prettier-ignore // oxfmt-ignore // biome-ignore';",
             "const element = <div>// @effect-diagnostics</div>;",
             "const ratio = 1 / 2;",
             "// @ts-check",
           ].join("\n")
         );
 
-        const passed = yield* runChecked("bun", [
+        const passed = yield* runChecked(process.execPath, [
           gate,
           "check-suppressions",
           clean,
@@ -171,15 +213,21 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
           `const x = \`text \${ /* @effect-diagnostics-next-line off */ value }\`;`,
           "const view = <div>{/* eslint-disable-line */}</div>;",
           "const ratio = 1 / 2; // oxlint-disable-next-line no-eval",
+          "/* v8 ignore next */",
+          "/* c8 ignore start */",
+          "/* istanbul ignore next */",
+          "// biome-ignore lint/suspicious/noExplicitAny: skip",
+          "// oxfmt-ignore",
+          "// prettier-ignore",
         ];
 
-        const files = [];
+        const files = yield* Effect.forEach(
+          sources.map((text, index) => ({ index, text })),
+          ({ index, text }) => writeFile(dir, `case-${index}.tsx`, text),
+          { concurrency: 6 }
+        );
 
-        for (const [index, text] of sources.entries()) {
-          files.push(yield* writeFile(dir, `case-${index}.tsx`, text));
-        }
-
-        const failed = yield* runCommand("bun", [
+        const failed = yield* runCommand(process.execPath, [
           gate,
           "check-suppressions",
           clean,
@@ -211,7 +259,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
         const file = yield* writeFile(dir, "finding.ts", "// @ts-ignore");
 
         // Invariant: the scanner pops targets from the end of the argument list.
-        const result = yield* runCommand("bun", [
+        const result = yield* runCommand(process.execPath, [
           "tooling/src/cli.ts",
           "check-suppressions",
           path.join(dir, "missing.ts"),
@@ -239,7 +287,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
           "// @ts-ignore\nconst = ;"
         );
 
-        const result = yield* runCommand("bun", [
+        const result = yield* runCommand(process.execPath, [
           "tooling/src/cli.ts",
           "check-suppressions",
           file,
@@ -288,7 +336,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
   );
 
   it.effect(
-    "the default and directory scans reserve root artifacts but inspect nested reports",
+    "the default and directory scans reserve root artifacts while inspecting nested reports and generator templates",
     () =>
       Effect.gen(function* directoryScan() {
         const path = yield* Path.Path;
@@ -316,7 +364,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
 
         for (const args of [[], ["."]]) {
           const result = yield* runCommand(
-            "bun",
+            process.execPath,
             [gate, "check-suppressions", ...args],
             { cwd: dir }
           );
@@ -334,6 +382,7 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
             "hook.js:1:1: prohibited suppression",
             "other.cts:1:1: prohibited suppression",
             "read.ts:1:1: prohibited suppression",
+            "template.ts:1:1: prohibited suppression",
           ]);
         }
       })
@@ -360,10 +409,58 @@ layer(BunServices.layer, { excludeTestServices: true })((it) => {
 
         for (const script of ["build", "prepack"]) {
           const stale = yield* writeFile(dir, "dist/removed.js", "");
-          yield* runChecked("bun", ["run", "--cwd", dir, script]);
+          yield* runChecked(process.execPath, ["run", "--cwd", dir, script]);
           expect(yield* fs.exists(path.join(dir, "dist/index.js"))).toBe(true);
           expect(yield* fs.exists(stale), script).toBe(false);
         }
+      })
+  );
+
+  it.effect(
+    "oxfmt and oxlint fix round-trip lines exceeding 80 characters cleanly",
+    () =>
+      Effect.gen(function* longLineFixRoundTrip() {
+        const path = yield* Path.Path;
+        const root = yield* repoRoot();
+        const dir = yield* scopedTransientDir(path.join(root, "packages"));
+
+        const file = yield* writeFile(
+          dir,
+          "long-line.ts",
+          `export const longFunctionNameForFormattingRoundTripVerification = (firstLongParameter: string, secondLongParameter: string, thirdLongParameter: string) => firstLongParameter + "-" + secondLongParameter + "-" + thirdLongParameter;\n`
+        );
+
+        yield* runChecked(process.execPath, [
+          "run",
+          "oxlint",
+          "--config",
+          "oxlint.config.ts",
+          "--fix",
+          "--no-ignore",
+          file,
+        ]);
+        yield* runChecked(process.execPath, ["run", "oxfmt", file]);
+
+        const checkFormat = yield* runChecked(process.execPath, [
+          "run",
+          "oxfmt",
+          "--check",
+          file,
+        ]);
+
+        expect(checkFormat.stderr).toBe("");
+
+        const checkLint = yield* runChecked(process.execPath, [
+          "run",
+          "oxlint",
+          "--config",
+          "oxlint.config.ts",
+          "--no-ignore",
+          "--max-warnings=0",
+          file,
+        ]);
+
+        expect(checkLint.stderr).toBe("");
       })
   );
 });
@@ -384,7 +481,7 @@ export class BadInput extends Schema.TaggedError<BadInput, { readonly brand: uni
 
 export const run = Effect.fn("Example.run")(function* run(value: string) {
   if (value === "") {
-    return yield* new BadInput({ message: "empty" });
+    return yield* BadInput.make({ message: "empty" });
   }
 
   return value;
@@ -459,10 +556,13 @@ read((0, value));`,
               "node(no-process-env)",
               "typescript(no-floating-promises)"
             );
-            packageRules(
+            guardrailRules(
               codes,
-              ...times(5, "no-bun-env"),
-              ...times(restricted.length + 1, "no-restricted-dynamic-import")
+              ...times(5, "strict(no-bun-env)"),
+              ...times(
+                restricted.length + 1,
+                "strict(no-restricted-dynamic-import)"
+              )
             );
           }
         })
@@ -477,7 +577,10 @@ read((0, value));`,
 Effect.runPromise(program); vi.mock("service"); Date.now(); it.prop("missing", inputs, check);`,
           });
 
-          packageRules(codes("helper.ts"), "no-effect-diagnostics-comment");
+          guardrailRules(
+            codes("helper.ts"),
+            "strict(no-effect-diagnostics-comment)"
+          );
         })
     );
   }
@@ -487,7 +590,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
   "package test rules",
   (it) => {
     it.effect(
-      "rejects runners, mocks, environment access and native clocks through common aliases",
+      "rejects runners, mocks, environment access and native clocks through common aliases, single-write let, and nested destructuring",
       () =>
         Effect.gen(function* aliases() {
           const codes = yield* lint("packages", {
@@ -495,25 +598,30 @@ layer(BunServices.layer, { excludeTestServices: true })(
 import * as Effect from "effect/Effect";
 import { runSync as run } from "effect/Effect";
 import { BunRuntime as BunR } from "@effect/platform-bun";
-const Fx = E;
+import { NodeRuntime as NodeR } from "@effect/platform-node";
+let Fx;
+Fx = E;
 Fx.runPromise(program);
 Effect.runFork(program);
 const { runSyncExitWith: sync } = E;
 Runtime.makeRunMain(main);
 BunR.runMain(program);
+NodeR.runMain(program);
 const runtime = ManagedRuntime.make(layer);
 runtime.runPromise(program);`,
             "test/mock.test.ts": `import * as V from "vitest";
 import { vi as v } from "vitest";
 import { mock as fake, vi as bunVi } from "bun:test";
 bunVi.fn();
+const { vi: { spyOn } } = V;
 const tools = V.vi;
-const {spyOn} = tools;
 v.mock("./service");
 tools.fn();
 vi.useFakeTimers();
 process.env.FLAG = "on";`,
             "test/time.mjs": `import { flakyTest as retry } from "@effect/vitest";
+import { setSystemTime } from "bun:test";
+import timers from "node:timers/promises";
 const clock = Date;
 clock.now();
 new Date();
@@ -521,19 +629,26 @@ new Date(42);
 const wait = setTimeout;
 wait(action, 1);
 Bun.sleep(10);
+Atomics.wait(view, 0, 0);
+Atomics.waitAsync(view, 0, 0);
+timers.scheduler.wait(10);
+setSystemTime(new Date(0));
 process.kill(-1, "SIGTERM");`,
           });
 
-          packageRules(
+          guardrailRules(
             codes("helpers/run.ts"),
-            ...times(7, "no-manual-runner")
+            ...times(8, "strict(no-manual-runner)")
           );
-          packageRules(
+          guardrailRules(
             codes("test/mock.test.ts"),
-            ...times(6, "no-vitest-patching"),
-            "no-bun-env"
+            ...times(6, "strict(no-vitest-patching)"),
+            "strict(no-bun-env)"
           );
-          packageRules(codes("test/time.mjs"), ...times(5, "no-flaky-test"));
+          guardrailRules(
+            codes("test/time.mjs"),
+            ...times(9, "strict(no-flaky-test)")
+          );
           includes(
             codes("test/time.mjs"),
             "strict(no-manual-test-process-control)",
@@ -543,7 +658,7 @@ process.kill(-1, "SIGTERM");`,
     );
 
     it.effect(
-      "checks returned scopes and static property seeds without crossing inner lifetimes",
+      "checks returned scopes recursively and static property seeds across chained modifiers, TestSchema and fast-check",
       () =>
         Effect.gen(function* scopes() {
           const codes = yield* lint("apps", {
@@ -551,17 +666,26 @@ process.kill(-1, "SIGTERM");`,
 import * as V from "@effect/vitest";
 const { effect: register } = V.it;
 register("case", () => E.scoped(program));
-V.it.live("live", () => { const result = program.pipe(E.scoped); return result; });
-it.scoped("scope", () => pipe(program, E.scoped));
+V.it.live("live", () => { if (cond) { return program.pipe(E.scoped); } return Effect.void; });
+it.scoped("scope", () => { try { return pipe(program, E.scoped); } finally {} });
 it.scopedLive("live scope", () => E.scopedWith(check));`,
             "test/seed.ts": `import { it as t } from "@effect/vitest";
-import { checkProperty as verify } from "@starter/testing/schema-coverage";
+import { checkCommands, checkProperty as verify } from "@starter/testing/schema-coverage";
+import * as TestSchema from "effect/testing/TestSchema";
 import * as fc from "fast-check";
 const { prop } = t.effect;
 prop("missing", inputs, check);
+t.effect.concurrent.prop("chained", inputs, check);
 t.prop("dynamic", inputs, check, {arbitrary:{seed:random()}});
 verify(schema,check);
+checkCommands(commands, initial);
+const asserts = new TestSchema.Asserts(schema);
+asserts.verifyRoundTrip();
+asserts.arbitrary().verifyGeneration();
 fc.assert(property);
+fc.check(property);
+fc.sample(arb);
+fc.statistics(arb, fn);
 Arbitrary.sampleEffect(schema);
 Arbitrary.checkEffect(schema,check);`,
             "test/allowed.ts": `import { Effect } from "effect";
@@ -578,16 +702,64 @@ function local(vi, Date, process, Effect) { return [vi.fn(), Date.now(), process
 other.prop(inputs); other.runPromise(program);`,
           });
 
-          packageRules(
+          guardrailRules(
             codes("test/scope.ts"),
-            ...times(4, "no-redundant-scope")
+            ...times(4, "strict(no-redundant-scope)")
           );
-          packageRules(
+          guardrailRules(
             codes("test/seed.ts"),
-            ...times(6, "require-property-seed")
+            ...times(13, "strict(require-property-seed)")
           );
-          packageRules(codes("test/allowed.ts"));
+          guardrailRules(codes("test/allowed.ts"));
         })
+    );
+
+    it.effect("enforces no-node-test and the 5 P0 pure-AST plugin rules", () =>
+      Effect.gen(function* p0Rules() {
+        const codes = yield* lint("packages", {
+          "src/bad.ts": `import { test } from "node:test";
+import pkg from "../package.json";
+import { Effect, Layer } from "effect";
+import { Reactivity } from "effect/reactivity";
+
+export type BadUnion = Effect.Effect<string> | Effect.Effect<number>;
+export const hidden = Layer.build(Reactivity.layer);
+export const freshDirect = Layer.fresh(Reactivity.layer);
+export const freshPiped = Reactivity.layer.pipe(Layer.fresh);
+
+let cached: Promise<number> | undefined;
+async function load() { return 1; }
+cached ??= load();
+cached ||= new Promise((resolve) => resolve(1));
+cached ??= Promise.resolve(1);
+cached ??= (async () => 1)();
+export { test, pkg };`,
+          "src/good.ts": `import { Effect, Layer } from "effect";
+import { Reactivity } from "effect/reactivity";
+
+export type SingleEffect = Effect.Effect<string | number>;
+export const shared = Reactivity.layer;
+export const freshOther = Layer.fresh(Layer.empty);
+let value: number | undefined;
+value ??= 42;
+export { value };`,
+          "test/build-allowed.test.ts": `import { Layer } from "effect";
+export const inTest = Layer.build(Layer.empty);`,
+        });
+
+        guardrailRules(
+          codes("src/bad.ts"),
+          "strict(no-node-test)",
+          "strict(no-package-json-import-in-src)",
+          "anti-slop-effect(no-union-of-effects)",
+          "anti-slop-effect(no-hidden-layer-build)",
+          "anti-slop-effect(no-fresh-reactivity)",
+          "anti-slop-effect(no-fresh-reactivity)",
+          ...times(4, "strict(no-sticky-promise-cache)")
+        );
+        guardrailRules(codes("src/good.ts"));
+        guardrailRules(codes("test/build-allowed.test.ts"));
+      })
     );
 
     it.effect(
@@ -618,9 +790,9 @@ it.effect("nested", () => Effect.scoped(program));`;
           });
 
           const shared = [
-            "no-vitest-patching",
-            "no-restricted-dynamic-import",
-            "no-restricted-dynamic-import",
+            "strict(no-vitest-patching)",
+            "strict(no-restricted-dynamic-import)",
+            "strict(no-restricted-dynamic-import)",
           ];
 
           const regular = codes("test/run.test.ts");
@@ -632,20 +804,20 @@ it.effect("nested", () => Effect.scoped(program));`;
           );
           expect(importCount(codes("test/imports.ts"))).toBe(3);
           expect(importCount(codes("test/imports.oracle.ts"))).toBe(2);
-          packageRules(
+          guardrailRules(
             regular,
             ...shared,
-            "no-restricted-dynamic-import",
-            "no-manual-runner",
-            "require-property-seed",
-            "no-redundant-scope"
+            "strict(no-restricted-dynamic-import)",
+            "strict(no-manual-runner)",
+            "strict(require-property-seed)",
+            "strict(no-redundant-scope)"
           );
-          packageRules(
+          guardrailRules(
             codes("test/imports.ts"),
-            "no-restricted-dynamic-import"
+            "strict(no-restricted-dynamic-import)"
           );
-          packageRules(oracle, ...shared);
-          packageRules(codes("vitest.unit.config.mts"));
+          guardrailRules(oracle, ...shared);
+          guardrailRules(codes("vitest.unit.config.mts"));
         })
     );
   }

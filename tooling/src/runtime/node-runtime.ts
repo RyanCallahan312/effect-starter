@@ -23,21 +23,45 @@ export class NodeBinaryNotFound extends Schema.TaggedError<
 }
 
 const unwrapWindowsShim = Effect.fn("NodeRuntime.unwrapWindowsShim")(
-  function* unwrapWindowsShim(candidate: string, searchPath: string) {
+  function* unwrapWindowsShim(
+    candidate: string,
+    directories: readonly string[]
+  ) {
     const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const shimDir = path.resolve(path.dirname(candidate)).toLowerCase();
+
+    // Safety: strip the shim directory from child PATH so a mise/asdf shim
+    // cannot recursively invoke itself when no managed runtime is installed.
+    const childPath = directories
+      .filter((dir) => path.resolve(dir).toLowerCase() !== shimDir)
+      .join(";");
 
     const { code, stdout } = yield* childOutput(
       ChildProcess.make(
         "cmd.exe",
         ["/d", "/c", candidate, "-p", "process.execPath"],
-        { env: { PATH: searchPath }, extendEnv: true, stdin: "ignore" }
+        {
+          env: {
+            PATH: childPath,
+            Path: undefined,
+            CI: "1",
+            MISE_AUTO_INSTALL: "0",
+            MISE_NOT_FOUND_AUTO_INSTALL: "0",
+          },
+          extendEnv: true,
+          stdin: "ignore",
+        }
       )
+    ).pipe(
+      Effect.timeout("5 seconds"),
+      Effect.orElseSucceed(() => ({ code: 1, stdout: "", stderr: "" }))
     );
 
     const resolved = stdout.trim();
 
     if (code !== 0 || resolved === "" || !(yield* fs.exists(resolved))) {
-      return yield* new NodeBinaryNotFound();
+      return yield* NodeBinaryNotFound.make();
     }
 
     return resolved;
@@ -72,7 +96,7 @@ const findNode = Effect.fn("NodeRuntime.findNode")(function* findNode(
     }
   }
 
-  return yield* new NodeBinaryNotFound();
+  return yield* NodeBinaryNotFound.make();
 });
 
 const make = Effect.gen(function* makeNodeRuntime() {
@@ -99,7 +123,7 @@ const make = Effect.gen(function* makeNodeRuntime() {
 
   const node =
     windows && /\.(?:cmd|bat)$/iu.test(candidate)
-      ? yield* unwrapWindowsShim(candidate, searchPath)
+      ? yield* unwrapWindowsShim(candidate, directories)
       : candidate;
 
   const nodeChildEnv = (
@@ -118,7 +142,7 @@ const make = Effect.gen(function* makeNodeRuntime() {
 export class NodeRuntime extends Context.Service<
   NodeRuntime,
   Effect.Success<typeof make>
->()("tooling/NodeRuntime") {
+>()("@starter/tooling/runtime/node-runtime/NodeRuntime") {
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }

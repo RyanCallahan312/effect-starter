@@ -1,4 +1,14 @@
-import { Effect, Equal, FileSystem, Schema } from "effect";
+import {
+  Array as EffectArray,
+  Effect,
+  Equal,
+  FileSystem,
+  Option,
+  pipe,
+  Record as EffectRecord,
+  Schema,
+  String as EffectString,
+} from "effect";
 import { SyntaxKind } from "tsrs/ast";
 
 import {
@@ -24,33 +34,40 @@ const infraEnvScripts = {
 
 type Entries = Readonly<Record<string, string>>;
 
+const isVarlockScript = (name: string): name is keyof typeof envScripts =>
+  name === "env:check" || name === "env:run";
+
 const mergeEntries = Effect.fn("Generator.mergeEntries")(function* mergeEntries(
   section: string,
   existing: Entries | undefined,
   additions: Entries,
   file = "package.json"
 ) {
-  const merged = { ...existing };
+  const initial: Entries = existing ?? EffectRecord.empty();
 
-  for (const [name, value] of Object.entries(additions)) {
-    const current = existing?.[name];
+  return yield* Effect.reduce(
+    EffectRecord.toEntries(additions),
+    () => initial,
+    (merged, [name, value]) => {
+      const current = Option.getOrUndefined(EffectRecord.get(initial, name));
 
-    if (current === undefined || current === value) {
-      merged[name] = value;
-    } else if (
-      section === "scripts" &&
-      (name === "env:check" || name === "env:run") &&
-      ((current === infraEnvScripts[name] && value === envScripts[name]) ||
-        (current === envScripts[name] && value === infraEnvScripts[name]))
-    ) {
-      // Invariant: root Varlock scripts take precedence in either installation order.
-      merged[name] = envScripts[name];
-    } else {
-      return yield* failure(`Conflicting ${file} ${section}.${name}`);
+      if (current === undefined || current === value) {
+        return Effect.succeed(EffectRecord.set(merged, name, value));
+      }
+
+      if (
+        section === "scripts" &&
+        isVarlockScript(name) &&
+        ((current === infraEnvScripts[name] && value === envScripts[name]) ||
+          (current === envScripts[name] && value === infraEnvScripts[name]))
+      ) {
+        // Invariant: root Varlock scripts take precedence in either installation order.
+        return Effect.succeed(EffectRecord.set(merged, name, envScripts[name]));
+      }
+
+      return Effect.fail(failure(`Conflicting ${file} ${section}.${name}`));
     }
-  }
-
-  return merged;
+  );
 });
 
 const mergeDevDependencies = Effect.fn("Generator.mergeDevDependencies")(
@@ -60,9 +77,11 @@ const mergeDevDependencies = Effect.fn("Generator.mergeDevDependencies")(
     file = "package.json"
   ) {
     // Why: a dev pin must not shadow a runtime or peer requirement.
-    for (const section of ["dependencies", "peerDependencies"] as const) {
-      yield* mergeEntries(section, pkg[section], additions, file);
-    }
+    yield* Effect.forEach(
+      ["dependencies", "peerDependencies"] as const,
+      (section) => mergeEntries(section, pkg[section], additions, file),
+      { concurrency: 1, discard: true }
+    );
 
     return yield* mergeEntries(
       "devDependencies",
@@ -81,15 +100,24 @@ const install = Effect.fn("Generator.install")(function* install(
 ) {
   const workspace = yield* Workspace;
   const pkg = yield* workspace.rootPackage;
-  const catalogs = { ...pkg.catalogs };
 
-  for (const [group, entries] of Object.entries(groups)) {
-    catalogs[group] = yield* mergeEntries(
-      `catalogs.${group}`,
-      catalogs[group],
-      entries
-    );
-  }
+  const catalogs = yield* Effect.reduce(
+    EffectRecord.toEntries(groups),
+    () => pkg.catalogs,
+    (current, [group, entries]) =>
+      mergeEntries(`catalogs.${group}`, current[group], entries).pipe(
+        Effect.map((merged) => EffectRecord.set(current, group, merged))
+      )
+  );
+
+  const patchedDependencies = yield* Option.match(
+    Option.fromUndefinedOr(patches),
+    {
+      onNone: () => Effect.succeed(pkg.patchedDependencies),
+      onSome: (additions) =>
+        mergeEntries("patchedDependencies", pkg.patchedDependencies, additions),
+    }
+  );
 
   yield* workspace.update(
     "package.json",
@@ -98,13 +126,7 @@ const install = Effect.fn("Generator.install")(function* install(
       catalogs,
       devDependencies: yield* mergeDevDependencies(pkg, dependencies),
       scripts: yield* mergeEntries("scripts", pkg.scripts, scripts),
-      patchedDependencies: patches
-        ? yield* mergeEntries(
-            "patchedDependencies",
-            pkg.patchedDependencies,
-            patches
-          )
-        : pkg.patchedDependencies,
+      patchedDependencies,
     })
   );
 });
@@ -133,15 +155,18 @@ const appendGuidance = Effect.fn("Generator.appendGuidance")(
 
     if (yield* fs.exists(file)) {
       const agents = yield* workspace.readText(file);
-      let updated = agents;
 
-      for (const [section, content] of Object.entries(sections)) {
-        const begin = `<!-- BEGIN ${section} -->`;
+      const updated = EffectArray.reduce(
+        EffectRecord.toEntries(sections),
+        agents,
+        (current, [section, content]) => {
+          const begin = `<!-- BEGIN ${section} -->`;
 
-        if (!updated.includes(begin)) {
-          updated = `${updated.trimEnd()}\n\n${begin}\n\n${content}\n\n<!-- END ${section} -->\n`;
+          return current.includes(begin)
+            ? current
+            : `${EffectString.trimEnd(current)}\n\n${begin}\n\n${content}\n\n<!-- END ${section} -->\n`;
         }
-      }
+      );
 
       if (updated !== agents) {
         yield* workspace.update(file, updated);
@@ -162,18 +187,24 @@ const Provider = Schema.Literals(["proton-pass", "env"]);
 const proton = "@varlock/proton-pass-plugin";
 
 const header = (provider: typeof Provider.Type) => {
-  const lines = ["# @defaultSensitive=false @defaultRequired=infer"];
+  const lines =
+    provider === "proton-pass"
+      ? [
+          "# @defaultSensitive=false @defaultRequired=infer",
+          `# @plugin(${proton})`,
+          "# @initProtonPass()",
+          "# ---",
+          "",
+        ]
+      : ["# @defaultSensitive=false @defaultRequired=infer", "# ---", ""];
 
-  if (provider === "proton-pass") {
-    lines.push(`# @plugin(${proton})`, "# @initProtonPass()");
-  }
-
-  return [...lines, "# ---", ""].join("\n");
+  return EffectArray.join(lines, "\n");
 };
 
-const catalogDeps = (versions: Entries, group: string) =>
-  Object.fromEntries(
-    Object.keys(versions).map((name) => [name, `catalog:${group}`])
+const catalogDeps = (versions: Entries, group: string): Entries =>
+  pipe(
+    versions,
+    EffectRecord.map(() => `catalog:${group}`)
   );
 
 const varlockPackages = (provider: typeof Provider.Type) => {
@@ -290,19 +321,21 @@ const infrastructure = {
 
 const infraScripts = () => {
   const release = "bun run --cwd packages/infra release";
-  const stages = ["production", "staging", "preview"];
+  const stages = ["production", "staging", "preview"] as const;
 
   return {
     verify: `${release} verify`,
     infra: release,
     "infra:env": infraEnvScripts["env:check"],
     "destroy:preview": `${release} destroy preview`,
-    ...Object.fromEntries(
-      stages.flatMap((stage) => [
-        [`plan:${stage}`, `bun run build && ${release} plan ${stage}`],
-        [`deploy:${stage}`, `${release} deploy ${stage}`],
-        [`smoke:${stage}`, `${release} smoke ${stage}`],
-      ])
+    ...pipe(
+      stages,
+      EffectArray.flatMap((stage) => [
+        [`plan:${stage}`, `bun run build && ${release} plan ${stage}`] as const,
+        [`deploy:${stage}`, `${release} deploy ${stage}`] as const,
+        [`smoke:${stage}`, `${release} smoke ${stage}`] as const,
+      ]),
+      EffectRecord.fromEntries
     ),
   };
 };
@@ -323,7 +356,12 @@ const addReference = Effect.gen(function* addReference() {
     })
   );
 
-  if (config.references?.["alchemy"] !== undefined) {
+  const hasAlchemy = Option.fromUndefinedOr(config.references).pipe(
+    Option.flatMap(EffectRecord.get("alchemy")),
+    Option.isSome
+  );
+
+  if (hasAlchemy) {
     return;
   }
 
@@ -353,7 +391,7 @@ export const infra = Effect.fn("Generator.infra")(function* infra(
   const args = yield* Schema.decodeEffect(Schema.fromJsonString(Infra))(input);
   const { appSlug, secretProvider } = args;
   yield* workspace.requireNew("packages/infra");
-  const envPrefix = appSlug.replaceAll("-", "_").toUpperCase();
+  const envPrefix = EffectString.toUpperCase(appSlug.replaceAll("-", "_"));
   const { testingPackage, scope } = yield* workspace.identity;
   const packageName = `${scope}/infra`;
   yield* workspace.tree("infra", "packages/infra", {
@@ -435,8 +473,8 @@ const addTsconfigInclude = Effect.fn("Generator.addTsconfigInclude")(
     const includes = Schema.Struct({ include: Schema.Array(Schema.String) });
     const config = yield* workspace.fromFile(file, includes);
 
-    if (!config.include.includes(entry)) {
-      const include = [...config.include, entry];
+    if (!EffectArray.contains(config.include, entry)) {
+      const include = EffectArray.append(config.include, entry);
       yield* workspace.update(file, json({ ...config, include }));
     }
   }
@@ -453,6 +491,7 @@ const mutationCatalog = {
   "@systemfsoftware/stryker-js": "23.3.0",
   "@systemfsoftware/stryker-js-typescript-checker": "10.0.4",
   "@systemfsoftware/stryker-js-vitest-runner": "10.2.0",
+  "@systemfsoftware/stryker-ignorer-effect-schema-declarations": "0.3.5",
   "mutant-cafe": "0.3.1",
 } as const;
 
@@ -503,14 +542,14 @@ export const mutation = Effect.fn("Generator.mutation")(function* mutation(
     input
   );
 
-  for (const patchPath of Object.values(mutationPatches)) {
-    yield* workspace.add(
-      patchPath,
-      yield* workspace.readBytes(
-        `turbo/generators/templates/mutation/${patchPath}`
-      )
-    );
-  }
+  yield* Effect.forEach(
+    EffectRecord.values(mutationPatches),
+    (patchPath) =>
+      workspace
+        .readBytes(`turbo/generators/templates/mutation/${patchPath}`)
+        .pipe(Effect.flatMap((bytes) => workspace.add(patchPath, bytes))),
+    { concurrency: 1, discard: true }
+  );
 
   yield* workspace.tree("mutation", ".", args);
   yield* installTestingReference(
@@ -519,7 +558,7 @@ export const mutation = Effect.fn("Generator.mutation")(function* mutation(
   );
   yield* appendGuidance({
     "mutation-testing":
-      "## Mutation Testing\n\nUse Node.js `^24.13.1 || >=26.0.0`. Run `bun run test:mutation [package]` (or `--changed` for diff-affected scopes in parallel) for mutation coverage, or `bun run mutate:local` for changes since `origin/main`. Inspect changed contracts with `bun run mutate:contracts:list` and test them with `bun run mutate:contracts`. See [oracles and mutation](.agents/skills/testing/references/oracles-and-mutation.md).",
+      "## Mutation Testing\n\nUse Node.js `^24.13.1 || >=26.0.0`. `stryker.config.ts` uses `@systemfsoftware/stryker-js` (with Effect concurrency mutators and `@systemfsoftware/stryker-ignorer-effect-schema-declarations` enabled by default). Run `bun run test:mutation [package]` (or `--changed` for diff-affected scopes in parallel) for mutation coverage, or `bun run mutate:local` for changes since `origin/main`. Inspect changed contracts with `bun run mutate:contracts:list` and test them with `bun run mutate:contracts`. See [oracles and mutation](.agents/skills/testing/references/oracles-and-mutation.md).",
   });
 
   yield* install(
@@ -533,40 +572,52 @@ export const mutation = Effect.fn("Generator.mutation")(function* mutation(
   const stryker = { command: "bun", args: ["run", "mutate:mcp"] };
 
   const mcp = (yield* fs.exists("mcp.json"))
-    ? yield* workspace.fromFile("mcp.json", McpConfig)
-    : undefined;
+    ? Option.some(yield* workspace.fromFile("mcp.json", McpConfig))
+    : Option.none();
 
-  const server = mcp?.mcpServers?.["stryker"];
+  const existingServer = mcp.pipe(
+    Option.flatMap((config) => Option.fromUndefinedOr(config.mcpServers)),
+    Option.flatMap(EffectRecord.get("stryker"))
+  );
 
-  if (server === undefined) {
-    const write = mcp ? workspace.update : workspace.add;
-    yield* write(
-      "mcp.json",
-      json({ ...mcp, mcpServers: { ...mcp?.mcpServers, stryker } })
-    );
-  } else {
-    yield* ensure(
-      Equal.equals(server, stryker),
-      "Conflicting mcp.json mcpServers.stryker"
-    );
-  }
+  yield* Option.match(existingServer, {
+    onNone: () => {
+      const current = Option.getOrUndefined(mcp);
+      const write = Option.isSome(mcp) ? workspace.update : workspace.add;
+
+      return write(
+        "mcp.json",
+        json({ ...current, mcpServers: { ...current?.mcpServers, stryker } })
+      );
+    },
+    onSome: (server) =>
+      ensure(
+        Equal.equals(server, stryker),
+        "Conflicting mcp.json mcpServers.stryker"
+      ),
+  });
 
   yield* addTsconfigInclude("tooling/tsconfig.json", "../stryker.config.ts");
 
   if (yield* fs.exists(".gitignore")) {
     const raw = yield* workspace.readText(".gitignore");
-    const existing = new Set(raw.split(/\r?\n/u).map((line) => line.trim()));
 
-    const missing = mutationGitignoreEntries.filter(
-      (entry) => !existing.has(entry)
+    const existing = pipe(
+      EffectString.split(raw, /\r?\n/u),
+      EffectArray.map(EffectString.trim)
     );
 
-    if (missing.length > 0) {
+    const missing = pipe(
+      mutationGitignoreEntries,
+      EffectArray.filter((entry) => !EffectArray.contains(existing, entry))
+    );
+
+    if (EffectArray.isReadonlyArrayNonEmpty(missing)) {
       const eol = raw.includes("\r\n") ? "\r\n" : "\n";
       const separator = raw && !raw.endsWith("\n") ? eol : "";
       yield* workspace.update(
         ".gitignore",
-        `${raw}${separator}${missing.join(eol)}${eol}`
+        `${raw}${separator}${EffectArray.join(missing, eol)}${eol}`
       );
     }
   }
@@ -666,14 +717,24 @@ export const oracles = Effect.fn("Generator.oracles")(function* oracles(
 
   yield* installTooling(oracleCatalog);
 
-  for (const file of oracleRootFiles) {
-    if (!(yield* fs.exists(file))) {
-      yield* workspace.add(
-        file,
-        yield* workspace.template(`oracles/root/${file}`)
-      );
-    }
-  }
+  yield* Effect.forEach(
+    oracleRootFiles,
+    (file) =>
+      fs
+        .exists(file)
+        .pipe(
+          Effect.flatMap((exists) =>
+            exists
+              ? Effect.void
+              : workspace
+                  .template(`oracles/root/${file}`)
+                  .pipe(
+                    Effect.flatMap((content) => workspace.add(file, content))
+                  )
+          )
+        ),
+    { concurrency: 1, discard: true }
+  );
 
   yield* installTestingReference(
     "oracles-and-mutation",

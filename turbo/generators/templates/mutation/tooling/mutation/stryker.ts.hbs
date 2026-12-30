@@ -1,10 +1,17 @@
 import { BunServices } from "@effect/platform-bun";
-import { Config, Effect, Layer, Option, Runtime, Schema } from "effect";
+import {
+  Array as EffectArray,
+  Effect,
+  Layer,
+  Option,
+  Runtime,
+  Schema,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { runMainStderr } from "../src/runtime/runtime-stderr.ts";
-import { strykerCli } from "./scopes.ts";
+import { strykerCli, strykerEnv } from "./scopes.ts";
 
 class StrykerFailed extends Schema.TaggedError<
   StrykerFailed,
@@ -22,31 +29,24 @@ const main = Effect.fn("Stryker.main")(function* main(args: readonly string[]) {
   const { node, nodeChildEnv } = yield* NodeRuntime;
 
   const cli = yield* strykerCli;
+  const env = yield* strykerEnv();
 
-  const configured = yield* Config.option(
-    Config.String("ALLOW_LOCAL_MUTATION")
+  const isMcp = EffectArray.head(args).pipe(
+    Option.exists((arg) => arg === "mcp")
   );
 
-  const ci = yield* Config.option(Config.String("CI"));
-
-  const allowLocal =
-    Option.getOrUndefined(configured) ??
-    (Option.getOrElse(ci, () => "") ? undefined : "1");
-
   const child = ChildProcess.make(node, [cli, ...args], {
-    env: nodeChildEnv(
-      allowLocal === undefined ? {} : { ALLOW_LOCAL_MUTATION: allowLocal }
-    ),
+    env: nodeChildEnv(env),
     extendEnv: true,
     // Why: MCP receives requests over stdin; batch commands never read it.
-    stdin: args[0] === "mcp" ? "inherit" : "ignore",
+    stdin: isMcp ? "inherit" : "ignore",
     stdout: "inherit",
     stderr: "inherit",
   });
 
   const code = yield* spawner.exitCode(child);
 
-  return yield* code === 0 ? Effect.void : new StrykerFailed({ code });
+  return yield* code === 0 ? Effect.void : StrykerFailed.make({ code });
 });
 
 runMainStderr(

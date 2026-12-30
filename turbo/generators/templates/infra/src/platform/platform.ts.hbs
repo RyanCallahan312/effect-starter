@@ -21,7 +21,7 @@ const make = Effect.gen(function* make() {
     const code = yield* spawner.exitCode(child).pipe(
       Effect.mapError(
         (cause) =>
-          new CommandError({
+          CommandError.make({
             command: "bun",
             cause: Redacted.make(cause),
             message: "Could not start the Bun script.",
@@ -30,7 +30,7 @@ const make = Effect.gen(function* make() {
     );
 
     if (code !== 0) {
-      return yield* new ScriptFailed({ code });
+      return yield* ScriptFailed.make({ code });
     }
 
     return yield* Effect.void;
@@ -58,7 +58,7 @@ const make = Effect.gen(function* make() {
       );
 
       if (exitCode !== 0) {
-        return yield* new CommandError({
+        return yield* CommandError.make({
           command,
           exitCode,
           message: `${command} exited with code ${exitCode}.`,
@@ -72,7 +72,7 @@ const make = Effect.gen(function* make() {
       effect.pipe(
         Effect.catchTag("PlatformError", (cause) =>
           Effect.fail(
-            new CommandError({
+            CommandError.make({
               command,
               cause: Redacted.make(cause),
               message: `Could not run ${command}.`,
@@ -88,7 +88,7 @@ const make = Effect.gen(function* make() {
 export class Commands extends Context.Service<
   Commands,
   Effect.Success<typeof make>
->()("{{packageName}}/Commands") {
+>()("{{packageName}}/platform/platform/Commands") {
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }

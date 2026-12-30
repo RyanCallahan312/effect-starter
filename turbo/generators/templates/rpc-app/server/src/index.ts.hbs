@@ -1,14 +1,14 @@
-import * as BunHttpServer from "@effect/platform-bun/BunHttpServer";
-import * as BunSocket from "@effect/platform-bun/BunSocket";
+import { BunHttpServer, BunSocket } from "@effect/platform-bun";
 import { Api, Client, Missing, settings } from "{{contractsPackage}}";
 import type { Success } from "{{contractsPackage}}";
 import {
+  ByteSize,
   Config,
   Console,
-  Context,
   DateTime,
   Effect,
   Layer,
+  Option,
   Redacted,
   Ref,
   Schema,
@@ -23,6 +23,32 @@ import {
   HttpStaticServer,
 } from "effect/http";
 import { RpcClient, RpcSerialization, RpcServer } from "effect/rpc";
+
+export {
+  buildDetachedCommand,
+  DaemonLaunchError,
+  DaemonOptions,
+  launchDetached,
+} from "#daemon";
+
+export const MAX_RPC_BODY_BYTES = 64 * 1024;
+
+export class ConfigurationError extends Schema.TaggedError<
+  ConfigurationError,
+  { readonly brand: unique symbol }
+>()("ConfigurationError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
+}) {}
+
+export const loadSettings = settings.pipe(
+  Effect.mapError((cause) =>
+    ConfigurationError.make({
+      message: "Missing or invalid server configuration.",
+      cause: Redacted.make(cause),
+    })
+  )
+);
 
 const handlers = Api.toLayer(
   Effect.gen(function* makeHandlers() {
@@ -40,14 +66,14 @@ const handlers = Api.toLayer(
         Ref.get(current).pipe(
           Effect.filterOrFail(
             (item) => item.key === key,
-            () => new Missing({ key })
+            () => Missing.make({ key })
           )
         ),
       SetTitle: (item) =>
         Ref.get(current).pipe(
           Effect.filterOrFail(
             (previous) => previous.key === item.key,
-            () => new Missing({ key: item.key })
+            () => Missing.make({ key: item.key })
           ),
           Effect.andThen(Ref.set(current, item)),
           Effect.as(item)
@@ -59,10 +85,54 @@ const handlers = Api.toLayer(
 
 const encoder = new TextEncoder();
 const sameSite = Schema.is(Schema.Literal("same-origin"));
+const isWebSocket = Schema.is(Schema.Literal("websocket"));
 const noStore = { "cache-control": "no-store" };
 const denied = HttpServerResponse.empty({ status: 403, headers: noStore });
 
-const routes = (token: Redacted.Redacted) =>
+const methodNotAllowed = HttpServerResponse.empty({
+  status: 405,
+  headers: { ...noStore, allow: "GET" },
+});
+
+const payloadTooLarge = HttpServerResponse.empty({
+  status: 413,
+  headers: noStore,
+});
+
+const unsupportedMediaType = HttpServerResponse.empty({
+  status: 415,
+  headers: noStore,
+});
+
+const upgradeRequired = HttpServerResponse.empty({
+  status: 426,
+  headers: { ...noStore, upgrade: "websocket" },
+});
+
+const exactMediaType = (header: string | undefined, expected: string) => {
+  if (header === undefined) {
+    return false;
+  }
+
+  const [essence = ""] = header.split(";");
+
+  return essence.trim().toLowerCase() === expected;
+};
+
+const exceedsDeclaredLength = (
+  header: string | undefined,
+  maxBytes: number
+) => {
+  if (header === undefined) {
+    return false;
+  }
+
+  const parsed = Number(header.trim());
+
+  return Number.isSafeInteger(parsed) && parsed > maxBytes;
+};
+
+const routes = (token: Redacted.Redacted, maxBodyBytes: number) =>
   HttpRouter.use((router) =>
     Effect.gen(function* register() {
       const { address } = yield* HttpServer.HttpServer;
@@ -128,28 +198,71 @@ const routes = (token: Redacted.Redacted) =>
           });
         })
       );
-      yield* router.add(
-        "POST",
-        "/api/identity",
-        HttpServerResponse.empty({
-          status: 405,
-          headers: { ...noStore, allow: "GET" },
-        })
-      );
+      yield* router.add("POST", "/api/identity", methodNotAllowed);
       yield* router.add(
         "POST",
         "/rpc",
-        authorized.pipe(
-          Effect.flatMap((ok) => (ok ? post : Effect.succeed(denied)))
-        )
+        Effect.gen(function* handleRpc() {
+          if (!(yield* authorized)) {
+            return denied;
+          }
+
+          const req = yield* HttpServerRequest.HttpServerRequest;
+
+          if (
+            !exactMediaType(req.headers["content-type"], "application/x-ndjson")
+          ) {
+            return unsupportedMediaType;
+          }
+
+          if (
+            exceedsDeclaredLength(req.headers["content-length"], maxBodyBytes)
+          ) {
+            return payloadTooLarge;
+          }
+
+          const body = yield* req.arrayBuffer.pipe(
+            Effect.provideService(
+              HttpServerRequest.MaxBodySize,
+              ByteSize.bytes(maxBodyBytes)
+            ),
+            Effect.option
+          );
+
+          if (Option.isNone(body) || body.value.byteLength > maxBodyBytes) {
+            return payloadTooLarge;
+          }
+
+          return yield* post;
+        })
       );
       yield* router.add(
         "GET",
         "/rpc/ws",
-        authorized.pipe(
-          Effect.flatMap((ok) => (ok ? upgrade : Effect.succeed(denied)))
-        )
+        Effect.gen(function* handleWs() {
+          if (!(yield* authorized)) {
+            return denied;
+          }
+
+          const req = yield* HttpServerRequest.HttpServerRequest;
+
+          if (!isWebSocket(req.headers["upgrade"]?.trim().toLowerCase())) {
+            return upgradeRequired;
+          }
+
+          return yield* upgrade;
+        })
       );
+
+      for (const method of [
+        "POST",
+        "PUT",
+        "DELETE",
+        "PATCH",
+        "OPTIONS",
+      ] as const) {
+        yield* router.add(method, "/rpc/ws", methodNotAllowed);
+      }
     })
   ).pipe(
     Layer.provide([
@@ -163,18 +276,46 @@ const publicFiles = Layer.unwrap(
   Config.String("RPC_PUBLIC_DIR").pipe(
     Config.withDefault(""),
     Effect.map((root) =>
-      root ? HttpStaticServer.layer({ root, cacheControl: "no-store" }) : Layer.empty
+      root
+        ? HttpStaticServer.layer({ root, cacheControl: "no-store" })
+        : Layer.empty
     )
   )
 );
 
-export const server = ({ port, token }: Effect.Success<typeof settings>) =>
-  HttpRouter.serve(Layer.merge(routes(token), publicFiles), {
+export const server = (
+  { port, token }: Effect.Success<typeof settings>,
+  maxBodyBytes = MAX_RPC_BODY_BYTES
+) =>
+  HttpRouter.serve(Layer.merge(routes(token, maxBodyBytes), publicFiles), {
     disableLogger: true,
     disableListenLog: true,
   }).pipe(
     Layer.provideMerge(BunHttpServer.layer({ hostname: "127.0.0.1", port }))
   );
+
+// Invariant: acquire -> replay -> bind -> ready. The TCP port never binds before replay completes.
+export const bootServer = Effect.fn("Server.boot")(function* bootServer(
+  config: Effect.Success<typeof settings>,
+  replay: Effect.Effect<void> = Effect.void,
+  onAcquire: Effect.Effect<void> = Effect.void,
+  onReady?: (origin: string) => Effect.Effect<void>,
+  maxBodyBytes: number = MAX_RPC_BODY_BYTES
+) {
+  yield* onAcquire;
+  yield* replay;
+
+  return yield* Effect.gen(function* announceBound() {
+    const { address } = yield* HttpServer.HttpServer;
+    const origin = HttpServer.formatAddress(address);
+
+    if (onReady !== undefined) {
+      yield* onReady(origin);
+    }
+
+    return yield* Effect.never;
+  }).pipe(Effect.provide(server(config, maxBodyBytes)));
+});
 
 export const websocketClient = (port: number, token: Redacted.Redacted) =>
   Client.layer.pipe(
@@ -191,10 +332,9 @@ export const websocketClient = (port: number, token: Redacted.Redacted) =>
   );
 
 export const main = Effect.gen(function* serve() {
-  const config = yield* settings;
-  const services = yield* Layer.build(server(config));
-  const { address } = Context.get(services, HttpServer.HttpServer);
-  yield* Console.log(HttpServer.formatAddress(address));
+  const config = yield* loadSettings;
 
-  return yield* Effect.never;
-}).pipe(Effect.scoped, Effect.withSpan("Server.serve"));
+  return yield* bootServer(config, Effect.void, Effect.void, (origin) =>
+    Console.log(origin)
+  );
+}).pipe(Effect.withSpan("Server.serve"));

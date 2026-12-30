@@ -1,17 +1,15 @@
 import assert from "node:assert/strict";
-import { globSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { BunServices } from "@effect/platform-bun";
-import { describe, test } from "@effect/vitest";
-import { Effect } from "effect";
-import * as Schema from "effect/Schema";
+import { describe, it } from "@effect/vitest";
+import { Effect, FileSystem, Schema } from "effect";
 
-import { makeTestDir } from "../../packages/testing/support/env.ts";
 import { runChecked } from "../../tooling/test/helpers.ts";
 import type { Fixture } from "./test/fixture.ts";
 import {
-  fixture,
+  scopedFixture,
   testingDocs,
   ToolingTurbo,
   Turbo,
@@ -110,10 +108,14 @@ const check = Effect.fn("Generator.check")(function* check(
   repo: Fixture,
   ...args: string[]
 ) {
-  const { stdout, stderr } = yield* runChecked("bun", ["run", ...args], {
-    cwd: repo.file("."),
-    env: repo.env,
-  }).pipe(Effect.timeout("30 seconds"));
+  const { stdout, stderr } = yield* runChecked(
+    process.execPath,
+    ["run", ...args],
+    {
+      cwd: repo.file("."),
+      env: repo.env,
+    }
+  ).pipe(Effect.timeout("30 seconds"));
 
   assert.equal(stderr, "", args.join(" "));
   assert.doesNotMatch(
@@ -163,6 +165,7 @@ const verifyOfflineInfra = (repo: Fixture) => {
       "src/deployment/verification.ts",
       "src/platform/**/*.ts",
       ...suites,
+      "test/edge.ts",
       "test/support/**/*.ts",
       "vitest*.config.ts",
     ],
@@ -185,275 +188,293 @@ const verifyOfflineInfra = (repo: Fixture) => {
 };
 
 describe("offline Turborepo generators", () => {
-  test(
+  it.live(
     "all seven generators compose in a renamed workspace",
-    { timeout: 120_000 },
-    async () => {
-      const repo = await fixture(makeTestDir("gen-"));
-      const library = "packages/accounts";
-      const app = "apps/web-cli";
-      const infra = "packages/infra";
-      const tags = Schema.Struct({ tags: Schema.Array(Schema.String) });
-      const lintConfig = repo.read("oxlint.config.ts");
+    () =>
+      Effect.gen(function* composeGenerators() {
+        const fs = yield* FileSystem.FileSystem;
+        const repo = yield* scopedFixture();
+        const library = "packages/accounts";
+        const app = "apps/web-cli";
+        const infra = "packages/infra";
+        const tags = Schema.Struct({ tags: Schema.Array(Schema.String) });
+        const lintConfig = repo.read("oxlint.config.ts");
 
-      const environment = ".codex/environments/environment.toml";
-      repo.write(environment, 'version = 1\r\nname = "effect-starter"\r\n');
-      repo.seedAction("init", {
-        projectName: "my-app",
-        scope: "@my-org",
-        description: "Effect application.",
-      });
-      assert.equal(
-        repo.read(environment),
-        'version = 1\r\nname = "my-app"\r\n'
-      );
-      assert.equal(repo.pkg().name, "my-app");
-      assert.equal(repo.pkg().scripts["test"], "turbo run test:workspace");
-      assert.equal(
-        repo.pkg().scripts["test:generators"],
-        "turbo run test:generators"
-      );
-      assert.equal(repo.pkg().scripts["test:clean"], undefined);
-      assert.equal(repo.pkg().scripts["test:build"], undefined);
-
-      for (const script of [
-        "doctor",
-        "toolchain:sync",
-        "toolchain:sync:check",
-        "workspace:sync",
-        "workspace:sync:check",
-      ]) {
-        assert.ok(Object.hasOwn(repo.pkg().scripts, script), script);
-      }
-
-      assert.equal(
-        repo.pkg().devDependencies["@my-org/tooling"],
-        "catalog:tooling"
-      );
-      assert.equal(
-        repo.pkg().catalogs?.["tooling"]?.["@my-org/tooling"],
-        "workspace:*"
-      );
-      assert.equal(repo.pkg().devDependencies["@starter/tooling"], undefined);
-      assert.equal(repo.pkg("tooling").name, "@my-org/tooling");
-      const toolingTurbo = repo.parse("tooling/turbo.json", ToolingTurbo);
-      assert.partialDeepStrictEqual(toolingTurbo, {
-        tasks: {
-          test: {
-            dependsOn: ["test:contracts", "@my-org/testing#build"],
-          },
-          "test:contracts": { dependsOn: ["@my-org/testing#build"] },
-          "test:workspace": {
-            dependsOn: [
-              "test:contracts",
-              "//#test:build",
-              "@my-org/testing#build",
-            ],
-          },
-        },
-      });
-      assert.deepEqual(
-        repo.parse("turbo.json", Turbo).tasks["//#lint"].dependsOn,
-        ["@my-org/testing#build"]
-      );
-      assert.deepEqual(
-        repo.parse("turbo.json", Turbo).tasks["//#test:clean"].dependsOn,
-        ["@my-org/testing#clean"]
-      );
-      assert.deepEqual(
-        repo.parse("turbo.json", Turbo).tasks["//#test:build"].dependsOn,
-        ["//#test:clean", "@my-org/testing#build"]
-      );
-      assert.partialDeepStrictEqual(repo.pkg("packages/testing"), {
-        name: "@my-org/testing",
-        description: "Shared Effect test utilities and harness.",
-      });
-      assert.ok(
-        repo.read("README.md").startsWith("# my-app\n\nEffect application.\n")
-      );
-      assert.doesNotMatch(repo.read("README.md"), /^## Starting a project$/mu);
-      assert.doesNotMatch(repo.read("AGENTS.md"), /`bun run gen`.*`init`/u);
-
-      for (const doc of ["README.md", "AGENTS.md", ...testingDocs]) {
-        const content = repo.read(doc);
-        assert.ok(content.includes("@my-org/testing"), doc);
-        assert.doesNotMatch(
-          content,
-          /@starter\/(?:testing|tooling)|use the project scope after initialization/u
-        );
-      }
-
-      repo.seedPackage("accounts", "library", "Account domain.");
-      repo.seedPackage("web-cli", "app", "CLI app.");
-
-      const builds = [
-        "@my-org/accounts#build",
-        "@my-org/testing#build",
-        "@my-org/web-cli#build",
-      ];
-
-      const cleans = [
-        "@my-org/accounts#clean",
-        "@my-org/testing#clean",
-        "@my-org/web-cli#clean",
-      ];
-
-      const seededTurbo = repo.parse("tooling/turbo.json", ToolingTurbo);
-      const seededRoot = repo.parse("turbo.json", Turbo);
-
-      assert.deepEqual(seededTurbo.tasks.test.dependsOn, [
-        "test:contracts",
-        ...builds,
-      ]);
-      assert.deepEqual(seededTurbo.tasks["test:workspace"].dependsOn, [
-        "test:contracts",
-        "//#test:build",
-        ...builds,
-      ]);
-      assert.deepEqual(seededTurbo.tasks["test:contracts"].dependsOn, [
-        "test:inputs",
-        "@my-org/testing#build",
-      ]);
-      assert.deepEqual(seededRoot.tasks["//#lint"].dependsOn, builds);
-      assert.deepEqual(seededRoot.tasks["//#test:clean"].dependsOn, cleans);
-      assert.deepEqual(seededRoot.tasks["//#test:build"].dependsOn, [
-        "//#test:clean",
-        ...builds,
-      ]);
-      assert.ok(repo.read(`${app}/src/main.ts`).includes("BunRuntime.runMain"));
-      assert.deepEqual(repo.parse(`${app}/turbo.json`, tags).tags, ["app"]);
-      assert.equal(repo.pkg(app).scripts["start"], "bun run src/main.ts");
-      assert.equal(repo.read("oxlint.config.ts"), lintConfig);
-
-      for (const [target, dir, slice, entity, id] of [
-        ["accounts", library, "billing", "Invoice", "@my-org/accounts/Invoice"],
-        [app, app, "reporting", "Report", "@my-org/web-cli/Report"],
-      ] as const) {
-        assert.ok(
-          repo
-            .read(`${dir}/test/architecture.test.ts`)
-            .includes("@my-org/testing/architecture")
-        );
-        repo.seedAction("slice", {
-          packageDir: target,
-          name: slice,
-          entity,
+        const environment = ".codex/environments/environment.toml";
+        repo.write(environment, 'version = 1\r\nname = "effect-starter"\r\n');
+        repo.seedAction("init", {
+          projectName: "my-app",
+          scope: "@my-org",
+          description: "Effect application.",
         });
-        const source = `${dir}/src/${slice}`;
-        assert.ok(repo.read(`${source}/model.ts`).includes(`"${id}"`));
-        assert.ok(repo.read(`${source}/service.ts`).includes(`"${id}Service"`));
-      }
-
-      const index = `${library}/src/index.ts`;
-      const source = repo.read(index);
-      const facade = source.slice(source.indexOf("export {"));
-      assert.match(facade, /^export \{[^}]+\} from "#billing\/billing";\s*$/u);
-      repo.write(index, facade);
-      rmSync(repo.file(`${library}/test/index.test.ts`));
-      repo.run("oxlint", "--max-warnings", "0", index);
-
-      repo.seedAction("oracles", { packageDir: library });
-      repo.seedAction("env", {
-        packageDir: library,
-        secretProvider: "env",
-        vaultName: "My App",
-      });
-      const schema = repo.read(".env.schema");
-      verifyProvider(schema, false);
-      repo.seedAction("env", {
-        packageDir: app,
-        secretProvider: "env",
-        vaultName: "My App",
-      });
-      assert.equal(repo.read(".env.schema"), schema);
-
-      repo.seedAction("infra", {
-        appSlug: "my-app",
-        domain: "example.com",
-        profile: "my-app",
-        secretProvider: "proton-pass",
-      });
-      assert.equal(repo.pkg(infra).name, "@my-org/infra");
-      assert.equal(repo.pkg().scripts["env:check"], "varlock load");
-      assert.equal(repo.pkg().scripts["env:run"], "varlock run --");
-      assert.deepEqual(repo.parse(`${infra}/turbo.json`, tags).tags, ["infra"]);
-      assert.equal(repo.read(".env.schema"), schema);
-      const credentials = repo.read(`${infra}/.env.schema`);
-      verifyProvider(credentials, true);
-
-      for (const field of ["email", "idp_id"]) {
-        assert.ok(
-          credentials.includes(
-            `protonPass("pass://my-app/Cloudflare Access/${field}")`
-          )
+        assert.equal(
+          repo.read(environment),
+          'version = 1\r\nname = "my-app"\r\n'
         );
-      }
-
-      assert.equal(
-        repo.pkg(infra).devDependencies["@varlock/proton-pass-plugin"],
-        "catalog:tooling"
-      );
-      repo.seedAction("oracles", { packageDir: infra });
-      const oracleConfig = repo.read(`${infra}/vitest.oracle.config.ts`);
-      assert.ok(oracleConfig.includes('ALCHEMY_DIR: ".cache/alchemy-test"'));
-      assert.ok(
-        oracleConfig.includes('ALCHEMY_HOME: ".cache/alchemy-test/home"')
-      );
-      assert.ok(
-        oracleConfig.includes('"../../packages/testing/support/setup.ts"')
-      );
-      const agents = repo.read("AGENTS.md");
-      assert.ok(agents.includes("`ORACLE_SEED=42`"));
-      assert.ok(agents.includes('$env:ORACLE_SEED="42"; bun run test:oracles'));
-      const output = repo.run("tooling/oracles/run.ts").replaceAll("\\", "/");
-
-      for (const dir of [library, infra]) {
-        assert.ok(
-          output.includes(
-            `skipping ${dir}: no test/**/*.oracle.ts files found`
-          ),
-          output
+        assert.equal(repo.pkg().name, "my-app");
+        assert.equal(repo.pkg().scripts["test"], "turbo run test:workspace");
+        assert.equal(
+          repo.pkg().scripts["test:generators"],
+          "turbo run test:generators"
         );
-      }
+        assert.equal(repo.pkg().scripts["test:clean"], undefined);
+        assert.equal(repo.pkg().scripts["test:build"], undefined);
 
-      repo.seedAction("mutation", { breakThreshold: "90" });
-      assertGuidance(repo);
-      const guidance = repo.read("AGENTS.md");
-      assert.ok(
-        guidance.indexOf("<!-- END @tanstack/oracles -->") <
-          guidance.indexOf("<!-- BEGIN varlock -->")
-      );
+        for (const script of [
+          "doctor",
+          "toolchain:sync",
+          "toolchain:sync:check",
+          "workspace:sync",
+          "workspace:sync:check",
+        ]) {
+          assert.ok(Object.hasOwn(repo.pkg().scripts, script), script);
+        }
 
-      repo.offline();
-      repo.run("--silent", "workspace:sync:check");
+        assert.equal(
+          repo.pkg().devDependencies["@my-org/tooling"],
+          "catalog:tooling"
+        );
+        assert.equal(
+          repo.pkg().catalogs?.["tooling"]?.["@my-org/tooling"],
+          "workspace:*"
+        );
+        assert.equal(repo.pkg().devDependencies["@starter/tooling"], undefined);
+        assert.equal(repo.pkg("tooling").name, "@my-org/tooling");
+        const toolingTurbo = repo.parse("tooling/turbo.json", ToolingTurbo);
+        assert.partialDeepStrictEqual(toolingTurbo, {
+          tasks: {
+            test: {
+              dependsOn: ["test:contracts", "@my-org/testing#build"],
+            },
+            "test:contracts": { dependsOn: ["@my-org/testing#build"] },
+            "test:workspace": {
+              dependsOn: [
+                "test:contracts",
+                "//#test:build",
+                "@my-org/testing#build",
+              ],
+            },
+          },
+        });
+        assert.deepEqual(
+          repo.parse("turbo.json", Turbo).tasks["//#lint"].dependsOn,
+          ["@my-org/testing#build"]
+        );
+        assert.deepEqual(
+          repo.parse("turbo.json", Turbo).tasks["//#test:clean"].dependsOn,
+          ["@my-org/testing#clean"]
+        );
+        assert.deepEqual(
+          repo.parse("turbo.json", Turbo).tasks["//#test:build"].dependsOn,
+          ["//#test:clean", "@my-org/testing#build"]
+        );
+        assert.partialDeepStrictEqual(repo.pkg("packages/testing"), {
+          name: "@my-org/testing",
+          description: "Shared Effect test utilities and harness.",
+        });
+        assert.ok(
+          repo.read("README.md").startsWith("# my-app\n\nEffect application.\n")
+        );
+        assert.doesNotMatch(
+          repo.read("README.md"),
+          /^## Starting a project$/mu
+        );
+        assert.doesNotMatch(repo.read("AGENTS.md"), /`bun run gen`.*`init`/u);
 
-      for (const dir of [library, app, infra]) {
-        repo.registered(dir);
-      }
+        for (const doc of ["README.md", "AGENTS.md", ...testingDocs]) {
+          const content = repo.read(doc);
+          assert.ok(content.includes("@my-org/testing"), doc);
+          assert.doesNotMatch(
+            content,
+            /@starter\/(?:testing|tooling)|use the project scope after initialization/u
+          );
+        }
 
-      assert.equal(repo.read("oxlint.config.ts"), lintConfig);
+        repo.seedPackage("accounts", "library", "Account domain.");
+        repo.seedPackage("web-cli", "app", "CLI app.");
 
-      repo.clean(
-        library,
-        app,
-        infra,
-        "packages/testing",
-        "tooling",
-        "turbo/generators",
-        "package.json",
-        "turbo.json",
-        "tsconfig.json",
-        "oxlint.config.ts",
-        "oxfmt.config.ts",
-        "stryker.config.ts",
-        "mcp.json",
-        "README.md",
-        "AGENTS.md",
-        "opencode.jsonc"
-      );
+        const builds = [
+          "@my-org/accounts#build",
+          "@my-org/testing#build",
+          "@my-org/web-cli#build",
+        ];
 
-      await Effect.runPromise(
-        Effect.all(
+        const cleans = [
+          "@my-org/accounts#clean",
+          "@my-org/testing#clean",
+          "@my-org/web-cli#clean",
+        ];
+
+        const seededTurbo = repo.parse("tooling/turbo.json", ToolingTurbo);
+        const seededRoot = repo.parse("turbo.json", Turbo);
+
+        assert.deepEqual(seededTurbo.tasks.test.dependsOn, [
+          "test:contracts",
+          ...builds,
+        ]);
+        assert.deepEqual(seededTurbo.tasks["test:workspace"].dependsOn, [
+          "test:contracts",
+          "//#test:build",
+          ...builds,
+        ]);
+        assert.deepEqual(seededTurbo.tasks["test:contracts"].dependsOn, [
+          "test:inputs",
+          "@my-org/testing#build",
+        ]);
+        assert.deepEqual(seededRoot.tasks["//#lint"].dependsOn, builds);
+        assert.deepEqual(seededRoot.tasks["//#test:clean"].dependsOn, cleans);
+        assert.deepEqual(seededRoot.tasks["//#test:build"].dependsOn, [
+          "//#test:clean",
+          ...builds,
+        ]);
+        assert.ok(
+          repo.read(`${app}/src/main.ts`).includes("BunRuntime.runMain")
+        );
+        assert.deepEqual(repo.parse(`${app}/turbo.json`, tags).tags, ["app"]);
+        assert.equal(repo.pkg(app).scripts["start"], "bun run src/main.ts");
+        assert.equal(repo.read("oxlint.config.ts"), lintConfig);
+
+        for (const [target, dir, slice, entity, pkg] of [
+          ["accounts", library, "billing", "Invoice", "@my-org/accounts"],
+          [app, app, "reporting", "Report", "@my-org/web-cli"],
+        ] as const) {
+          assert.ok(
+            repo
+              .read(`${dir}/test/architecture.test.ts`)
+              .includes("@my-org/testing/architecture")
+          );
+          repo.seedAction("slice", {
+            packageDir: target,
+            name: slice,
+            entity,
+          });
+          const source = `${dir}/src/${slice}`;
+          assert.ok(
+            repo.read(`${source}/model.ts`).includes(`"${pkg}/${entity}"`)
+          );
+          assert.ok(
+            repo
+              .read(`${source}/service.ts`)
+              .includes(`"${pkg}/${slice}/service/${entity}Service"`)
+          );
+        }
+
+        const index = `${library}/src/index.ts`;
+        const source = repo.read(index);
+        const facade = source.slice(source.indexOf("export {"));
+        assert.match(
+          facade,
+          /^export \{[^}]+\} from "#billing\/billing";\s*$/u
+        );
+        repo.write(index, facade);
+        yield* fs.remove(repo.file(`${library}/test/index.test.ts`));
+        repo.run("oxlint", "--max-warnings", "0", index);
+
+        repo.seedAction("oracles", { packageDir: library });
+        repo.seedAction("env", {
+          packageDir: library,
+          secretProvider: "env",
+          vaultName: "My App",
+        });
+        const schema = repo.read(".env.schema");
+        verifyProvider(schema, false);
+        repo.seedAction("env", {
+          packageDir: app,
+          secretProvider: "env",
+          vaultName: "My App",
+        });
+        assert.equal(repo.read(".env.schema"), schema);
+
+        repo.seedAction("infra", {
+          appSlug: "my-app",
+          domain: "example.com",
+          profile: "my-app",
+          secretProvider: "proton-pass",
+        });
+        assert.equal(repo.pkg(infra).name, "@my-org/infra");
+        assert.equal(repo.pkg().scripts["env:check"], "varlock load");
+        assert.equal(repo.pkg().scripts["env:run"], "varlock run --");
+        assert.deepEqual(repo.parse(`${infra}/turbo.json`, tags).tags, [
+          "infra",
+        ]);
+        assert.equal(repo.read(".env.schema"), schema);
+        const credentials = repo.read(`${infra}/.env.schema`);
+        verifyProvider(credentials, true);
+
+        for (const field of ["email", "idp_id"]) {
+          assert.ok(
+            credentials.includes(
+              `protonPass("pass://my-app/Cloudflare Access/${field}")`
+            )
+          );
+        }
+
+        assert.equal(
+          repo.pkg(infra).devDependencies["@varlock/proton-pass-plugin"],
+          "catalog:tooling"
+        );
+        repo.seedAction("oracles", { packageDir: infra });
+        const oracleConfig = repo.read(`${infra}/vitest.oracle.config.ts`);
+        assert.ok(oracleConfig.includes('ALCHEMY_DIR: ".cache/alchemy-test"'));
+        assert.ok(
+          oracleConfig.includes('ALCHEMY_HOME: ".cache/alchemy-test/home"')
+        );
+        assert.ok(
+          oracleConfig.includes('"../../packages/testing/support/setup.ts"')
+        );
+        const agents = repo.read("AGENTS.md");
+        assert.ok(agents.includes("`ORACLE_SEED=42`"));
+        assert.ok(
+          agents.includes('$env:ORACLE_SEED="42"; bun run test:oracles')
+        );
+        const output = repo.run("tooling/oracles/run.ts").replaceAll("\\", "/");
+
+        for (const dir of [library, infra]) {
+          assert.ok(
+            output.includes(
+              `skipping ${dir}: no test/**/*.oracle.ts files found`
+            ),
+            output
+          );
+        }
+
+        repo.seedAction("mutation", { breakThreshold: "90" });
+        assertGuidance(repo);
+        const guidance = repo.read("AGENTS.md");
+        assert.ok(
+          guidance.indexOf("<!-- END @tanstack/oracles -->") <
+            guidance.indexOf("<!-- BEGIN varlock -->")
+        );
+
+        repo.offline();
+        repo.run("--silent", "workspace:sync:check");
+
+        for (const dir of [library, app, infra]) {
+          repo.registered(dir);
+        }
+
+        assert.equal(repo.read("oxlint.config.ts"), lintConfig);
+
+        repo.clean(
+          library,
+          app,
+          infra,
+          "packages/testing",
+          "tooling",
+          "turbo/generators",
+          "package.json",
+          "turbo.json",
+          "tsconfig.json",
+          "oxlint.config.ts",
+          "oxfmt.config.ts",
+          "stryker.config.ts",
+          "mcp.json",
+          "README.md",
+          "AGENTS.md",
+          "opencode.jsonc"
+        );
+
+        yield* Effect.all(
           [
             verify(repo, library),
             verify(repo, app),
@@ -461,23 +482,25 @@ describe("offline Turborepo generators", () => {
             verifyOfflineInfra(repo),
           ],
           { concurrency: 4, discard: true }
-        ).pipe(Effect.provide(BunServices.layer))
-      );
-      repo.verifyTooling();
-      repo.boundaries();
+        );
+        repo.verifyTooling();
+        repo.boundaries();
 
-      for (const file of globSync(
-        [
-          "{apps,packages}/*/{src,test}/**/*.ts",
-          "tooling/{oracles,mutation}/**/*.ts",
-          "stryker.config.ts",
-        ],
-        { cwd: repo.file(".") }
-      )) {
-        assert.doesNotMatch(repo.read(file), /\{\{\w+\}\}/u, file);
-      }
+        const generatedFiles = yield* fs.glob(
+          [
+            "{apps,packages}/*/{src,test}/**/*.ts",
+            "tooling/{oracles,mutation}/**/*.ts",
+            "stryker.config.ts",
+          ],
+          { root: repo.file(".") }
+        );
 
-      verifyMutationScopes(repo);
-    }
+        for (const file of generatedFiles) {
+          assert.doesNotMatch(repo.read(file), /\{\{\w+\}\}/u, file);
+        }
+
+        verifyMutationScopes(repo);
+      }).pipe(Effect.provide(BunServices.layer)),
+    { timeout: 120_000 }
   );
 });

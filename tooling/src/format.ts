@@ -18,11 +18,11 @@ export const formatJson = Effect.fn("Tooling.formatJson")(function* formatJson(
   const result = yield* Effect.tryPromise({
     try: format.bind(undefined, file, text, options),
     catch: (cause) =>
-      new FormatError({ message: `Cannot format ${file}: ${String(cause)}` }),
+      FormatError.make({ message: `Cannot format ${file}: ${String(cause)}` }),
   });
 
   if (result.errors.length > 0) {
-    return yield* new FormatError({ message: `Cannot format ${file}` });
+    return yield* FormatError.make({ message: `Cannot format ${file}` });
   }
 
   return result.code;

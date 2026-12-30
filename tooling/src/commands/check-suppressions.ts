@@ -11,11 +11,11 @@ import {
 import { parseSync } from "oxc-parser";
 
 const prohibited =
-  /@effect-diagnostics|@ts-(?:ignore|nocheck|expect-error)\b|(?:oxlint|eslint)-disable/iu;
+  /@effect-diagnostics|@ts-(?:ignore|nocheck|expect-error)\b|(?:oxlint|eslint)-disable|\b(?:v8|c8|istanbul)\s+ignore\b|\b(?:biome|oxfmt|prettier)-ignore\b/iu;
 
 const ignored = new Set(["node_modules", "dist", ".cache", ".turbo", ".git"]);
 
-const artifacts = /^(?:reports|\.stryker-tmp|turbo\/generators\/templates)$/u;
+const artifacts = /^(?:reports|\.stryker-tmp)$/u;
 
 class SuppressionsFound extends Schema.TaggedError<
   SuppressionsFound,
@@ -39,46 +39,6 @@ class SuppressionParseFailed extends Schema.TaggedError<
   }
 }
 
-const lineStarts = (source: string): readonly number[] => {
-  const starts = [0];
-
-  for (let index = 0; index < source.length; index += 1) {
-    const char = source[index];
-
-    if (char === "\n") {
-      starts.push(index + 1);
-    } else if (char === "\r") {
-      if (source[index + 1] === "\n") {
-        index += 1;
-      }
-
-      starts.push(index + 1);
-    }
-  }
-
-  return starts;
-};
-
-const locationOf = (starts: readonly number[], offset: number) => {
-  let low = 0;
-  let high = starts.length - 1;
-
-  while (low < high) {
-    const mid = Math.ceil((low + high) / 2);
-
-    if ((starts[mid] ?? 0) <= offset) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-
-  return {
-    line: low + 1,
-    column: offset - (starts[low] ?? 0) + 1,
-  };
-};
-
 const parseSuppressions = Effect.fnUntraced(function* parseSuppressions(
   filename: string,
   code: string
@@ -90,34 +50,45 @@ const parseSuppressions = Effect.fnUntraced(function* parseSuppressions(
   const parsed = yield* Effect.try({
     try: () => parseSync(filename, code),
     catch: (cause) =>
-      new SuppressionParseFailed({
+      SuppressionParseFailed.make({
         file: filename,
         cause: Redacted.make(cause),
       }),
   });
 
   if (parsed.errors.length > 0) {
-    return yield* new SuppressionParseFailed({
+    return yield* SuppressionParseFailed.make({
       file: filename,
       cause: Redacted.make(parsed.errors.map((error) => error.message)),
     });
   }
 
-  const matched = parsed.comments.filter((comment) =>
-    prohibited.test(comment.value)
-  );
+  const findings: string[] = [];
+  let line = 1;
+  let lineStart = 0;
+  let cursor = 0;
 
-  if (matched.length === 0) {
-    return [];
+  // Why: Oxc reports comment offsets in source order. Walk each gap once,
+  // counting CRLF as one line break and both ECMAScript Unicode separators.
+  for (const { start, value } of parsed.comments) {
+    if (!prohibited.test(value)) {
+      continue;
+    }
+
+    for (const match of code
+      .slice(cursor, start)
+      .matchAll(/\r\n?|[\n\u2028\u2029]/gu)) {
+      line += 1;
+      lineStart = cursor + match.index + match[0].length;
+    }
+
+    cursor = start;
+    findings.push(
+      `${filename}:${line}:${start - lineStart + 1}: prohibited suppression\n`
+    );
   }
 
-  const starts = lineStarts(code);
-
-  return matched.map((comment) => {
-    const { line, column } = locationOf(starts, comment.start);
-
-    return `${filename}:${line}:${column}: prohibited suppression\n`;
-  });
+  return findings;
 });
 
 // Why: TypeScript 7 no longer exposes a standalone parser, and oxlint filters
@@ -143,7 +114,7 @@ export const checkSuppressions = Effect.fn("Tooling.checkSuppressions")(
       }
     });
 
-    while (pending.length > 0) {
+    while (true) {
       const target = pending.pop();
 
       if (target === undefined) {
@@ -174,7 +145,7 @@ export const checkSuppressions = Effect.fn("Tooling.checkSuppressions")(
     }
 
     yield* findings > 0
-      ? new SuppressionsFound({ count: findings })
+      ? SuppressionsFound.make({ count: findings })
       : Effect.void;
   }
 );

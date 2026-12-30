@@ -17,7 +17,7 @@ const sentinel = "private-test-value";
 
 it("namespaces the configuration schema and service by package", () => {
   expect(SchemaAST.resolveIdentifier(AppConfig.ast)).toBe("{{packageName}}/AppConfig");
-  expect(AppConfigService.key).toBe("{{packageName}}/AppConfigService");
+  expect(AppConfigService.key).toBe("{{packageName}}/config/AppConfigService");
 });
 
 it.effect("requires a valid environment and an explicit secret option", () =>

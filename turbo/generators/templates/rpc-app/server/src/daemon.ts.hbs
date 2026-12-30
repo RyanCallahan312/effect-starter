@@ -1,0 +1,112 @@
+import { Effect, Redacted, Schema } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+const isWin32 = Schema.is(Schema.Literal("win32"));
+
+export const DaemonOptions = Schema.Struct({
+  entry: Schema.NonEmptyString,
+  args: Schema.optionalKey(Schema.Array(Schema.String)),
+  cwd: Schema.optionalKey(Schema.NonEmptyString),
+  logFile: Schema.optionalKey(Schema.NonEmptyString),
+});
+
+export class DaemonLaunchError extends Schema.TaggedError<
+  DaemonLaunchError,
+  { readonly brand: unique symbol }
+>()("DaemonLaunchError", {
+  message: Schema.String,
+  cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
+}) {}
+
+const quotePowerShell = (value: string) => `'${value.replaceAll("'", "''")}'`;
+
+// Why: On Windows, direct child processes inherit the parent Job Object and are
+// torn down when an agent session exits. Start-Process detaches the daemon with
+// no inherited console or stdio handles.
+export const buildDetachedCommand = (
+  options: typeof DaemonOptions.Type,
+  platform: string = process.platform
+) => {
+  const runtime = process.execPath;
+
+  const argv =
+    options.args === undefined
+      ? [options.entry]
+      : [options.entry, ...options.args];
+
+  if (isWin32(platform)) {
+    const quotedArgs = argv.map(quotePowerShell).join(", ");
+
+    const parts = [
+      `Start-Process -FilePath ${quotePowerShell(runtime)}`,
+      `-ArgumentList @(${quotedArgs})`,
+      "-WindowStyle Hidden",
+    ];
+
+    if (options.cwd !== undefined) {
+      parts.push(`-WorkingDirectory ${quotePowerShell(options.cwd)}`);
+    }
+
+    if (options.logFile !== undefined) {
+      parts.push(`-RedirectStandardOutput ${quotePowerShell(options.logFile)}`);
+    }
+
+    return ChildProcess.make(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", parts.join(" ")],
+      {
+        cwd: options.cwd,
+        detached: true,
+        windowsHide: true,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }
+    );
+  }
+
+  return ChildProcess.make(runtime, argv, {
+    cwd: options.cwd,
+    detached: true,
+    windowsHide: true,
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+};
+
+export const launchDetached = Effect.fn("Daemon.launchDetached")(
+  function* launchDetached(
+    raw: typeof DaemonOptions.Type,
+    platform: string = process.platform
+  ) {
+    const options = yield* Schema.decodeEffect(DaemonOptions)(raw).pipe(
+      Effect.mapError((cause) =>
+        DaemonLaunchError.make({
+          message: "Invalid detached daemon options.",
+          cause: Redacted.make(cause),
+        })
+      )
+    );
+
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const command = buildDetachedCommand(options, platform);
+
+    const code = yield* spawner.exitCode(command).pipe(
+      Effect.mapError((cause) =>
+        DaemonLaunchError.make({
+          message: "Failed to launch detached daemon.",
+          cause: Redacted.make(cause),
+        })
+      )
+    );
+
+    if (code !== 0) {
+      return yield* DaemonLaunchError.make({
+        message: `Detached launcher exited with code ${code}.`,
+      });
+    }
+
+    return yield* Effect.void;
+  }
+);

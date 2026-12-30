@@ -133,6 +133,7 @@ export const init = Effect.fn("Generator.init")(function* init(input: string) {
     "tooling/package.json",
     "tooling/turbo.json",
     "tooling/tsconfig.json",
+    "tooling/src/runtime/node-runtime.ts",
   ]) {
     const current = yield* workspace.readText(file);
     const updated = rename(current);
@@ -140,6 +141,18 @@ export const init = Effect.fn("Generator.init")(function* init(input: string) {
     if (updated !== current) {
       yield* workspace.update(file, updated);
     }
+  }
+
+  const workspaceService = "turbo/generators/workspace.ts";
+  const currentWorkspace = yield* workspace.readText(workspaceService);
+
+  const updatedWorkspace = currentWorkspace.replaceAll(
+    `"${root.name}/turbo/generators/workspace"`,
+    `"${args.projectName}/turbo/generators/workspace"`
+  );
+
+  if (updatedWorkspace !== currentWorkspace) {
+    yield* workspace.update(workspaceService, updatedWorkspace);
   }
 
   const turbo = yield* workspace.fromFile("turbo.json", Turbo);

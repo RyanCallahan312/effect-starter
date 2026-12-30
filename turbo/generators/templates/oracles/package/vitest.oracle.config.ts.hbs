@@ -1,7 +1,58 @@
+import { existsSync } from "node:fs";
+
+import {
+  Array as EffectArray,
+  Option,
+  pipe,
+  Record as EffectRecord,
+} from "effect";
 import { defineConfig } from "vitest/config";
+import type { Plugin } from "vitest/config";
+
+// Why: Shared setup, reporters, and peer drivers each own a different private import map.
+export const sourceImports = (
+  directory: string,
+  aliases: Readonly<Record<string, string>> = {}
+) => {
+  const root = `${directory.replaceAll("\\", "/").replace(/\/+$/u, "")}/`;
+
+  const roots = pipe(
+    ["src", "test", "examples", "bench"] as const,
+    EffectArray.map((dir) => `${root}${dir}/`)
+  );
+
+  return {
+    name: "workspace-source-imports",
+    enforce: "pre",
+    resolveId(id: string, importer?: string) {
+      if (
+        !id.startsWith("#") ||
+        importer === undefined ||
+        !pipe(
+          roots,
+          EffectArray.some((entry) =>
+            importer.replaceAll("\\", "/").startsWith(entry)
+          )
+        )
+      ) {
+        return null;
+      }
+
+      const name = Option.getOrElse(EffectRecord.get(aliases, id), () =>
+        id.slice(1)
+      );
+
+      const candidate = `${root}src/${name}.ts`;
+
+      return existsSync(candidate) ? candidate : null;
+    },
+  } satisfies Plugin;
+};
 
 export default defineConfig({
   envDir: false,
+  cacheDir: ".cache/vitest-oracle",
+  plugins: [sourceImports(import.meta.dirname)],
   test: {
     {{environment}}
     include: ["test/**/*.oracle.ts"],

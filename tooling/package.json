@@ -12,7 +12,6 @@
     "#*": "./src/*.ts"
   },
   "exports": {
-    "./oxlint-plugin": "./src/plugins/oxlint-package-tests.ts",
     "./vitest-reporter": "./src/plugins/vitest-reporter.ts",
     "./package.json": "./package.json"
   },

@@ -1,8 +1,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
-import { Option, Schema } from "effect";
-import { escape as escapeRegExp } from "effect/RegExp";
+import {
+  Array as EffectArray,
+  Option,
+  pipe,
+  Record as EffectRecord,
+  RegExp as EffectRegExp,
+  Schema,
+  String as EffectString,
+} from "effect";
 import { defineConfig } from "vitest/config";
 
 import { discoverPackages, resolveScope } from "./scopes.ts";
@@ -22,107 +29,120 @@ const Manifest = Schema.fromJsonString(
 );
 
 const isString = Schema.is(Schema.String);
+const exportKeys = ["bun", "development", "import", "default"] as const;
+const sourceDirs = ["src", "support"] as const;
+const sourceExts = [".ts", ".tsx", ".mts"] as const;
 
 const extractTargetPath = (
   target: typeof ExportTarget.Type
-): string | undefined => {
+): Option.Option<string> => {
   if (isString(target)) {
-    return target;
+    return Option.some(target);
   }
 
-  for (const key of ["bun", "development", "import", "default"] as const) {
-    const candidate = target[key];
-
-    if (isString(candidate)) {
-      return candidate;
-    }
-  }
-
-  return undefined;
+  return EffectArray.findFirst(exportKeys, (key) =>
+    EffectRecord.get(target, key).pipe(Option.filter(isString))
+  );
 };
 
 const resolveSourceFile = (
   pkgDir: string,
   target: typeof ExportTarget.Type
-): string | undefined => {
-  const raw = extractTargetPath(target);
+): Option.Option<string> =>
+  extractTargetPath(target).pipe(
+    Option.filter(
+      (raw) => EffectString.isNonEmpty(raw) && !raw.includes("*")
+    ),
+    Option.map((raw) => raw.replace(/^\.\//u, "")),
+    Option.flatMap((normalized) => {
+      if (normalized.startsWith("src/") || normalized.startsWith("support/")) {
+        const direct = path.resolve(pkgDir, normalized);
 
-  if (raw === undefined || raw === "" || raw.includes("*")) {
-    return undefined;
-  }
-
-  const normalized = raw.replace(/^\.\//u, "");
-
-  if (normalized.startsWith("src/") || normalized.startsWith("support/")) {
-    const direct = path.resolve(pkgDir, normalized);
-
-    return existsSync(direct) ? direct : undefined;
-  }
-
-  if (!normalized.startsWith("dist/")) {
-    return undefined;
-  }
-
-  const withoutExt = normalized
-    .slice("dist/".length)
-    .replace(/\.(?:m?js|cjs)$/u, "");
-
-  for (const source of ["src", "support"] as const) {
-    for (const ext of [".ts", ".tsx", ".mts"] as const) {
-      const candidate = path.resolve(pkgDir, source, `${withoutExt}${ext}`);
-
-      if (existsSync(candidate)) {
-        return candidate;
+        return existsSync(direct) ? Option.some(direct) : Option.none();
       }
-    }
-  }
 
-  return undefined;
-};
+      if (!normalized.startsWith("dist/")) {
+        return Option.none();
+      }
 
-// Cross-package suites normally load built package exports. Point workspace
+      const withoutExt = normalized
+        .slice("dist/".length)
+        .replace(/\.(?:m?js|cjs)$/u, "");
+
+      const candidates = pipe(
+        sourceDirs,
+        EffectArray.flatMap((source) =>
+          pipe(
+            sourceExts,
+            EffectArray.map((ext) =>
+              path.resolve(pkgDir, source, `${withoutExt}${ext}`)
+            )
+          )
+        )
+      );
+
+      return EffectArray.findFirst(candidates, existsSync);
+    })
+  );
+
+// Why: Cross-package suites normally load built package exports. Point workspace
 // exports directly at src/ or support/ so tests exercise mutated sources in Stryker's sandbox.
-const buildAliases = (packages: readonly string[]) => {
-  const aliases: { readonly find: RegExp; readonly replacement: string }[] = [];
+const buildAliases = (packages: readonly string[]) =>
+  pipe(
+    packages,
+    EffectArray.flatMap((pkgRelDir) => {
+      const pkgDir = path.resolve(repoRoot, pkgRelDir);
 
-  for (const pkgRelDir of packages) {
-    const pkgDir = path.resolve(repoRoot, pkgRelDir);
+      const manifest = Schema.decodeOption(Manifest)(
+        readFileSync(path.join(pkgDir, "package.json"), "utf-8")
+      );
 
-    const manifest = Schema.decodeOption(Manifest)(
-      readFileSync(path.join(pkgDir, "package.json"), "utf-8")
-    );
+      return Option.match(manifest, {
+        onNone: () => [],
+        onSome: ({ name, exports: pkgExports }) =>
+          Option.fromUndefinedOr(pkgExports).pipe(
+            Option.match({
+              onNone: () => [],
+              onSome: (entries) =>
+                pipe(
+                  EffectRecord.toEntries(entries),
+                  EffectArray.map(([subpath, target]) =>
+                    resolveSourceFile(pkgDir, target).pipe(
+                      Option.map((replacement) => {
+                        const specifier =
+                          subpath === "."
+                            ? name
+                            : `${name}/${subpath.replace(/^\.\//u, "")}`;
 
-    if (Option.isNone(manifest) || !manifest.value.exports) {
-      continue;
-    }
-
-    for (const [subpath, target] of Object.entries(manifest.value.exports)) {
-      const replacement = resolveSourceFile(pkgDir, target);
-
-      if (replacement === undefined) {
-        continue;
-      }
-
-      const specifier =
-        subpath === "."
-          ? manifest.value.name
-          : `${manifest.value.name}/${subpath.replace(/^\.\//u, "")}`;
-
-      aliases.push({
-        find: new RegExp(`^${escapeRegExp(specifier)}$`, "u"),
-        replacement,
+                        return {
+                          find: new RegExp(
+                            `^${EffectRegExp.escape(specifier)}$`,
+                            "u"
+                          ),
+                          replacement,
+                        };
+                      })
+                    )
+                  ),
+                  EffectArray.getSomes
+                ),
+            })
+          ),
       });
-    }
-  }
-
-  return aliases;
-};
+    })
+  );
 
 const packages = discoverPackages(repoRoot, true);
 
 const targets = resolveScope(
-  packages.filter((dir) => dir !== "packages/testing"),
-  process.env["MUTATION_SCOPE"]?.trim()
+  pipe(
+    packages,
+    EffectArray.filter((dir) => dir !== "packages/testing")
+  ),
+  Option.fromUndefinedOr(process.env["MUTATION_SCOPE"]).pipe(
+    Option.map(EffectString.trim),
+    Option.getOrUndefined
+  )
 );
 
 export default defineConfig({
@@ -136,7 +156,10 @@ export default defineConfig({
       ALCHEMY_HOME: ".cache/alchemy-test/home",
     },
     setupFiles: ["packages/testing/support/setup.ts"],
-    include: targets.map((dir) => `${dir}/test/**/*.test.ts`),
+    include: pipe(
+      targets,
+      EffectArray.map((dir) => `${dir}/test/**/*.test.ts`)
+    ),
     testTimeout: 30_000,
   },
 });

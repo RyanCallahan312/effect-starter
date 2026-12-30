@@ -1,8 +1,8 @@
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 
 import { workspaceFiles } from "../workspace-files.ts";
 
-const readRoot = Schema.decodeSync(
+const readRoot = Schema.decodeResult(
   Schema.fromJsonString(
     Schema.Struct({
       workspaces: Schema.Array(Schema.NonEmptyString),
@@ -10,7 +10,7 @@ const readRoot = Schema.decodeSync(
   )
 );
 
-const readPackage = Schema.decodeSync(
+const readPackage = Schema.decodeResult(
   Schema.fromJsonString(
     Schema.Struct({
       name: Schema.NonEmptyString,
@@ -20,9 +20,10 @@ const readPackage = Schema.decodeSync(
 );
 
 export const workspacePatterns = (root = ".") =>
-  readRoot(workspaceFiles(root).read("package.json")).workspaces.map(
-    (pattern) =>
-      pattern.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "")
+  Result.getOrThrow(
+    readRoot(workspaceFiles(root).read("package.json"))
+  ).workspaces.map((pattern) =>
+    pattern.replaceAll("\\", "/").replace(/^\.\//u, "").replace(/\/+$/u, "")
   );
 
 const kindOf = (dir: string) => {
@@ -42,7 +43,7 @@ export const discoverWorkspaces = (
 
   return [...new Set(manifests)].map((file) => {
     const dir = file.slice(0, -"/package.json".length);
-    const { name, scripts } = readPackage(files.read(file));
+    const { name, scripts } = Result.getOrThrow(readPackage(files.read(file)));
     const sourceRoots = [`${dir}/src`, `${dir}/support`].filter(files.exists);
 
     return {

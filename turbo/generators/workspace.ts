@@ -24,7 +24,7 @@ export class WorkspaceError extends Schema.TaggedError<
   override readonly [Runtime.errorReported] = false;
 }
 
-export const failure = (message: string) => new WorkspaceError({ message });
+export const failure = (message: string) => WorkspaceError.make({ message });
 
 const hasMessage = Schema.is(Schema.Struct({ message: Schema.String }));
 const isString = Schema.is(Schema.String);
@@ -42,7 +42,11 @@ type ManifestValue =
   | Schema.Json
   | { readonly [key: string]: ManifestValue | undefined };
 
-export const json = (value: ManifestValue) => JSON.stringify(value, null, 2);
+const encodePrettyJson = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Unknown, { space: 2 })
+);
+
+export const json = (value: ManifestValue) => encodePrettyJson(value);
 
 const strings = Schema.Record(Schema.String, Schema.String);
 
@@ -417,7 +421,7 @@ const make = Effect.gen(function* makeWorkspace() {
 
           if (result.errors.length > 0) {
             return yield* failure(
-              `Cannot format ${file}: ${JSON.stringify(result.errors, null, 2)}`
+              `Cannot format ${file}: ${encodePrettyJson(result.errors)}`
             );
           }
 
@@ -475,7 +479,7 @@ const make = Effect.gen(function* makeWorkspace() {
 export class Workspace extends Context.Service<
   Workspace,
   Effect.Success<typeof make>
->()("generators/Workspace") {
+>()("effect-starter/turbo/generators/workspace") {
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }

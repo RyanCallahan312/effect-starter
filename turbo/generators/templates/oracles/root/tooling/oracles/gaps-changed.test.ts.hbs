@@ -1,12 +1,22 @@
 import { BunServices } from "@effect/platform-bun";
 import { layer } from "@effect/vitest";
-import { Effect, FileSystem, Path } from "effect";
+import {
+  Array as EffectArray,
+  Effect,
+  FileSystem,
+  Path,
+  pipe,
+  Schema,
+  String as EffectString,
+} from "effect";
 import { ChildProcess } from "effect/process";
 import { expect } from "vitest";
 
 import { childOutput } from "../src/runtime/child-output.ts";
 import { diffArgs, gapCommands } from "./gaps-changed.ts";
 import { gapArgs } from "./gaps.ts";
+
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
 
 const workspace = Effect.gen(function* workspace() {
   const fs = yield* FileSystem.FileSystem;
@@ -24,15 +34,11 @@ const workspace = Effect.gen(function* workspace() {
 
   yield* write(
     "package.json",
-    `${JSON.stringify(
-      {
-        name: "fixture",
-        private: true,
-        workspaces: ["apps/*", "packages/*", "packages/group/*", "tooling"],
-      },
-      null,
-      2
-    )}\n`
+    `${yield* encodeJson({
+      name: "fixture",
+      private: true,
+      workspaces: ["apps/*", "packages/*", "packages/group/*", "tooling"],
+    })}\n`
   );
 
   return { root, write };
@@ -41,47 +47,48 @@ const workspace = Effect.gen(function* workspace() {
 const makeWorkspace = Effect.gen(function* makeWorkspace() {
   const { root, write } = yield* workspace;
 
-  for (const pkg of [
-    "packages/demo-lib",
-    "apps/demo-app",
-    "packages/group/nested-lib",
-  ]) {
-    yield* write(
-      `${pkg}/package.json`,
-      `${JSON.stringify(
-        {
-          name: `@fixture/${pkg.slice(pkg.lastIndexOf("/") + 1)}`,
-          private: true,
-        },
-        null,
-        2
-      )}\n`
-    );
-    yield* write(
-      `${pkg}/tsconfig.test.json`,
-      JSON.stringify({
-        compilerOptions: {
-          module: "NodeNext",
-          moduleResolution: "NodeNext",
-          noEmit: true,
-          strict: true,
-        },
-        include: ["src"],
-      })
-    );
-    yield* write(
-      `${pkg}/src/helper.ts`,
-      "export const double = (value: number) => value * 2;\n"
-    );
-    yield* write(
-      `${pkg}/src/entry.ts`,
-      'import { double } from "./helper.ts";\nexport const compute = (value: number) => double(value);\n'
-    );
-    yield* write(
-      `${pkg}/src/other.ts`,
-      "export const identity = (value: number) => value;\n"
-    );
-  }
+  yield* Effect.forEach(
+    [
+      "packages/demo-lib",
+      "apps/demo-app",
+      "packages/group/nested-lib",
+    ] as const,
+    (pkg) =>
+      Effect.gen(function* seedPkg() {
+        yield* write(
+          `${pkg}/package.json`,
+          `${yield* encodeJson({
+            name: `@fixture/${pkg.slice(pkg.lastIndexOf("/") + 1)}`,
+            private: true,
+          })}\n`
+        );
+        yield* write(
+          `${pkg}/tsconfig.test.json`,
+          yield* encodeJson({
+            compilerOptions: {
+              module: "NodeNext",
+              moduleResolution: "NodeNext",
+              noEmit: true,
+              strict: true,
+            },
+            include: ["src"],
+          })
+        );
+        yield* write(
+          `${pkg}/src/helper.ts`,
+          "export const double = (value: number) => value * 2;\n"
+        );
+        yield* write(
+          `${pkg}/src/entry.ts`,
+          'import { double } from "./helper.ts";\nexport const compute = (value: number) => double(value);\n'
+        );
+        yield* write(
+          `${pkg}/src/other.ts`,
+          "export const identity = (value: number) => value;\n"
+        );
+      }),
+    { concurrency: 1, discard: true }
+  );
 
   yield* write(
     "packages/demo-lib/test/entry.oracle.ts",
@@ -123,11 +130,18 @@ layer(BunServices.layer)((it) => {
           ":(glob)packages/group/*/test/**/*.oracle.ts",
         ]);
 
-        for (const args of [["--base"], ["--base", "--stat"]]) {
-          expect((yield* Effect.flip(diffArgs(args))).message).toContain(
-            "Usage"
-          );
-        }
+        yield* Effect.forEach(
+          [["--base"], ["--base", "--stat"]] as const,
+          (args) =>
+            Effect.flip(diffArgs(args)).pipe(
+              Effect.tap((error) =>
+                Effect.sync(() => {
+                  expect(error.message).toContain("Usage");
+                })
+              )
+            ),
+          { concurrency: 1, discard: true }
+        );
       })
   );
 
@@ -171,7 +185,7 @@ layer(BunServices.layer)((it) => {
 
         const args = yield* diffArgs(["--base", "HEAD~1"], root);
         const output = yield* git(args.slice(1));
-        expect(output.split("\0")).toEqual([top, nested, ""]);
+        expect(EffectString.split(output, "\0")).toEqual([top, nested, ""]);
       })
   );
 
@@ -248,7 +262,12 @@ layer(BunServices.layer)((it) => {
         root
       );
 
-      expect(commands.map((args) => args[7])).toEqual(["src/helper.ts"]);
+      expect(
+        pipe(
+          commands,
+          EffectArray.map((args) => args[7])
+        )
+      ).toEqual(["src/helper.ts"]);
     })
   );
 
@@ -274,7 +293,11 @@ layer(BunServices.layer)((it) => {
           root
         );
 
-        const sources = commands.flatMap((args) => (args[7] ?? "").split(","));
+        const sources = pipe(
+          commands,
+          EffectArray.flatMap((args) => EffectString.split(args[7] ?? "", ","))
+        );
+
         expect(commands).toHaveLength(1);
         expect(sources).toEqual(["src/entry.ts", "src/helper.ts"]);
         expect(sources).not.toContain("src/other.ts");

@@ -1,6 +1,8 @@
 import { Schema } from "effect";
 import { Command, UiSchema } from "effect/ui";
 
+export const PAGE_SIZE = 6;
+
 export const Note = Schema.Struct({
   title: Schema.NonEmptyString,
   pinned: Schema.Boolean,
@@ -11,6 +13,14 @@ export const Board = Schema.Struct({ notes: Notes, pending: Schema.Boolean });
 export const Layout = Schema.Literals(["Grid", "List"]);
 export const Filter = Schema.Literals(["All", "Pinned"]);
 const Overlay = Schema.Literals(["none", "drawer", "editor", "reset"]);
+export const PageNumber = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
+
+export const Route = Schema.TaggedUnion({
+  All: { page: PageNumber },
+  Pinned: { page: PageNumber },
+});
+
+export type AppRoute = typeof Route.Type;
 
 export const isDrawer = Schema.is(Overlay.pick(["drawer"]));
 export const isEditor = Schema.is(Overlay.pick(["editor"]));
@@ -19,10 +29,34 @@ export const isClosed = Schema.is(Overlay.pick(["none"]));
 export const showAll = Schema.is(Filter.pick(["All"]));
 export const isGrid = Schema.is(Layout.pick(["Grid"]));
 
+export const routeHref = (route: AppRoute) =>
+  Route.match(route, {
+    All: ({ page }) => (page === 1 ? "#notes" : `#notes/page/${page}`),
+    Pinned: ({ page }) =>
+      page === 1 ? "#notes/pinned" : `#notes/pinned/page/${page}`,
+  });
+
+export const filterForRoute = (route: AppRoute): typeof Filter.Type =>
+  Route.match(route, {
+    All: () => "All" as const,
+    Pinned: () => "Pinned" as const,
+  });
+
+export const pageOfRoute = (route: AppRoute): number => route.page;
+
+export const routeForFilter = (
+  filter: typeof Filter.Type,
+  page = 1
+): AppRoute =>
+  showAll(filter)
+    ? Route.cases.All.make({ page })
+    : Route.cases.Pinned.make({ page });
+
 export const Model = Schema.Struct({
   board: Board,
   layout: Layout,
   filter: Filter,
+  route: Route,
   overlay: Overlay,
   expanded: Schema.Boolean,
   docked: Schema.Boolean,
@@ -46,6 +80,8 @@ export const Msg = UiSchema.TaggedEnum({
   Title: { title: Schema.String },
   Choose: { value: Schema.Array(Layout) },
   Filter: { filter: Filter },
+  Navigate: { route: Route },
+  Page: { page: PageNumber },
   Edit: { notes: Notes },
   Saved: {},
   Failed: { message: Schema.String },

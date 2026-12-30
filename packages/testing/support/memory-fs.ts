@@ -7,10 +7,10 @@ import {
   Layer,
   Option,
   Path,
+  PlatformError,
   Sink,
   Stream,
 } from "effect";
-import * as PlatformError from "effect/PlatformError";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -34,7 +34,7 @@ const notEmpty = failure("DirectoryNotEmpty");
 const unsupported = (method: string) =>
   new Error(`${method} not implemented in memoryFileSystemLayer`);
 
-// Using an unimplemented capability is a defect in the test harness.
+// Why: Using an unimplemented capability is a defect in the test harness.
 const unsupportedOperation = flow(unsupported, Effect.die);
 
 const prefixOf = (key: string) => (key === "/" ? "/" : `${key}/`);

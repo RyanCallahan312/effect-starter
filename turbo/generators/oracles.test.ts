@@ -89,6 +89,11 @@ describe("offline Turborepo generators", () => {
       assert.ok(existsSync(repo.file(`tooling/oracles/${tool}.ts`)), tool);
     }
 
+    const gapsCli = repo.read("tooling/oracles/gaps.ts");
+    assert.equal(gapsCli.includes("node:path"), false);
+    assert.ok(gapsCli.includes('from "effect"'));
+    assert.ok(gapsCli.includes('from "effect/process"'));
+
     for (const skill of [
       "setup",
       "explore",

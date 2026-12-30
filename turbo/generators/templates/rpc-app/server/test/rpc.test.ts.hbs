@@ -1,99 +1,200 @@
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
 import { Client, httpClient, Missing, settings } from "{{contractsPackage}}";
 import {
   ConfigProvider,
-  Schema,
   Effect,
   Option,
   Path,
   Redacted,
+  Schema,
   Stream,
 } from "effect";
-import { FetchHttpClient, HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vitest";
 
-import { websocketClient } from "../src/index.ts";
+import {
+  ConfigurationError,
+  loadSettings,
+  MAX_RPC_BODY_BYTES,
+  websocketClient,
+} from "../src/index.ts";
 
-const exercise = Effect.fn("Transport.exercise")(function* exercise(
-  title: string
-) {
+const exercise = Effect.fn("Transport.exercise")(function* exercise() {
   const client = yield* Client;
   const item = yield* client.GetItem({ key: "first" });
-  expect(item).toEqual({ key: "first", title });
-  expect([...(yield* Stream.runCollect(client.WatchEvents()))]).toEqual([item]);
+  const events = [...(yield* Stream.runCollect(client.WatchEvents()))];
   const failure = yield* Effect.flip(client.GetItem({ key: "second" }));
-  expect(failure).toBeInstanceOf(Missing);
   yield* client.SetTitle({ key: "first", title: "Updated" });
+
+  return { item, events, failure };
 });
 
-it.live("binds once on port zero and authenticates both RPC transports", () =>
-  Effect.gen(function* checkTransports() {
-    const config = yield* settings.pipe(
-      Effect.provideService(
-        ConfigProvider.ConfigProvider,
-        ConfigProvider.fromUnknown({ RPC_PORT: "0", RPC_TOKEN: "test-key" })
+it.live(
+  "binds once on port zero, enforces HTTP/WS ingress security, and authenticates both RPC transports",
+  () =>
+    Effect.gen(function* checkTransports() {
+      const config = yield* settings.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ RPC_PORT: "0", RPC_TOKEN: "test-key" })
+        )
+      );
+
+      expect(config.port).toBe(0);
+      expect(Redacted.isRedacted(config.token)).toBe(true);
+      expect(JSON.stringify(config)).not.toContain("test-key");
+
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+      const child = yield* spawner.spawn(
+        ChildProcess.make(process.execPath, ["run", "src/main.ts"], {
+          env: { RPC_PORT: "0", RPC_TOKEN: "test-key" },
+          extendEnv: true,
+          cwd: path.resolve(import.meta.dirname, ".."),
+          stderr: "inherit",
+        })
+      );
+
+      const line = yield* child.stdout.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.runHead
+      );
+
+      const origin = Option.getOrThrow(line);
+      expect(origin).toMatch(/^http:/u);
+      const url = yield* Schema.decodeEffect(Schema.URLFromString)(origin);
+      expect(url.hostname).toBe("127.0.0.1");
+      const port = Number(url.port);
+      expect(port).toBeGreaterThan(0);
+      const client = yield* HttpClient.HttpClient;
+
+      const headers = {
+        "sec-fetch-site": "same-origin",
+        "x-rpc-client": "web",
+        origin,
+      };
+
+      const identity = yield* client.get(`${origin}/api/identity`, { headers });
+      expect(identity.status).toBe(200);
+
+      const identityData = yield* Schema.decodeUnknownEffect(
+        Schema.Struct({ session: Schema.NonEmptyString })
+      )(yield* identity.json);
+
+      expect(identityData.session).not.toBe("test-key");
+      expect(
+        (yield* client.get(`${origin}/api/identity`, {
+          headers: { ...headers, origin: "https://example.org" },
+        })).status
+      ).toBe(403);
+      expect((yield* client.post(`${origin}/rpc`)).status).toBe(403);
+      expect((yield* client.get(`${origin}/rpc/ws`)).status).toBe(403);
+
+      const authHeader = { authorization: "Bearer test-key" };
+
+      // Invariant: Non-GET WebSocket upgrade requests must be rejected with 405.
+      const nonGetWs = yield* client.post(`${origin}/rpc/ws`, {
+        headers: authHeader,
+      });
+
+      expect(nonGetWs.status).toBe(405);
+      expect(nonGetWs.headers["allow"]).toBe("GET");
+      expect(nonGetWs.headers["cache-control"]).toBe("no-store");
+
+      // Invariant: Authenticated GET without websocket upgrade must return 426.
+      const missingUpgrade = yield* client.get(`${origin}/rpc/ws`, {
+        headers: authHeader,
+      });
+
+      expect(missingUpgrade.status).toBe(426);
+      expect(missingUpgrade.headers["cache-control"]).toBe("no-store");
+
+      // Invariant: Media type check is exact on essence and case-insensitive.
+      const validBody =
+        '{"_tag":"Request","id":"1","tag":"GetNotes","payload":null,"headers":[]}\n';
+
+      const upperMedia = yield* client.execute(
+        HttpClientRequest.post(`${origin}/rpc`).pipe(
+          HttpClientRequest.setHeaders(authHeader),
+          HttpClientRequest.bodyText(
+            validBody,
+            "APPLICATION/X-NDJSON; charset=utf-8"
+          )
+        )
+      );
+
+      expect(upperMedia.status).toBe(200);
+
+      for (const badType of [
+        "application/json",
+        "text/plain",
+        "application/x-ndjson-extra",
+      ]) {
+        const rejected = yield* client.execute(
+          HttpClientRequest.post(`${origin}/rpc`).pipe(
+            HttpClientRequest.setHeaders(authHeader),
+            HttpClientRequest.bodyText(validBody, badType)
+          )
+        );
+
+        expect(rejected.status).toBe(415);
+        expect(rejected.headers["cache-control"]).toBe("no-store");
+      }
+
+      // Invariant: Body cap counts UTF-8 bytes rather than UTF-16 code units.
+      const chars = Math.floor(MAX_RPC_BODY_BYTES / 3) + 16;
+      expect(chars).toBeLessThan(MAX_RPC_BODY_BYTES);
+      const multiByteBody = "€".repeat(chars);
+      expect(
+        new TextEncoder().encode(multiByteBody).byteLength
+      ).toBeGreaterThan(MAX_RPC_BODY_BYTES);
+
+      const oversized = yield* client.execute(
+        HttpClientRequest.post(`${origin}/rpc`).pipe(
+          HttpClientRequest.setHeaders(authHeader),
+          HttpClientRequest.bodyText(multiByteBody, "application/x-ndjson")
+        )
+      );
+
+      expect(oversized.status).toBe(413);
+      expect(oversized.headers["cache-control"]).toBe("no-store");
+
+      const httpResult = yield* exercise().pipe(
+        Effect.provide(httpClient(port, config.token))
+      );
+
+      expect(httpResult.item).toEqual({ key: "first", title: "Welcome" });
+      expect(httpResult.events).toEqual([httpResult.item]);
+      expect(httpResult.failure).toBeInstanceOf(Missing);
+
+      const wsResult = yield* exercise().pipe(
+        Effect.provide(websocketClient(port, config.token))
+      );
+
+      expect(wsResult.item).toEqual({ key: "first", title: "Updated" });
+      expect(wsResult.events).toEqual([wsResult.item]);
+      expect(wsResult.failure).toBeInstanceOf(Missing);
+    }).pipe(Effect.provide([FetchHttpClient.layer, BunServices.layer]))
+);
+
+it.effect("returns a masked configuration error when secrets are missing", () =>
+  Effect.gen(function* maskedSecrets() {
+    const error = yield* Effect.flip(
+      loadSettings.pipe(
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ UNRELATED_SECRET: "do-not-leak" })
+        )
       )
     );
 
-    expect(config.port).toBe(0);
-    expect(Redacted.isRedacted(config.token)).toBe(true);
-    expect(JSON.stringify(config)).not.toContain("test-key");
-
-    const path = yield* Path.Path;
-    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-
-    const child = yield* spawner.spawn(
-      ChildProcess.make("bun", ["run", "src/main.ts"], {
-        env: { RPC_PORT: "0", RPC_TOKEN: "test-key" },
-        extendEnv: true,
-        cwd: path.resolve(import.meta.dirname, ".."),
-        stderr: "inherit",
-      })
-    );
-
-    const line = yield* child.stdout.pipe(
-      Stream.decodeText(),
-      Stream.splitLines,
-      Stream.runHead
-    );
-
-    const origin = Option.getOrThrow(line);
-    expect(origin).toMatch(/^http:/u);
-    const url = yield* Schema.decodeEffect(Schema.URLFromString)(origin);
-    expect(url.hostname).toBe("127.0.0.1");
-    const port = Number(url.port);
-    expect(port).toBeGreaterThan(0);
-    const client = yield* HttpClient.HttpClient;
-
-    const headers = {
-      "sec-fetch-site": "same-origin",
-      "x-rpc-client": "web",
-      origin,
-    };
-
-    const identity = yield* client.get(`${origin}/api/identity`, { headers });
-    expect(identity.status).toBe(200);
-
-    const identityData = yield* Schema.decodeUnknownEffect(
-      Schema.Struct({ session: Schema.NonEmptyString })
-    )(yield* identity.json);
-
-    expect(identityData.session).not.toBe("test-key");
-    expect(
-      (yield* client.get(`${origin}/api/identity`, {
-        headers: { ...headers, origin: "https://example.org" },
-      })).status
-    ).toBe(403);
-    expect((yield* client.post(`${origin}/rpc`)).status).toBe(403);
-    expect((yield* client.get(`${origin}/rpc/ws`)).status).toBe(403);
-    yield* exercise("Welcome").pipe(
-      Effect.provide(httpClient(port, config.token))
-    );
-
-    return yield* exercise("Updated").pipe(
-      Effect.provide(websocketClient(port, config.token))
-    );
-  }).pipe(Effect.provide([FetchHttpClient.layer, BunServices.layer]))
+    expect(Schema.is(ConfigurationError)(error)).toBe(true);
+    expect(error.message).toBe("Missing or invalid server configuration.");
+    expect(JSON.stringify(error)).not.toContain("do-not-leak");
+    expect(JSON.stringify(error)).not.toContain("RPC_TOKEN");
+  })
 );

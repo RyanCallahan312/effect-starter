@@ -1,4 +1,4 @@
-import { constUndefined } from "effect/Function";
+import { Function as Fn } from "effect";
 import type { Html } from "effect/ui/html";
 import {
   AlertDialog,
@@ -12,7 +12,16 @@ import {
 } from "effect/ui/kit";
 
 import { recovery } from "#browser";
-import { Filter, isDrawer, isEditor, isReset, Msg } from "#model";
+import {
+  Filter,
+  isDrawer,
+  isEditor,
+  isReset,
+  Msg,
+  routeForFilter,
+  routeHref,
+  showAll,
+} from "#model";
 import type { Message, State } from "#model";
 import { overview, collection } from "#views";
 
@@ -29,7 +38,7 @@ const navigation = (h: H, m: State) =>
           props: { open: m.expanded },
           onEmit: {
             Toggled: ({ open }) => Msg.Expand({ open }),
-            Settled: constUndefined,
+            Settled: Fn.constUndefined,
           },
           view: (group) =>
             group.root(h.div).children(
@@ -38,18 +47,30 @@ const navigation = (h: H, m: State) =>
                 .children("Collections"),
               group.panel(h.div)?.children(
                 links.list(h.ul).children(
-                  Filter.literals.map((filter) =>
-                    links.item(h.li.key(filter)).children(
+                  Filter.literals.map((filter) => {
+                    const target = routeForFilter(filter);
+
+                    const count = showAll(filter)
+                      ? m.board.notes.length
+                      : m.board.notes.filter((note) => note.pinned).length;
+
+                    return links.item(h.li.key(filter)).children(
                       links
                         .link({
                           element: h.a
-                            .attr("href", "#notes")
-                            .on("click", Msg.Filter({ filter })),
+                            .attr("href", routeHref(target))
+                            .on("click", Msg.Navigate({ route: target })),
                           active: m.filter === filter,
                         })
-                        .children(`${filter} notes`)
-                    )
-                  )
+                        .children(
+                          `${filter} notes `,
+                          h.span
+                            .class("badge")
+                            .attr("data-badge", filter)
+                            .children(String(count))
+                        )
+                    );
+                  })
                 )
               )
             ),
@@ -70,8 +91,8 @@ const sidebar = (h: H, m: State) =>
         onEmit: {
           RequestedOpen: () => Msg.Overlay({ overlay: "drawer" }),
           RequestedClose: close,
-          Snapped: constUndefined,
-          Settled: constUndefined,
+          Snapped: Fn.constUndefined,
+          Settled: Fn.constUndefined,
         },
         view: (drawer) =>
           h.div(
@@ -102,7 +123,7 @@ const editor = (h: H, m: State) =>
     onEmit: {
       RequestedOpen: () => Msg.Overlay({ overlay: "editor" }),
       RequestedClose: close,
-      Settled: constUndefined,
+      Settled: Fn.constUndefined,
     },
     view: (dialog) =>
       h.div(
@@ -153,7 +174,7 @@ const reset = (h: H, m: State) =>
     onEmit: {
       RequestedOpen: () => Msg.Overlay({ overlay: "reset" }),
       RequestedClose: close,
-      Settled: constUndefined,
+      Settled: Fn.constUndefined,
     },
     view: (dialog) =>
       h.div(

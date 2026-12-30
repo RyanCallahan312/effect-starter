@@ -1,4 +1,4 @@
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Predicate, Schema } from "effect";
 import type { HttpServerError } from "effect/http";
 import {
   FindMyWay,
@@ -6,6 +6,40 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+
+const GatewayUpstream = Schema.declare<{
+  readonly fetch: (request: Request) => Response | Promise<Response>;
+}>(
+  (value): value is { readonly fetch: (request: Request) => Response | Promise<Response> } =>
+    Predicate.isObject(value) &&
+    "fetch" in value &&
+    Predicate.isFunction(value["fetch"])
+);
+
+const GatewayEnv = Schema.Struct({
+  PUBLIC_ORIGIN: Schema.optionalKey(Schema.String),
+  UPSTREAM: Schema.optionalKey(GatewayUpstream),
+});
+
+const ScheduledEvent = Schema.Struct({
+  scheduledTime: Schema.Finite,
+  cron: Schema.String,
+  noRetry: Schema.declare<() => void>((value): value is () => void =>
+    Predicate.isFunction(value)
+  ),
+});
+
+const ScheduledContext = Schema.Struct({
+  waitUntil: Schema.declare<(promise: Promise<unknown>) => void>(
+    (value): value is (promise: Promise<unknown>) => void =>
+      Predicate.isFunction(value)
+  ),
+});
+
+class WakeError extends Schema.TaggedError<
+  WakeError,
+  { readonly brand: unique symbol }
+>()("WakeError", { status: Schema.Int }) {}
 
 const isGet = Schema.is(Schema.Literal("GET"));
 const headers = { "cache-control": "no-store" };
@@ -48,4 +82,59 @@ const app = HttpRouter.toWebHandler(Layer.merge(routes, policy), {
   routerConfig: FindMyWay.strictConfig,
 });
 
-export default { fetch: app.handler };
+const originOf = (value: string): string | undefined =>
+  URL.canParse(value) ? new URL(value).origin : undefined;
+
+const cancelBody = (response: Response) =>
+  Effect.tryPromise({
+    try: (): PromiseLike<void> => response.body?.cancel() ?? Promise.resolve(),
+    catch: () => WakeError.make({ status: response.status }),
+  });
+
+export default {
+  fetch(
+    request: Request,
+    env?: typeof GatewayEnv.Type
+  ): Response | Promise<Response> {
+    if (
+      env?.PUBLIC_ORIGIN !== undefined &&
+      originOf(request.url) !== env.PUBLIC_ORIGIN
+    ) {
+      return new Response(null, { status: 421, headers });
+    }
+
+    if (env?.UPSTREAM !== undefined) {
+      return env.UPSTREAM.fetch(request);
+    }
+
+    return app.handler(request);
+  },
+  scheduled(
+    _event: typeof ScheduledEvent.Type,
+    env?: typeof GatewayEnv.Type,
+    context?: typeof ScheduledContext.Type
+  ) {
+    if (env?.PUBLIC_ORIGIN === undefined || env.UPSTREAM === undefined) {
+      return;
+    }
+
+    const upstream = env.UPSTREAM;
+    const target = `${env.PUBLIC_ORIGIN}/health`;
+
+    const wake = Effect.runPromise(
+      Effect.tryPromise({
+        try: (): PromiseLike<Response> =>
+          Promise.resolve(upstream.fetch(new Request(target))),
+        catch: () => WakeError.make({ status: 0 }),
+      }).pipe(
+        Effect.flatMap((response) =>
+          response.ok
+            ? cancelBody(response)
+            : Effect.fail(WakeError.make({ status: response.status }))
+        )
+      )
+    );
+
+    context?.waitUntil(wake);
+  },
+};

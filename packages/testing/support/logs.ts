@@ -3,13 +3,15 @@ import { onTestFinished, TestRunner } from "vitest";
 
 import { newLogCapture, suiteChecks } from "#internal/log-capture";
 
+export type { LogEntry } from "#internal/log-capture";
+
 /** Check hoisted captures at suite exit, per-test captures only on success. */
 export const createLogCapture = () => {
   const { capture } = newLogCapture();
 
   if (TestRunner.getCurrentTest()) {
     onTestFinished(({ task }) => {
-      if (task.result?.state !== "fail") {
+      if (task.fails !== true && task.result?.state !== "fail") {
         capture.verify();
       }
     });

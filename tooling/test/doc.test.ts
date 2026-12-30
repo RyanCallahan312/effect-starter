@@ -3,10 +3,7 @@ import { expect, layer } from "@effect/vitest";
 import { Effect, FileSystem, Path, Schema, Stream } from "effect";
 
 import { discoverWorkspaces } from "../src/workspace-discovery.ts";
-import toolsConfig from "../vitest.config.ts";
-import generatorsConfig from "../vitest.generators.config.ts";
-import skillConfig from "../vitest.skill.config.ts";
-import workspaceConfig from "../vitest.workspace.config.ts";
+import { loadWorkspaceModule } from "../workspace-files.ts";
 import { parseToml, repoRoot, runChecked } from "./helpers.ts";
 
 const PackageSchema = Schema.fromJsonString(
@@ -334,7 +331,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
       "relative Markdown links and heading anchors in root docs resolve",
       () =>
         Effect.gen(function* checkDocs() {
-          const result = yield* runChecked("bun", [
+          const result = yield* runChecked(process.execPath, [
             ".agents/skills/effect-ts/scripts/check-links.ts",
             ...docs,
           ]);
@@ -448,11 +445,27 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect("tooling test runners disable ambient .env loading", () =>
-      Effect.sync(() => {
-        expect(toolsConfig.envDir).toBe(false);
-        expect(workspaceConfig.envDir).toBe(false);
-        expect(generatorsConfig.envDir).toBe(false);
-        expect(skillConfig.envDir).toBe(false);
+      Effect.gen(function* checkToolingVitestEnvDir() {
+        const path = yield* Path.Path;
+        const root = yield* repoRoot();
+
+        const VitestEnvDirSchema = Schema.Struct({
+          default: Schema.Struct({ envDir: Schema.Unknown }),
+        });
+
+        for (const configFile of [
+          "tooling/vitest.config.ts",
+          "tooling/vitest.workspace.config.ts",
+          "tooling/vitest.generators.config.ts",
+          "tooling/vitest.skill.config.ts",
+        ]) {
+          const loaded = yield* loadWorkspaceModule(
+            path.join(root, configFile),
+            VitestEnvDirSchema
+          );
+
+          expect(loaded.default.envDir, configFile).toBe(false);
+        }
       })
     );
 
@@ -583,6 +596,89 @@ layer(BunServices.layer, { excludeTestServices: true })(
           }
         }
       })
+    );
+
+    it.effect("docs and skills never recommend bunx", () =>
+      Effect.gen(function* forbidBunx() {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* repoRoot();
+
+        const skillDocs = yield* fs.glob(".agents/skills/**/*.md", { root });
+
+        const targets = [
+          ...docs,
+          ...skillDocs.map((file) => file.replaceAll("\\", "/")),
+        ];
+
+        yield* Effect.forEach(
+          targets,
+          (doc) =>
+            Effect.gen(function* checkNoBunx() {
+              const text = yield* fs
+                .stream(path.join(root, doc))
+                .pipe(Stream.decodeText(), Stream.mkString);
+
+              expect(
+                text,
+                `${doc}: use \`bun run\` instead of \`bunx\``
+              ).not.toMatch(/\bbunx\b/u);
+            }),
+          { concurrency: 8, discard: true }
+        );
+      })
+    );
+
+    it.effect(
+      "every non-index Effect skill reference includes at least one runnable ts test fence",
+      () =>
+        Effect.gen(function* requireReferenceTestFences() {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const root = yield* repoRoot();
+
+          const refsDir = path.join(
+            root,
+            ".agents/skills/effect-ts/references"
+          );
+
+          const indexReferences = new Set([
+            "architecture.md",
+            "installed-version.md",
+            "specialized.md",
+          ]);
+
+          const entries = yield* fs.readDirectory(refsDir);
+
+          const references = entries
+            .filter(
+              (entry) => entry.endsWith(".md") && !indexReferences.has(entry)
+            )
+            .toSorted();
+
+          expect(references.length).toBeGreaterThan(0);
+
+          const missing: string[] = [];
+
+          for (const file of references) {
+            const content = yield* fs
+              .stream(path.join(refsDir, file))
+              .pipe(Stream.decodeText(), Stream.mkString);
+
+            if (
+              !/^`{3,}\s*(?:ts|tsx|typescript|mts)\b[^\r\n]*\btest\b/imu.test(
+                content
+              )
+            ) {
+              missing.push(file);
+            }
+          }
+
+          expect(
+            missing,
+            `Add at least one runnable \`ts test\` fence to: ${missing.join(", ")}`
+          ).toEqual([]);
+        })
     );
   }
 );

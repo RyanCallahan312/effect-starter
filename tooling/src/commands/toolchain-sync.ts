@@ -17,6 +17,7 @@ const Version = Schema.String.check(
 
 const Manifest = Schema.Struct({
   packageManager: Schema.String,
+  overrides: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   catalogs: Schema.Record(
     Schema.String,
     Schema.Record(Schema.String, Schema.String)
@@ -39,7 +40,7 @@ const readManifest = Effect.fn("Toolchain.manifest")(function* readManifest() {
 
   // Invariant: validate without stripping unrelated manifest fields on write.
   if (!Schema.is(Manifest)(raw) || !raw.packageManager.startsWith("bun@")) {
-    return yield* new ToolchainError({
+    return yield* ToolchainError.make({
       message:
         "Expected packageManager bun@<version> and named catalogs in package.json.",
     });
@@ -139,7 +140,12 @@ const updateMise = Effect.fn("Toolchain.updateMise")(function* updateMise(
   return lines.join(newline);
 });
 
-const integrationNames = new Set(["@effect/vitest", "@effect/platform-bun"]);
+const integrationNames = new Set([
+  "@effect/vitest",
+  "@effect/platform-bun",
+  "@effect/sql-sqlite-bun",
+  "@effect/sql-sqlite-node",
+]);
 
 const updateReadme = (text: string, pins: typeof Pins.Type) => {
   const versions = new Map(Object.entries(pins));
@@ -189,18 +195,25 @@ const planSync = Effect.fn("Toolchain.planSync")(function* planSync() {
     catalogs[group] = next;
   }
 
-  if (changes.length > 0) {
-    files.set(
-      "package.json",
-      yield* formatJson("package.json", { ...raw, catalogs })
+  const manifest = { ...raw, catalogs };
+  const override = raw.overrides?.["effect"];
+
+  if (override !== undefined && override !== pins.effect) {
+    changes.push(
+      `package.json: overrides.effect: ${override} -> ${pins.effect}`
     );
+    manifest.overrides = { ...raw.overrides, effect: pins.effect };
+  }
+
+  if (changes.length > 0) {
+    files.set("package.json", yield* formatJson("package.json", manifest));
   }
 
   const mise = yield* readOptional("mise.toml");
   const nextMise = yield* updateMise(mise, pins.bun);
 
   if ((yield* parseMise(nextMise)) !== pins.bun) {
-    return yield* new ToolchainError({
+    return yield* ToolchainError.make({
       message: "Expected a quoted bun version under [tools] in mise.toml.",
     });
   }
@@ -231,7 +244,7 @@ export const toolchainSync = Effect.fn("Tooling.toolchainSync")(
     }
 
     if (check) {
-      return yield* new ToolchainError({
+      return yield* ToolchainError.make({
         message: `Toolchain drift detected:\n${details}\nRun \`bun run toolchain:sync\` to update derived toolchain pins.`,
       });
     }
@@ -242,10 +255,7 @@ export const toolchainSync = Effect.fn("Tooling.toolchainSync")(
 
     return yield* Console.log(`Updated toolchain files:\n${details}`);
   },
-  (effect) =>
-    effect.pipe(
-      Effect.tapErrorTag("ToolchainError", (failure) =>
-        Console.error(failure.message)
-      )
-    )
+  Effect.tapErrorTag("ToolchainError", (failure) =>
+    Console.error(failure.message)
+  )
 );

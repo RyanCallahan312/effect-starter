@@ -9,7 +9,10 @@
     "support"
   ],
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/setup.js",
+    "./support/setup.ts"
+  ],
   "imports": {
     "#*": {
       "types": "./support/*.ts",
@@ -20,17 +23,22 @@
   },
   "exports": {
     ".": "./dist/index.js",
-    "./logs": "./dist/logs.js",
-    "./sync": "./dist/sync.js",
+    "./adversarial": "./dist/adversarial.js",
+    "./architecture": "./dist/architecture.js",
+    "./bun": "./dist/bun.js",
+    "./child-environment": "./dist/child-environment.js",
     "./env": "./dist/env.js",
-    "./schema-coverage": "./dist/schema-coverage.js",
+    "./logs": "./dist/logs.js",
     "./memory-fs": "./dist/memory-fs.js",
-    "./setup": "./dist/setup.js",
+    "./packed": "./dist/packed.js",
     "./package.json": "./package.json",
-    "./architecture": "./dist/architecture.js"
+    "./schema-coverage": "./dist/schema-coverage.js",
+    "./setup": "./dist/setup.js",
+    "./sync": "./dist/sync.js"
   },
   "scripts": {
     "clean": "bun -e \"import { rmSync } from 'node:fs'; rmSync('dist', { force: true, recursive: true, maxRetries: 5, retryDelay: 50 })\"",
+    "prune": "bun prune.ts",
     "build": "bun run clean && tsrs -b --force",
     "dev": "turbo watch build --filter=.",
     "typecheck": "tsrs --noEmit --tsBuildInfoFile .cache/typecheck.tsbuildinfo && tsrs -p tsconfig.test.json",

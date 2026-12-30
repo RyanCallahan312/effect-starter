@@ -7,16 +7,19 @@
     "tsBuildInfoFile": "${configDir}/.cache/build.tsbuildinfo",
     "incremental": true,
     "composite": true,
-    "target": "ES2022",
-    "lib": ["ES2022"],
+    "target": "ES2024",
+    "lib": ["ES2024"],
     "module": "NodeNext",
     "moduleResolution": "NodeNext",
     "moduleDetection": "force",
     "verbatimModuleSyntax": true,
     "rewriteRelativeImportExtensions": true,
     "erasableSyntaxOnly": true,
+    "isolatedModules": true,
+    "allowJs": false,
     "declaration": true,
     "declarationMap": true,
+    "stripInternal": true,
     "sourceMap": true,
     "strict": true,
     "exactOptionalPropertyTypes": true,
@@ -35,34 +38,100 @@
       {
         "name": "@effect/language-service",
         "ignoreEffectSuggestionsInTscExitCode": false,
-        "namespaceImportPackages": ["effect", "@effect/*"],
-        "allowedExperimentalApis": ["effect/ui"],
+        "barrelImportPackages": ["effect", "@effect/*"],
+        "allowedExperimentalApis": [],
         "allowedUnstableApis": ["effect", "@effect"],
+        "extendedKeyDetection": true,
+        "keyPatterns": [
+          {
+            "target": "service",
+            "pattern": "default",
+            "skipLeadingPath": ["src/", "support/"]
+          },
+          {
+            "target": "custom",
+            "pattern": "default",
+            "skipLeadingPath": ["src/", "support/"]
+          },
+          {
+            "target": "error",
+            "pattern": "identifier",
+            "skipLeadingPath": ["src/", "support/"]
+          },
+          {
+            "target": "taggedClass",
+            "pattern": "identifier",
+            "skipLeadingPath": ["src/", "support/"]
+          }
+        ],
+        "pipeableMinArgCount": 3,
         "diagnosticSeverity": {
+          "abortControllerInEffect": "error",
           "anyUnknownInErrorContext": "error",
+          "catchUnfailableEffect": "error",
+          "cryptoRandomUUID": "error",
+          "cryptoRandomUUIDInEffect": "error",
+          "deterministicKeys": "error",
           "duplicatePackage": "error",
+          "effectDoNotation": "error",
+          "effectFnIife": "error",
+          "effectGenUsesAdapter": "error",
           "effectInFailure": "error",
           "effectInVoidSuccess": "error",
           "effectTryWithoutCatch": "error",
+          "emptySchemaStructInTool": "error",
+          "errorPayloadShadowsName": "error",
+          "experimentalApiUsage": "error",
           "extendsNativeError": "error",
+          "forLoopPushToForEach": "error",
+          "globalConsoleInEffect": "error",
+          "globalDateInEffect": "error",
           "globalErrorInEffectCatch": "error",
           "globalErrorInEffectFailure": "error",
+          "globalFetchInEffect": "error",
+          "globalRandom": "error",
+          "globalRandomInEffect": "error",
+          "globalTimers": "error",
+          "globalTimersInEffect": "error",
+          "instanceOfSchema": "error",
           "layerMergeAllWithDependencies": "error",
+          "lazyEffect": "error",
           "lazyPromiseInEffectSync": "error",
           "leakingRequirements": "error",
+          "mapMapErrorToMapBoth": "error",
+          "missedPipeableOpportunity": "error",
           "missingConcurrencyOption": "error",
           "multipleEffectProvide": "error",
+          "nestedEffectGenYield": "error",
           "newPromise": "error",
+          "newSchemaClass": "error",
+          "obsoleteMatchImport": "error",
+          "obsoleteSchemaImport": "error",
+          "outdatedApi": "error",
+          "preferBarrelImport": "error",
+          "preferSchemaTaggedError": "error",
+          "preferSchemaTypeProperty": "error",
+          "preferUnsafeConstructor": "error",
+          "processEnvInEffect": "error",
           "promiseAllInEffect": "error",
           "promiseInEffectSuccess": "error",
           "promiseRaceInEffect": "error",
+          "provideMergeAllToArray": "error",
+          "returnEffectInGen": "error",
+          "runEffectInsideEffect": "error",
           "schemaClassMissingBrand": "error",
           "schemaClassObjectLiteral": "error",
           "schemaNumber": "error",
+          "schemaSyncInEffect": "error",
           "scopeInLayerEffect": "error",
           "serviceNotAsClass": "error",
+          "sqlTaggedRowTypeToSqlSchema": "error",
+          "tryCatchInEffectGen": "error",
+          "typeUnionToSchemaUnion": "error",
           "unknownInEffectCatch": "error",
-          "unsafeEffectTypeAssertion": "error"
+          "unnecessaryArrowBlock": "error",
+          "unsafeEffectTypeAssertion": "error",
+          "unstableApiUsage": "error"
         },
         "overrides": [
           {
@@ -86,28 +155,16 @@
             ],
             "options": {
               "diagnosticSeverity": {
-                "abortControllerInEffect": "error",
                 "asyncFunction": "error",
-                "cryptoRandomUUID": "error",
-                "cryptoRandomUUIDInEffect": "error",
-                "effectDoNotation": "error",
                 "globalConsole": "error",
-                "globalConsoleInEffect": "error",
                 "globalDate": "error",
-                "globalDateInEffect": "error",
                 "globalFetch": "error",
-                "globalFetchInEffect": "error",
                 "globalJson": "error",
                 "globalJsonInEffect": "error",
-                "globalRandom": "error",
-                "globalRandomInEffect": "error",
-                "globalTimers": "error",
-                "globalTimersInEffect": "error",
-                "nestedEffectGenYield": "error",
                 "nodeBuiltinImport": "error",
-                "preferSchemaTaggedError": "error",
+                "preferEffectNumber": "error",
                 "processEnv": "error",
-                "processEnvInEffect": "error"
+                "schemaSync": "error"
               }
             }
           },
@@ -133,6 +190,17 @@
             "options": {
               "diagnosticSeverity": {
                 "strictEffectProvide": "error"
+              }
+            }
+          },
+          {
+            "include": [
+              ".cache/effect-skill-examples/**",
+              "**/.cache/effect-skill-examples/**"
+            ],
+            "options": {
+              "diagnosticSeverity": {
+                "deterministicKeys": "off"
               }
             }
           }

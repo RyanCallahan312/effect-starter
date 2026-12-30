@@ -14,6 +14,23 @@ import path from "node:path";
 
 const contractsDir = "{{contractsDir}}";
 
+export const DEFAULT_BUDGETS = {
+  maxBundleBytes: 512 * 1024,
+  maxTotalPublicBytes: 1024 * 1024,
+  maxInlineDataImageBytes: 8 * 1024,
+} as const;
+
+export interface BundleBudgets {
+  readonly maxBundleBytes?: number;
+  readonly maxTotalPublicBytes?: number;
+  readonly maxInlineDataImageBytes?: number;
+}
+
+const decoder = new TextDecoder();
+
+const dataImagePattern =
+  /data:image\/[a-z0-9.+-]+(?:;[^"'`\s),]+)*,[^"'`\s)]+/giu;
+
 const effectRoot = path.dirname(
   realpathSync(Bun.resolveSync("effect/package.json", import.meta.dirname))
 );
@@ -74,6 +91,55 @@ const validate = (
   }
 };
 
+const enforceBudgets = (
+  files: ReadonlyMap<string, Uint8Array>,
+  budgets: BundleBudgets = {}
+) => {
+  const maxBundleBytes =
+    budgets.maxBundleBytes ?? DEFAULT_BUDGETS.maxBundleBytes;
+
+  const maxTotalPublicBytes =
+    budgets.maxTotalPublicBytes ?? DEFAULT_BUDGETS.maxTotalPublicBytes;
+
+  const maxInlineDataImageBytes =
+    budgets.maxInlineDataImageBytes ?? DEFAULT_BUDGETS.maxInlineDataImageBytes;
+
+  const bundleBytes = files.get("app.js")?.byteLength ?? 0;
+
+  if (bundleBytes > maxBundleBytes) {
+    throw new Error(
+      `Browser bundle app.js exceeds byte-size budget: ${bundleBytes} > ${maxBundleBytes}`
+    );
+  }
+
+  let totalBytes = 0;
+  let inlineDataImageBytes = 0;
+
+  for (const [name, bytes] of files) {
+    totalBytes += bytes.byteLength;
+
+    if (/\.(?:js|css|html)$/iu.test(name)) {
+      const text = decoder.decode(bytes);
+
+      for (const match of text.matchAll(dataImagePattern)) {
+        inlineDataImageBytes += Buffer.byteLength(match[0], "utf-8");
+      }
+    }
+  }
+
+  if (totalBytes > maxTotalPublicBytes) {
+    throw new Error(
+      `Public output exceeds total byte-size budget: ${totalBytes} > ${maxTotalPublicBytes}`
+    );
+  }
+
+  if (inlineDataImageBytes > maxInlineDataImageBytes) {
+    throw new Error(
+      `Inline data:image/ assets exceed budget: ${inlineDataImageBytes} > ${maxInlineDataImageBytes}`
+    );
+  }
+};
+
 const readPublicFiles = (root: string) => {
   const files = new Map<string, Uint8Array>();
 
@@ -108,7 +174,8 @@ const readPublicFiles = (root: string) => {
 
 export const bundle = async (
   root = import.meta.dirname,
-  contracts = contractsDir
+  contracts = contractsDir,
+  budgets?: BundleBudgets
 ) => {
   const app = realpathSync(root);
   const client = path.join(app, "src");
@@ -147,6 +214,7 @@ export const bundle = async (
   validate(metafile, roots, entry);
   const files = readPublicFiles(app);
   files.set("app.js", new Uint8Array(await script.arrayBuffer()));
+  enforceBudgets(files, budgets);
 
   const dist = path.join(app, "dist");
 

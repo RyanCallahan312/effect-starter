@@ -1,12 +1,12 @@
 import {
   Clock,
-  Data,
   Deferred,
   Duration,
   Effect,
   Fiber,
   Queue,
   RcMap,
+  Schema,
 } from "effect";
 import { TestClock } from "effect/testing";
 
@@ -15,9 +15,15 @@ interface Snapshot {
   readonly openGates: readonly string[];
 }
 
-export class HarnessWatchdogError extends Data.TaggedError(
-  "HarnessWatchdogError"
-)<Snapshot & { readonly label: string; readonly state: string | undefined }> {
+export class HarnessWatchdogError extends Schema.TaggedError<
+  HarnessWatchdogError,
+  { readonly brand: unique symbol }
+>()("HarnessWatchdogError", {
+  checkpointsSeen: Schema.Array(Schema.String),
+  openGates: Schema.Array(Schema.String),
+  label: Schema.String,
+  state: Schema.UndefinedOr(Schema.String),
+}) {
   override get message() {
     const seen = this.checkpointsSeen.join(", ") || "none";
     const open = this.openGates.join(", ") || "none";
@@ -35,13 +41,12 @@ const bounded =
   ) => {
     const duration = Duration.fromInputUnsafe(options.duration ?? "5 seconds");
 
-    const timeout = Effect.failSync(
-      () =>
-        new HarnessWatchdogError({
-          ...snapshot(),
-          label,
-          state: options.state?.(),
-        })
+    const timeout = Effect.failSync(() =>
+      HarnessWatchdogError.make({
+        ...snapshot(),
+        label,
+        state: options.state?.(),
+      })
     );
 
     return Effect.raceFirst(

@@ -1,4 +1,4 @@
-import { Console, Effect, Redacted, Schema } from "effect";
+import { Config, Console, Effect, Option, Redacted, Schema } from "effect";
 
 import { GatewayVerifier } from "#deployment/smoke";
 import { PermanentStage, previewStage, targetFor } from "#deployment/target";
@@ -8,6 +8,8 @@ import { Commands } from "#platform/platform";
 const Action = Schema.Literals(["plan", "deploy", "smoke"]);
 const isDeploy = Schema.is(Action.pick(["deploy"]));
 const isSmoke = Schema.is(Action.pick(["smoke"]));
+const isDestroy = Schema.is(Schema.Literal("destroy"));
+const isWin32 = Schema.is(Schema.Literal("win32"));
 const Preview = Schema.Literal("preview");
 const isPreview = Schema.is(Preview);
 const isVerify = Schema.is(Schema.Tuple([Schema.Literal("verify")]));
@@ -25,6 +27,11 @@ const Arguments = Schema.Union([
   ]),
 ]);
 
+export const ReleaseRuntimeOptions = Schema.Struct({
+  nonInteractive: Schema.optionalKey(Schema.Boolean),
+  platform: Schema.optionalKey(Schema.String),
+});
+
 export class ReleaseError extends Schema.TaggedError<
   ReleaseError,
   { readonly brand: unique symbol }
@@ -34,7 +41,7 @@ export class ReleaseError extends Schema.TaggedError<
 }) {}
 
 const invalidBranch = (cause?: unknown) =>
-  new ReleaseError({
+  ReleaseError.make({
     cause: Redacted.make(cause),
     message: "Specify a valid Git branch name for the preview.",
   });
@@ -54,6 +61,43 @@ const preview = Effect.fn("Release.preview")(function* preview(
   return yield* previewStage(raw);
 });
 
+const protonPassEnv = Effect.fn("Release.protonPassEnv")(function* protonPassEnv(
+  platform: string
+) {
+  if (!isWin32(platform)) {
+    return Option.none<Readonly<Record<string, string>>>();
+  }
+
+  const localAppData = yield* Config.option(Config.String("LOCALAPPDATA"));
+
+  if (Option.isNone(localAppData) || localAppData.value.trim() === "") {
+    return Option.none<Readonly<Record<string, string>>>();
+  }
+
+  const passCliDir = `${localAppData.value}\\Programs\\ProtonPass`;
+  const passCliBinary = `${passCliDir}\\pass-cli.exe`;
+
+  const currentPath = yield* Config.String("PATH").pipe(
+    Config.orElse(() => Config.String("Path")),
+    Config.withDefault("")
+  );
+
+  const segments = currentPath
+    .split(";")
+    .map((entry) => entry.trim().toLowerCase());
+
+  if (segments.includes(passCliDir.toLowerCase())) {
+    return Option.some<Readonly<Record<string, string>>>({
+      PASS_CLI_PATH: passCliBinary,
+    });
+  }
+
+  return Option.some<Readonly<Record<string, string>>>({
+    PASS_CLI_PATH: passCliBinary,
+    PATH: currentPath ? `${passCliDir};${currentPath}` : passCliDir,
+  });
+});
+
 export const resolveRelease = Effect.fn("Release.resolve")(
   function* resolveRelease(args: readonly string[]) {
     const [action, kind, branch] = yield* Schema.decodeUnknownEffect(Arguments)(
@@ -62,13 +106,12 @@ export const resolveRelease = Effect.fn("Release.resolve")(
         onExcessProperty: "error",
       }
     ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ReleaseError({
-            cause: Redacted.make(cause),
-            message:
-              "Choose plan, deploy, or smoke for production, staging, or preview. Destroy requires an explicit preview branch.",
-          })
+      Effect.mapError((cause) =>
+        ReleaseError.make({
+          cause: Redacted.make(cause),
+          message:
+            "Choose plan, deploy, or smoke for production, staging, or preview. Destroy requires an explicit preview branch.",
+        })
       )
     );
 
@@ -78,30 +121,43 @@ export const resolveRelease = Effect.fn("Release.resolve")(
   }
 );
 
-export const runRelease = Effect.fn("Release.run")(function* runRelease({
-  action,
-  target,
-}: Effect.Success<ReturnType<typeof resolveRelease>>) {
+export const runRelease = Effect.fn("Release.run")(function* runRelease(
+  { action, target }: Effect.Success<ReturnType<typeof resolveRelease>>,
+  options?: typeof ReleaseRuntimeOptions.Type
+) {
   const { stage } = target;
   const { run } = yield* Commands;
+  const nonInteractive = options?.nonInteractive ?? !process.stdin.isTTY;
 
-  const command = (verb: string) => [
-    "varlock",
-    "run",
-    "--",
-    "bun",
-    "run",
-    "alchemy",
-    verb,
-    "--stage",
-    stage,
-  ];
+  const env = Option.getOrUndefined(
+    yield* protonPassEnv(options?.platform ?? process.platform)
+  );
+
+  const command = (verb: string) => {
+    const argv = [
+      "varlock",
+      "run",
+      "--",
+      process.execPath,
+      "run",
+      "alchemy",
+      verb,
+      "--stage",
+      stage,
+    ];
+
+    if (nonInteractive && (isDeploy(verb) || isDestroy(verb))) {
+      argv.push("--yes");
+    }
+
+    return argv;
+  };
 
   if (isDeploy(action)) {
     yield* prepare(false);
 
-    yield* run(command("plan"));
-    yield* run(command(action));
+    yield* run(command("plan"), env);
+    yield* run(command(action), env);
 
     return;
   }
@@ -113,11 +169,14 @@ export const runRelease = Effect.fn("Release.run")(function* runRelease({
     return;
   }
 
-  yield* run(command(action));
+  yield* run(command(action), env);
 });
 
 export const releaseCommand = Effect.fn("Release.command")(
-  function* releaseCommand(args: readonly string[]) {
+  function* releaseCommand(
+    args: readonly string[],
+    options?: typeof ReleaseRuntimeOptions.Type
+  ) {
     if (isVerify(args)) {
       yield* verify();
       yield* Console.log("{{appSlug}} verification passed.");
@@ -135,6 +194,6 @@ export const releaseCommand = Effect.fn("Release.command")(
     const release = yield* resolveRelease(args);
     const { action, target } = release;
     yield* Console.log(`${action} ${target.stage}  ${target.url}`);
-    yield* runRelease(release);
+    yield* runRelease(release, options);
   }
 );

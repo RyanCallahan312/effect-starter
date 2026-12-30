@@ -49,7 +49,7 @@ export const checkSkillDocs = Effect.fn("Tooling.checkSkillDocs")(
 
         yield* Console.error([skill, file, stderr].filter(Boolean).join(" "));
 
-        failure ??= new SkillCheckFailed({ file, code: result.code });
+        failure ??= SkillCheckFailed.make({ file, code: result.code });
       }
     }
 

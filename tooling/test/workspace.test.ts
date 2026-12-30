@@ -105,12 +105,12 @@ layer(BunServices.layer, { excludeTestServices: true })(
           ];
 
           const check = [...args, "--check"];
-          const drift = yield* runCommand("bun", check, { cwd });
+          const drift = yield* runCommand(process.execPath, check, { cwd });
           expect(drift.status).toBe(1);
           expect(drift.stderr).toContain("workspace:sync");
           expect(yield* fs.readFileString(solution)).toBe(original);
-          yield* runChecked("bun", args, { cwd });
-          yield* runChecked("bun", check, { cwd });
+          yield* runChecked(process.execPath, args, { cwd });
+          yield* runChecked(process.execPath, check, { cwd });
 
           const edges = [
             "@fixture/base#build",
@@ -197,13 +197,13 @@ layer(BunServices.layer, { excludeTestServices: true })(
           );
           yield* runChecked("git", ["init", "-q"], { cwd });
           yield* runChecked(
-            "bun",
+            process.execPath,
             ["install", "--ignore-scripts", "--offline"],
             { cwd }
           );
 
           const build = runChecked(
-            "bun",
+            process.execPath,
             [
               "run",
               "turbo",

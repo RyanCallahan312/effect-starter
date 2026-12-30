@@ -1,6 +1,16 @@
 import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
-import { Deferred, Effect, FileSystem, Layer, Path, Stream } from "effect";
+import {
+  Array as EffectArray,
+  Deferred,
+  Effect,
+  FileSystem,
+  Layer,
+  Path,
+  pipe,
+  Schema,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { TestConsole } from "effect/testing";
 import { expect } from "vitest";
@@ -8,8 +18,8 @@ import { expect } from "vitest";
 import { NodeRuntime } from "../src/runtime/node-runtime.ts";
 import { discoverPackages, main, packagesFromDiff } from "./contracts.ts";
 
-// Run the fixture CLI with the test process's own executable, even in a sandbox
-// with no Node installation or user-level version manager configuration.
+// Why: Run the fixture CLI with the test process's own executable, even in a
+// sandbox with no Node installation or user-level version manager configuration.
 const runtime = Layer.merge(
   BunServices.layer,
   Layer.succeed(NodeRuntime, {
@@ -18,8 +28,20 @@ const runtime = Layer.merge(
   })
 );
 
+const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Json));
+
+class FixtureGitError extends Schema.TaggedError<
+  FixtureGitError,
+  { readonly brand: unique symbol }
+>()("FixtureGitError", {
+  step: Schema.String,
+  exitCode: Schema.Int,
+}) {}
+
 const manifest = (name: string) =>
-  `${JSON.stringify({ name: `@fixture/${name}`, private: true }, null, 2)}\n`;
+  encodeJson({ name: `@fixture/${name}`, private: true }).pipe(
+    Effect.map((text) => `${text}\n`)
+  );
 
 const fixture = Effect.gen(function* fixture() {
   const fs = yield* FileSystem.FileSystem;
@@ -29,38 +51,39 @@ const fixture = Effect.gen(function* fixture() {
 
   yield* fs.writeFileString(
     paths.join(dir, "package.json"),
-    `${JSON.stringify(
-      {
-        name: "fixture",
-        private: true,
-        workspaces: ["apps/*", "packages/*", "packages/group/*"],
-      },
-      null,
-      2
-    )}\n`
+    `${yield* encodeJson({
+      name: "fixture",
+      private: true,
+      workspaces: ["apps/*", "packages/*", "packages/group/*"],
+    })}\n`
   );
 
-  for (const pkgDir of ["apps/web", "packages/alpha", "packages/beta"]) {
-    yield* fs.makeDirectory(paths.join(dir, pkgDir, "src"), {
-      recursive: true,
-    });
-    yield* fs.writeFileString(
-      paths.join(dir, pkgDir, "package.json"),
-      manifest(pkgDir.slice(pkgDir.lastIndexOf("/") + 1))
-    );
-    yield* fs.writeFileString(
-      paths.join(dir, pkgDir, "tsconfig.test.json"),
-      "{}\n"
-    );
-  }
+  yield* Effect.forEach(
+    ["apps/web", "packages/alpha", "packages/beta"] as const,
+    (pkgDir) =>
+      Effect.gen(function* seedPackage() {
+        yield* fs.makeDirectory(paths.join(dir, pkgDir, "src"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          paths.join(dir, pkgDir, "package.json"),
+          yield* manifest(pkgDir.slice(pkgDir.lastIndexOf("/") + 1))
+        );
+        yield* fs.writeFileString(
+          paths.join(dir, pkgDir, "tsconfig.test.json"),
+          "{}\n"
+        );
+      }),
+    { concurrency: 1, discard: true }
+  );
 
-  // Excluded: testing helper package and non-source package.
+  // Why: Exclude testing helper packages and non-source directories.
   yield* fs.makeDirectory(paths.join(dir, "packages/testing/src"), {
     recursive: true,
   });
   yield* fs.writeFileString(
     paths.join(dir, "packages/testing/package.json"),
-    manifest("testing")
+    yield* manifest("testing")
   );
   yield* fs.writeFileString(
     paths.join(dir, "packages/testing/tsconfig.test.json"),
@@ -71,14 +94,16 @@ const fixture = Effect.gen(function* fixture() {
   });
   yield* fs.writeFileString(
     paths.join(dir, "packages/docs-only/package.json"),
-    manifest("docs-only")
+    yield* manifest("docs-only")
   );
 
   const gitInit = yield* spawner.exitCode(
     ChildProcess.make("git", ["init", "--quiet"], { cwd: dir, stdin: "ignore" })
   );
 
-  expect(gitInit).toBe(0);
+  if (gitInit !== 0) {
+    return yield* FixtureGitError.make({ step: "git init", exitCode: gitInit });
+  }
 
   const gitCommit = yield* spawner.exitCode(
     ChildProcess.make(
@@ -98,7 +123,12 @@ const fixture = Effect.gen(function* fixture() {
     )
   );
 
-  expect(gitCommit).toBe(0);
+  if (gitCommit !== 0) {
+    return yield* FixtureGitError.make({
+      step: "git commit",
+      exitCode: gitCommit,
+    });
+  }
 
   const output = paths.join(dir, "reports", "combined.md");
   const cli = paths.join(dir, "cli.cjs");
@@ -137,17 +167,21 @@ it.effect(
       const paths = yield* Path.Path;
       const packages = yield* discoverPackages(dir);
 
-      expect(packages.map((pkg) => pkg.dir)).toEqual([
-        "apps/web",
-        "packages/alpha",
-        "packages/beta",
-      ]);
+      expect(
+        pipe(
+          packages,
+          EffectArray.map((pkg) => pkg.dir)
+        )
+      ).toEqual(["apps/web", "packages/alpha", "packages/beta"]);
 
       expect(
-        packagesFromDiff(
-          "notes\npackages/alpha/src/x.ts\0apps/web/src/a file\nb.ts\0packages/beta/test/x.ts\0packages/beta/src/é.ts\0",
-          packages
-        ).map((pkg) => pkg.name)
+        pipe(
+          packagesFromDiff(
+            "notes\npackages/alpha/src/x.ts\0apps/web/src/a file\nb.ts\0packages/beta/test/x.ts\0packages/beta/src/é.ts\0",
+            packages
+          ),
+          EffectArray.map((pkg) => pkg.name)
+        )
       ).toEqual(["web", "beta"]);
 
       yield* fs.makeDirectory(paths.join(dir, "packages/group/nested/src"), {
@@ -155,7 +189,7 @@ it.effect(
       });
       yield* fs.writeFileString(
         paths.join(dir, "packages/group/nested/package.json"),
-        `${JSON.stringify({ name: "@fixture/nested", private: true }, null, 2)}\n`
+        yield* manifest("nested")
       );
       yield* fs.writeFileString(
         paths.join(dir, "packages/group/nested/tsconfig.test.json"),
@@ -163,7 +197,13 @@ it.effect(
       );
 
       const nested = yield* discoverPackages(dir);
-      expect(nested.map((pkg) => pkg.dir)).toEqual([
+
+      expect(
+        pipe(
+          nested,
+          EffectArray.map((pkg) => pkg.dir)
+        )
+      ).toEqual([
         "apps/web",
         "packages/alpha",
         "packages/beta",
@@ -173,10 +213,10 @@ it.effect(
         nested.find((pkg) => pkg.dir === "packages/group/nested")?.name
       ).toBe("nested");
       expect(
-        packagesFromDiff(
-          "packages/group/nested/src/entry.ts\0",
-          nested
-        ).map((pkg) => pkg.dir)
+        pipe(
+          packagesFromDiff("packages/group/nested/src/entry.ts\0", nested),
+          EffectArray.map((pkg) => pkg.dir)
+        )
       ).toEqual(["packages/group/nested"]);
 
       yield* run(
@@ -214,7 +254,7 @@ it.effect(
       });
       yield* fs.writeFileString(
         paths.join(dir, "packages/web/package.json"),
-        `${JSON.stringify({ name: "@fixture/web", private: true }, null, 2)}\n`
+        yield* manifest("web")
       );
       yield* fs.writeFileString(
         paths.join(dir, "packages/web/tsconfig.test.json"),
@@ -287,8 +327,10 @@ it.effect("drains JSON while waiting for the child to exit", () =>
             ...handle,
             stdout: Stream.concat(
               Stream.fromEffectDrain(Deferred.succeed(reading, undefined)),
-              handle.stdout,
-            ).pipe(Stream.concat(Stream.fromEffectDrain(Deferred.await(waiting)))),
+              handle.stdout
+            ).pipe(
+              Stream.concat(Stream.fromEffectDrain(Deferred.await(waiting)))
+            ),
             exitCode: Deferred.succeed(waiting, undefined).pipe(
               Effect.andThen(Deferred.await(reading)),
               Effect.andThen(handle.exitCode)

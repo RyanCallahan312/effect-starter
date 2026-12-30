@@ -16,7 +16,7 @@ export const scopedTransientDir = Effect.fn("Contracts.scopedTransientDir")(
     const relative = path.relative(root, parent);
 
     if (path.isAbsolute(relative) || relative.split(path.sep).includes("..")) {
-      return yield* new OutsideRepository({ parent });
+      return yield* OutsideRepository.make({ parent });
     }
 
     let current = root;

@@ -285,7 +285,7 @@ const make = Effect.fn("Database.make")(function* make(config: DatabaseConfig) {
 export class Database extends Context.Service<
   Database,
   Effect.Success<ReturnType<typeof make>>
->()("{{packageName}}/Database") {
+>()("{{packageName}}/database") {
   static readonly make = make;
   static readonly layer = (config: DatabaseConfig) =>
     Layer.effect(this, this.make(config)).pipe(

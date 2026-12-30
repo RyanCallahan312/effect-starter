@@ -1,13 +1,19 @@
 #!/usr/bin/env bun
 import { BunServices } from "@effect/platform-bun";
-import { Effect } from "effect";
+import { Console, Effect, Layer, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
+import { Digest } from "effect/crypto";
 
 import { checkSuppressions } from "#commands/check-suppressions";
+import { checkTemplates } from "#commands/check-templates";
+import { cleanDist } from "#commands/clean-dist";
 import { doctor } from "#commands/doctor";
+import { fixTargets } from "#commands/fix";
+import { lookupApi } from "#commands/lookup-api";
 import { release } from "#commands/release";
 import { checkSkillDocs } from "#commands/skill-docs";
 import { toolchainSync } from "#commands/toolchain-sync";
+import { typecheckReadme } from "#commands/typecheck-readme";
 import { workspaceSync } from "#commands/workspace-sync";
 import { runMainStderr } from "#runtime/runtime-stderr";
 
@@ -63,10 +69,83 @@ const diagnose = Command.make("doctor", {}, () => doctor()).pipe(
   Command.withDescription("Compare the running Bun with the workspace pins.")
 );
 
+const clean = Command.make(
+  "clean-dist",
+  { dir: Argument.String("dir").pipe(Argument.optional) },
+  ({ dir }) =>
+    cleanDist(Option.getOrUndefined(dir)).pipe(
+      Effect.tapErrorTag("CleanDistError", (failure) =>
+        Console.error(failure.message)
+      )
+    )
+).pipe(
+  Command.withDescription(
+    "Clean a package or app dist/ directory with Windows retry recovery."
+  )
+);
+
+const templates = Command.make(
+  "check-templates",
+  { groups: Argument.variadic(Argument.String("group")) },
+  ({ groups }) => checkTemplates(groups)
+).pipe(
+  Command.withDescription(
+    "Render generator templates to .cache/template-check/ and verify with oxlint and tsrs."
+  )
+);
+
+const readme = Command.make(
+  "typecheck-readme",
+  { targets: Argument.variadic(Argument.String("path")) },
+  ({ targets }) => typecheckReadme(targets)
+).pipe(
+  Command.withDescription(
+    "Extract and typecheck TypeScript fences from README documents."
+  )
+);
+
+const lookup = Command.make(
+  "lookup-api",
+  {
+    query: Argument.String("query"),
+    module: Flag.String("module").pipe(Flag.withAlias("m"), Flag.optional),
+    limit: Flag.Int("limit").pipe(Flag.withAlias("n"), Flag.withDefault(20)),
+  },
+  ({ query, module, limit }) => lookupApi(query, module, limit)
+).pipe(
+  Command.withDescription(
+    "Look up Effect 4 exported declarations from installed Effect types."
+  )
+);
+
+const fix = Command.make(
+  "fix",
+  { targets: Argument.variadic(Argument.String("path")) },
+  ({ targets }) => fixTargets(targets)
+).pipe(
+  Command.withDescription(
+    "Format with oxfmt, apply safe oxlint fixes, and re-format targets."
+  )
+);
+
 const cli = Command.make("tooling").pipe(
-  Command.withSubcommands([check, publish, docs, sync, pins, diagnose])
+  Command.withSubcommands([
+    check,
+    publish,
+    docs,
+    sync,
+    pins,
+    diagnose,
+    clean,
+    templates,
+    readme,
+    lookup,
+    fix,
+  ])
 );
 
 runMainStderr(
-  Command.run(cli, { version: "0.0.0" }).pipe(Effect.provide(BunServices.layer))
+  Command.run(cli, { version: "0.0.0" }).pipe(
+    Effect.provide(Layer.merge(BunServices.layer, Digest.layerWebCrypto))
+  )
 );

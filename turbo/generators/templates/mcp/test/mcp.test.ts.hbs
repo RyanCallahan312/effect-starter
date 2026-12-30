@@ -1,4 +1,4 @@
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
 import { Item, Key } from "{{contractsPackage}}";
 import { Deferred, Effect, Fiber, Path, Queue, Schema, Stream } from "effect";
@@ -26,6 +26,11 @@ const JsonRpcRequest = Schema.Struct({
 const encodeRequest = Schema.encodeEffect(
   Schema.fromJsonString(JsonRpcRequest)
 );
+
+class McpAssertionError extends Schema.TaggedError<
+  McpAssertionError,
+  { readonly brand: unique symbol }
+>()("McpAssertionError", { message: Schema.String }) {}
 
 const InitializeResult = Schema.Struct({
   protocolVersion: Schema.String,
@@ -90,7 +95,7 @@ const startSession = Effect.fn("McpTest.startSession")(function* startSession(
   const input = yield* Queue.unbounded<string, Cause.Done>();
 
   const child = yield* spawner.spawn(
-    ChildProcess.make("bun", ["test/stdio-server.ts", ...args], {
+    ChildProcess.make(process.execPath, ["test/stdio-server.ts", ...args], {
       cwd: paths.resolve(import.meta.dirname, ".."),
       env: { MCP_ALLOW_WRITES: "false" },
       extendEnv: true,
@@ -153,16 +158,32 @@ const startSession = Effect.fn("McpTest.startSession")(function* startSession(
       Effect.timeout("5 seconds")
     );
 
-    expect(message.id).toBe(id);
+    if (message.id !== id) {
+      return yield* McpAssertionError.make({
+        message: `Expected reply id ${id}, got ${String(message.id)}`,
+      });
+    }
 
     return message;
   });
 
   const finish = Effect.gen(function* finish() {
     yield* Queue.end(input);
-    expect(yield* child.exitCode).toBe(0);
+    const exitCode = yield* child.exitCode;
+
+    if (exitCode !== 0) {
+      return yield* McpAssertionError.make({
+        message: `Expected MCP child exit code 0, got ${exitCode}`,
+      });
+    }
+
     const trailing = yield* Stream.fromQueue(replies).pipe(Stream.runCollect);
-    expect(trailing).toEqual([]);
+
+    if (trailing.length !== 0) {
+      return yield* McpAssertionError.make({
+        message: `Expected no trailing MCP replies, got ${trailing.length}`,
+      });
+    }
 
     return yield* Fiber.join(diagnostics);
   }).pipe(Effect.timeout("5 seconds"));
@@ -179,14 +200,26 @@ const initialize = Effect.fn("McpTest.initialize")(function* initialize(
     clientInfo: { name: "vitest", version: "1.0.0" },
   });
 
-  expect(initialized.error).toBeUndefined();
+  if (initialized.error !== undefined) {
+    return yield* McpAssertionError.make({
+      message: `Unexpected initialize error: ${initialized.error.message}`,
+    });
+  }
 
   const result = yield* Schema.decodeUnknownEffect(InitializeResult)(
     initialized.result
   );
 
-  expect(result.protocolVersion).toBe("2025-11-25");
-  expect(result.serverInfo).toEqual({ name: "{{name}}", version: "1.0.0" });
+  if (
+    result.protocolVersion !== "2025-11-25" ||
+    result.serverInfo.name !== "{{name}}" ||
+    result.serverInfo.version !== "1.0.0"
+  ) {
+    return yield* McpAssertionError.make({
+      message: `Unexpected MCP serverInfo or protocolVersion: ${result.protocolVersion} ${result.serverInfo.name}@${result.serverInfo.version}`,
+    });
+  }
+
   yield* session.notify("notifications/initialized");
 });
 

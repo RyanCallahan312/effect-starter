@@ -13,7 +13,8 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 ## Environment & Tooling
 
 - Install dependencies with `bun install --frozen-lockfile`. Run project scripts and installed binaries from the repository root with `bun run` rather than `bun x` or hardcoded `node_modules/.bin` paths.
-- Prefer installed `node_modules/effect` source and declarations over upstream examples when APIs differ. Public APIs exported by installed `effect` and `@effect/*` packages—including APIs marked unstable—are permitted by the shared TypeScript config across app code, tests, tools, and skill examples. The integrated `tsconfig.base.json` also permits experimental UI APIs via `"allowedExperimentalApis": ["effect/ui"]` in the Effect plugin.
+- Prefer installed `node_modules/effect` source and declarations (or `bun run lookup-api <query>`) over upstream examples when APIs differ. Public APIs exported by installed `effect` and `@effect/*` packages—including APIs marked unstable (`"allowedUnstableApis": ["effect", "@effect"]`)—are permitted by the shared TypeScript config across app code, tests, tools, and skill examples. `tsconfig.base.json` keeps `"allowedExperimentalApis": []`; web apps opt into `["effect/ui"]` in their own `tsconfig.json`.
+- Use barrel imports (`import { Effect, Schema } from "effect"`), construct `Schema.Class`, `Schema.TaggedClass`, and `Schema.TaggedError` values with `.make(...)` (`MyError.make(...)`, not `new MyError(...)`), and give every `Context.Service` a deterministic package+path key matching `deterministicKeys`.
 - Follow the [workspace and slice conventions](.agents/skills/effect-ts/references/architecture.md) for Bun catalogs, library peers, app entrypoints, `allowedFacades` and `#` imports.
 
 ### Generator and workspace commands
@@ -43,7 +44,7 @@ For Playwright (`e2e` defaults to `true`), install Chromium with `bun run --cwd 
 - Run `bun run doctor` to check the Bun runtime and version pins.
 - After a toolchain upgrade, run `bun run toolchain:sync` and review the [installed version reference](.agents/skills/effect-ts/references/installed-version.md). Use `bun run toolchain:sync:check` to check derived pins without writing.
 - Run `bun run workspace:sync` to regenerate workspace metadata from discovered manifests. Review the diff and run `bun install` after adding packages or dependencies.
-- Run `bun run test:generators` to exercise scaffold contracts.
+- Run `bun run lookup-api <query>` to inspect installed Effect 4 declarations locally, `bun run check:templates` to render and check generator templates, `bun run typecheck:readme` to typecheck README TypeScript fences, and `bun run test:generators` to exercise scaffold contracts.
 
 ### Parallel-Worktree Single-Writer Integration Protocol
 
@@ -74,10 +75,10 @@ For lifecycle, ownership, or authority changes, record five lines in the plan or
 
 Work from the narrowest check outward:
 
-- Format/lint touched paths: `bun run oxfmt <path>` and `bun run oxlint <path>`.
+- Format before lint autofix on touched paths: `bun run fix <path>` (runs `oxfmt --write`, `oxlint --fix`, and `oxfmt --write` in order) or `bun run oxfmt <path> && bun run oxlint --fix <path> && bun run oxfmt <path>`.
 - Run a single Vitest file or case: `bun run --cwd packages/testing test -- test/<path> [-t "<title>"]` (replace `packages/testing` with another workspace package).
 - Tooling lives in the private `@starter/tooling` workspace. Run `bun run typecheck` and `bun run test` through Turbo. For a single contract, build first and run `bun run --cwd tooling test -- tooling/test/<file>`; paths are relative to the repository root.
-- Workspace checks: `bun run lint`, `bun run typecheck`, `bun run boundaries`, `bun run check:effect-skill`, and `bun run test`.
+- Workspace checks: `bun run lint`, `bun run typecheck`, `bun run boundaries`, `bun run check:effect-skill`, `bun run check:templates`, `bun run typecheck:readme`, and `bun run test`.
 - Standard completion gate: `bun run check` (`workspace:sync:check`, `toolchain:sync:check`, `lint`, `typecheck`, `check:effect-skill`, `boundaries`, and `test`).
 
 **Zero-diagnostic invariant:** Lint, formatting, typecheck, builds, and tests must exit `0` with zero errors, warnings, hints, Vitest stderr, skipped tests, or unexpected Effect `Warn`/`Error`/`Fatal` logs. `ignoreEffectSuggestionsInTscExitCode: false` causes Effect language-service suggestions to fail `tsrs`. Capture intentional logged warnings via `createLogCapture()` and its `expectWarnings` method from `@starter/testing/logs`. Fix causes rather than silencing diagnostics with disable comments, ignores, or relaxed configs.

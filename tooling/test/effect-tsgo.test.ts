@@ -20,17 +20,15 @@ const diagnosticPattern =
 const parseDiagnostics = Effect.fnUntraced(function* parseDiagnostics(
   stdout: string
 ) {
-  const diagnostics = [];
-
-  for (const match of stdout.matchAll(diagnosticPattern)) {
-    diagnostics.push(yield* decodeDiagnostic(match.groups));
-  }
-
-  return diagnostics;
+  return yield* Effect.forEach(
+    [...stdout.matchAll(diagnosticPattern)],
+    (match) => decodeDiagnostic(match.groups),
+    { concurrency: "unbounded" }
+  );
 });
 
 const compile = Effect.fnUntraced(function* compile(tsconfig: string) {
-  const result = yield* runCommand("bun", [
+  const result = yield* runCommand(process.execPath, [
     "run",
     "tsrs",
     "--noEmit",
@@ -51,33 +49,75 @@ const compile = Effect.fnUntraced(function* compile(tsconfig: string) {
 const baseTsconfig = "tsconfig.base.json";
 const packageTestTsconfig = "packages/testing/tsconfig.test.json";
 
+const timingFor = (serviceKey: string) =>
+  [
+    'import { Context, Effect, Layer } from "effect";',
+    `class ClockName extends Context.Service<ClockName, string>()("${serviceKey}") {}`,
+    'const live = Layer.succeed(ClockName, "local");',
+    "export const local = Effect.provide(Effect.service(ClockName), live);",
+    "export const bad = Effect.all([Effect.succeed(1), Effect.succeed(2)]);",
+    "export const now = Effect.sync(() => Date.now());",
+    'export const platform = process.env["PLATFORM"];',
+    "console.log(Date.now());",
+  ].join("\n");
+
 const runTsrs = Effect.fnUntraced(function* runTsrs(
   extendsConfig: string,
   files: readonly (readonly [relativePath: string, content: string])[],
-  parentDir?: string
+  options: {
+    readonly parentDir?: string;
+    readonly pluginOverrides?: Record<string, Schema.Json>;
+  } = {}
 ) {
   const path = yield* Path.Path;
   const root = yield* repoRoot();
 
-  const dir = yield* scopedTransientDir(parentDir ?? path.join(root, ".cache"));
+  const dir = yield* scopedTransientDir(
+    options.parentDir ?? path.join(root, ".cache")
+  );
 
-  const relativeFiles: string[] = [];
+  yield* writeFile(
+    dir,
+    "package.json",
+    yield* encodeJson({
+      name: "@fixture/tsgo",
+      private: true,
+      type: "module",
+    })
+  );
 
-  for (const [relativePath, content] of files) {
-    yield* writeFile(dir, relativePath, content);
-    relativeFiles.push(relativePath);
-  }
+  const relativeFiles = yield* Effect.forEach(
+    files,
+    ([relativePath, content]) =>
+      writeFile(dir, relativePath, content).pipe(Effect.as(relativePath)),
+    { concurrency: 4 }
+  );
+
+  const baseOptions = {
+    composite: false,
+    incremental: false,
+    noEmit: true,
+    rootDir: dir,
+  };
+
+  const compilerOptions =
+    options.pluginOverrides === undefined
+      ? baseOptions
+      : {
+          ...baseOptions,
+          plugins: [
+            {
+              name: "@effect/language-service",
+              ...options.pluginOverrides,
+            },
+          ],
+        };
 
   const tsconfig = yield* writeFile(
     dir,
     "tsconfig.json",
     yield* encodeJson({
-      compilerOptions: {
-        composite: false,
-        incremental: false,
-        noEmit: true,
-        rootDir: dir,
-      },
+      compilerOptions,
       extends: path.join(root, extendsConfig),
       files: relativeFiles,
       include: [],
@@ -96,9 +136,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
           [
             "clean.ts",
             [
-              'export { Component } from "effect/ui";',
-              'import * as Effect from "effect/Effect";',
-              'import * as Schema from "effect/Schema";',
+              'import { Effect, FileSystem, Schema } from "effect";',
               "",
               "export class InvalidInput extends Schema.TaggedError<",
               "  InvalidInput,",
@@ -109,11 +147,13 @@ layer(BunServices.layer, { excludeTestServices: true })(
               "",
               'export const double = Effect.fn("Example.double")(function* (value: number) {',
               "  if (!Number.isFinite(value)) {",
-              '    return yield* new InvalidInput({ reason: "not finite" });',
+              '    return yield* InvalidInput.make({ reason: "not finite" });',
               "  }",
               "",
               "  return value * 2;",
               "});",
+              "",
+              "export const unstableAllowed = FileSystem.FileSystem;",
               "",
             ].join("\n"),
           ],
@@ -125,19 +165,105 @@ layer(BunServices.layer, { excludeTestServices: true })(
       })
     );
 
+    it.effect(
+      "deep-merges allowedExperimentalApis for web apps and allows unstable Effect APIs",
+      () =>
+        Effect.gen(function* experimentalAndUnstable() {
+          const uiAllowed = yield* runTsrs(
+            baseTsconfig,
+            [["ui.ts", 'export { Component } from "effect/ui";\n']],
+            { pluginOverrides: { allowedExperimentalApis: ["effect/ui"] } }
+          );
+
+          expect(uiAllowed.exitCode, uiAllowed.stdout + uiAllowed.stderr).toBe(
+            0
+          );
+          expect(uiAllowed.stderr).toBe("");
+          expect(uiAllowed.stdout).toBe("");
+
+          const unstableSentinel = yield* runTsrs(baseTsconfig, [
+            [
+              "unstable-sentinel.ts",
+              [
+                'import { FileSystem, Path } from "effect";',
+                "export const services = [FileSystem.FileSystem, Path.Path] as const;",
+                "",
+              ].join("\n"),
+            ],
+          ]);
+
+          expect(
+            unstableSentinel.exitCode,
+            unstableSentinel.stdout + unstableSentinel.stderr
+          ).toBe(0);
+          expect(unstableSentinel.stderr).toBe("");
+          expect(unstableSentinel.stdout).toBe("");
+        })
+    );
+
+    it.effect(
+      "enforces deterministicKeys and newSchemaClass when enabled",
+      () =>
+        Effect.gen(function* deterministicAndMake() {
+          const result = yield* runTsrs(
+            baseTsconfig,
+            [
+              [
+                "service.ts",
+                [
+                  'import { Context, Effect, Schema } from "effect";',
+                  "",
+                  "export class DriftService extends Context.Service<",
+                  "  DriftService,",
+                  "  { readonly value: Effect.Effect<string> }",
+                  '>()("wrong/Key") {}',
+                  "",
+                  "export class BadInput extends Schema.TaggedError<",
+                  "  BadInput,",
+                  "  { readonly brand: unique symbol }",
+                  '>()("BadInput", { reason: Schema.String }) {}',
+                  "",
+                  'export const fail = Effect.fail(new BadInput({ reason: "bad" }));',
+                  "",
+                ].join("\n"),
+              ],
+            ],
+            {
+              pluginOverrides: {
+                diagnosticSeverity: {
+                  deterministicKeys: "error",
+                  newSchemaClass: "error",
+                },
+              },
+            }
+          );
+
+          expect(result.exitCode).not.toBe(0);
+          expect(result.stderr).toBe("");
+
+          const rules = new Map(
+            result.diagnostics
+              .filter((diagnostic) => diagnostic.rule !== undefined)
+              .map((diagnostic) => [diagnostic.rule, diagnostic])
+          );
+
+          expect(rules.get("deterministicKeys")?.severity).toBe("error");
+          expect(rules.get("newSchemaClass")?.severity).toBe("error");
+        })
+    );
+
     it.effect("enforces core Effect LS error diagnostics", () =>
       Effect.gen(function* core() {
         const result = yield* runTsrs(baseTsconfig, [
           [
             "violations.ts",
             [
-              'import * as Context from "effect/Context";',
-              'import * as Effect from "effect/Effect";',
+              'import { Context, Effect } from "effect";',
               "",
               "class MissingService extends Context.Service<",
               "  MissingService,",
               "  { readonly value: Effect.Effect<string> }",
-              '>()("app/MissingService") {}',
+              '>()("@fixture/tsgo/violations/MissingService") {}',
               "",
               "export const untypedCatch = Effect.try({",
               "  try: () => 1,",
@@ -178,7 +304,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
             [
               "tagged-struct.ts",
               [
-                'import * as Schema from "effect/Schema";',
+                'import { Schema } from "effect";',
                 "",
                 "export const Tagged = Schema.Struct({",
                 '  _tag: Schema.Literal("Example"),',
@@ -210,27 +336,15 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const path = yield* Path.Path;
           const root = yield* repoRoot();
 
-          const timing = [
-            'import * as Effect from "effect/Effect";',
-            'import * as Layer from "effect/Layer";',
-            'import * as Context from "effect/Context";',
-            'class ClockName extends Context.Service<ClockName, string>()("ClockName") {}',
-            'const live = Layer.succeed(ClockName, "local");',
-            "export const local = Effect.provide(Effect.service(ClockName), live);",
-            "export const bad = Effect.all([Effect.succeed(1), Effect.succeed(2)]);",
-            "export const now = Effect.sync(() => Date.now());",
-            'export const platform = process.env["PLATFORM"];',
-            "console.log(Date.now());",
-          ].join("\n");
-
           const rulesFor = Effect.fnUntraced(function* rulesFor(
             file: string,
-            parent?: string
+            serviceKey: string,
+            parentDir?: string
           ) {
             const result = yield* runTsrs(
               packageTestTsconfig,
-              [[file, timing]],
-              parent
+              [[file, timingFor(serviceKey)]],
+              parentDir === undefined ? {} : { parentDir }
             );
 
             expect(result.exitCode).not.toBe(0);
@@ -256,16 +370,36 @@ layer(BunServices.layer, { excludeTestServices: true })(
             "processEnv",
           ];
 
-          expect(yield* rulesFor("test/timing.ts")).toEqual(new Set(shared));
+          const testRules = yield* rulesFor(
+            "test/timing.ts",
+            "@fixture/tsgo/test/timing/ClockName"
+          );
+
+          expect(testRules.has("missingConcurrencyOption")).toBe(true);
+          expect(testRules.has("globalConsole")).toBe(false);
+          expect(testRules.has("processEnv")).toBe(false);
+          expect(testRules.has("strictEffectProvide")).toBe(false);
 
           expect(
-            yield* rulesFor("src/timing.ts", path.join(root, "apps"))
+            yield* rulesFor(
+              "src/timing.ts",
+              "@fixture/tsgo/timing/ClockName",
+              path.join(root, "apps")
+            )
           ).toEqual(new Set(source));
           expect(
-            yield* rulesFor("src/timing.ts", path.join(root, "packages"))
+            yield* rulesFor(
+              "src/timing.ts",
+              "@fixture/tsgo/timing/ClockName",
+              path.join(root, "packages")
+            )
           ).toEqual(new Set([...source, "strictEffectProvide"]));
           expect(
-            yield* rulesFor("nested/src/timing.ts", path.join(root, "packages"))
+            yield* rulesFor(
+              "nested/src/timing.ts",
+              "@fixture/tsgo/nested/src/timing/ClockName",
+              path.join(root, "packages")
+            )
           ).toEqual(new Set([...source, "strictEffectProvide"]));
         })
     );

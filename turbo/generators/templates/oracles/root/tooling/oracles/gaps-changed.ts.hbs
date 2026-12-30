@@ -2,14 +2,18 @@ import { createRequire } from "node:module";
 
 import { BunServices } from "@effect/platform-bun";
 import {
+  Array as EffectArray,
   Console,
   Effect,
   FileSystem,
+  Option,
   Order,
   Path,
+  pipe,
   Predicate,
   Runtime,
   Schema,
+  String as EffectString,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -95,7 +99,7 @@ const isOwners = Schema.is(
 );
 
 const loadOracleModules = (manifest: string): OracleModules => {
-  // Match oracle-gaps without executing test modules or treating assertions as declarations.
+  // Why: Match oracle-gaps without executing test modules or treating assertions as declarations.
   const fromOracle = createRequire(manifest);
 
   const declarations: unknown = fromOracle("./oracle-gaps/declarations.mjs");
@@ -113,12 +117,16 @@ const loadOracleModules = (manifest: string): OracleModules => {
 };
 
 const failure = (cause: unknown) =>
-  new OracleGapsFailed({
+  OracleGapsFailed.make({
     message: Predicate.isError(cause) ? cause.message : String(cause),
   });
 
 export const diffArgs = (args: readonly string[], root = ".") => {
-  const options = args.filter((arg) => arg !== "--no-daemon");
+  const options = pipe(
+    args,
+    EffectArray.filter((arg) => arg !== "--no-daemon")
+  );
+
   const [flag, ref] = options;
 
   if (
@@ -126,11 +134,11 @@ export const diffArgs = (args: readonly string[], root = ".") => {
     (options.length !== 2 ||
       flag !== "--base" ||
       ref === undefined ||
-      ref === "" ||
+      !EffectString.isNonEmpty(ref) ||
       ref.startsWith("-"))
   ) {
     return Effect.fail(
-      new OracleGapsFailed({
+      OracleGapsFailed.make({
         message: "Usage: oracle:gaps:changed [--base <ref>] [--no-daemon]",
       })
     );
@@ -145,10 +153,17 @@ export const diffArgs = (args: readonly string[], root = ".") => {
       "--diff-filter=ACMRT",
       `${ref ?? "origin/main"}...HEAD`,
       "--",
-      ...workspacePatterns(root).flatMap((pattern) => pattern==="tooling" ? [] : [
-        `:(glob)${pattern}/src/**`,
-        `:(glob)${pattern}/test/**/*.oracle.ts`,
-      ]),
+      ...pipe(
+        workspacePatterns(root),
+        EffectArray.flatMap((pattern) =>
+          pattern === "tooling"
+            ? []
+            : [
+                `:(glob)${pattern}/src/**`,
+                `:(glob)${pattern}/test/**/*.oracle.ts`,
+              ]
+        )
+      ),
     ],
     catch: failure,
   });
@@ -162,7 +177,7 @@ const packageSources = (
   root: string,
   pkg: string,
   entries: Map<string, string[]>,
-  changed: Set<string>
+  changed: readonly string[]
 ) => {
   const { compiler, ownership } = modules;
   const dir = slash(path.resolve(root, pkg));
@@ -178,46 +193,57 @@ const packageSources = (
     }
   );
 
-  if (!config || config.errors.length) {
-    throw new Error(
-      `${pkg}: ${
-        config?.errors.map((error) => String(error.messageText)).join("\n") ??
-        "missing test config"
-      }`
-    );
+  if (!config || config.errors.length > 0) {
+    const details =
+      config === undefined
+        ? "missing test config"
+        : pipe(
+            config.errors,
+            EffectArray.map((diagnostic) => String(diagnostic.messageText)),
+            EffectArray.join("\n")
+          );
+
+    throw new Error(`${pkg}: ${details}`);
   }
 
   const program = compiler.createProgram(config.fileNames, config.options);
-  const updated = new Map([...entries].filter(([file]) => changed.has(file)));
 
-  const owners = [...changed].some((file) => file.startsWith(`${pkg}/src/`))
+  const updated = new Map(
+    pipe(
+      [...entries],
+      EffectArray.filter(([file]) => EffectArray.contains(changed, file))
+    )
+  );
+
+  const owners = pipe(
+    changed,
+    EffectArray.some((file) => file.startsWith(`${pkg}/src/`))
+  )
     ? ownership(compiler, program, dir, entries)
     : undefined;
 
   const updatedOwners =
     updated.size > 0 ? ownership(compiler, program, dir, updated) : undefined;
 
-  const sources: string[] = [];
+  return pipe(
+    program.getSourceFiles(),
+    EffectArray.map((file) => {
+      const source = slash(path.relative(dir, file.fileName));
 
-  for (const file of program.getSourceFiles()) {
-    const source = slash(path.relative(dir, file.fileName));
+      if (file.isDeclarationFile || !source.startsWith("src/")) {
+        return Option.none<string>();
+      }
 
-    if (file.isDeclarationFile || !source.startsWith("src/")) {
-      continue;
-    }
+      const name = `${pkg}/${source}`;
 
-    const name = `${pkg}/${source}`;
-
-    if (
-      changed.has(name)
+      const owned = EffectArray.contains(changed, name)
         ? owners?.ownsAny(source) === true
-        : updatedOwners?.ownsAny(source) === true
-    ) {
-      sources.push(name);
-    }
-  }
+        : updatedOwners?.ownsAny(source) === true;
 
-  return sources;
+      return owned ? Option.some(name) : Option.none<string>();
+    }),
+    EffectArray.getSomes
+  );
 };
 
 const analyze = (
@@ -231,17 +257,23 @@ const analyze = (
 ) => {
   const modules = loadOracleModules(manifest);
   const { compiler, declarationsOf } = modules;
-  const changed = new Set(files.map(slash));
+  const changed = pipe(files, EffectArray.map(slash), EffectArray.dedupe);
 
   const packages = new Map<string, Map<string, string[]>>();
 
   for (const [name, text] of oracles) {
     const file = slash(name);
-    const pkg = workspaces.find((dir) => file.startsWith(`${dir}/test/`));
+
+    const pkg = EffectArray.findFirst(workspaces, (dir) =>
+      file.startsWith(`${dir}/test/`)
+    );
 
     if (
-      pkg === undefined ||
-      ![...changed].some((item) => item.startsWith(`${pkg}/`))
+      Option.isNone(pkg) ||
+      !pipe(
+        changed,
+        EffectArray.some((item) => item.startsWith(`${pkg.value}/`))
+      )
     ) {
       continue;
     }
@@ -252,23 +284,26 @@ const analyze = (
       throw new Error(`${file}: ${result.problem}`);
     }
 
-    const entries = packages.get(pkg) ?? new Map<string, string[]>();
-    entries.set(file, result.entries.map(slash));
-    packages.set(pkg, entries);
+    const entries = packages.get(pkg.value) ?? new Map<string, string[]>();
+    entries.set(file, pipe(result.entries, EffectArray.map(slash)));
+    packages.set(pkg.value, entries);
   }
 
-  return [...packages]
-    .toSorted(([left], [right]) => Order.String(left, right))
-    .flatMap(([pkg, entries]) => {
-      const sources = packageSources(modules, path, root, pkg, entries, changed)
-        .map((file) => file.slice(pkg.length + 1))
-        .toSorted((left, right) => Order.String(left, right));
+  return pipe(
+    [...packages],
+    EffectArray.sortWith(([pkg]) => pkg, Order.String),
+    EffectArray.flatMap(([pkg, entries]) => {
+      const sources = pipe(
+        packageSources(modules, path, root, pkg, entries, changed),
+        EffectArray.map((file) => file.slice(pkg.length + 1)),
+        EffectArray.sortBy(Order.String)
+      );
 
-      if (sources.length === 0) {
+      if (!EffectArray.isReadonlyArrayNonEmpty(sources)) {
         return [];
       }
 
-      const command = [
+      const baseCommand = [
         "run",
         "oracle:gaps",
         "--package",
@@ -276,17 +311,16 @@ const analyze = (
         "--config",
         "vitest.oracle.config.ts",
         "--source",
-        sources.join(","),
+        EffectArray.join(sources, ","),
         "--seed",
         "42",
       ];
 
-      if (daemon) {
-        command.push("--daemon");
-      }
-
-      return [command];
-    });
+      return [
+        daemon ? EffectArray.append(baseCommand, "--daemon") : baseCommand,
+      ];
+    })
+  );
 };
 
 export const gapCommands = Effect.fn("OracleGaps.commands")(
@@ -301,32 +335,44 @@ export const gapCommands = Effect.fn("OracleGaps.commands")(
     const useDaemon = daemon ?? true;
 
     const workspaces = yield* Effect.try({
-      try: () => discoverWorkspaces(root)
-        .flatMap(({kind,dir})=>kind==="tooling"?[]:[dir])
-        .toSorted((left,right)=>right.length-left.length),
+      try: () =>
+        pipe(
+          discoverWorkspaces(root),
+          EffectArray.flatMap(({ kind, dir }) =>
+            kind === "tooling" ? [] : [dir]
+          ),
+          EffectArray.sortWith((dir) => -dir.length, Order.Number)
+        ),
       catch: failure,
     });
 
-    let declarations = oracles;
+    const declarations = yield* Option.match(Option.fromUndefinedOr(oracles), {
+      onSome: Effect.succeed,
+      onNone: () =>
+        Effect.gen(function* loadDeclarations() {
+          const globs = pipe(
+            workspaces,
+            EffectArray.map((dir) => `${dir}/test/**/*.oracle.ts`)
+          );
 
-    if (!declarations) {
-      const globs = workspaces.map(dir=>`${dir}/test/**/*.oracle.ts`);
-      const names =
-        globs.length === 0 ? [] : yield* fs.glob(globs, { root });
+          const names = EffectArray.isReadonlyArrayNonEmpty(globs)
+            ? yield* fs.glob(globs, { root })
+            : [];
 
-      declarations = yield* Effect.forEach(
-        names,
-        (name) => {
-          // Why: readOwns parses the complete TypeScript source of each oracle.
-          const oracleFile = path.resolve(root, name);
+          return yield* Effect.forEach(
+            names,
+            (name) => {
+              // Why: readOwns parses the complete TypeScript source of each oracle.
+              const oracleFile = path.resolve(root, name);
 
-          return fs
-            .readFileString(oracleFile)
-            .pipe(Effect.map((text) => [name, text] as const));
-        },
-        { concurrency: 8 }
-      );
-    }
+              return fs
+                .readFileString(oracleFile)
+                .pipe(Effect.map((text) => [name, text] as const));
+            },
+            { concurrency: 8 }
+          );
+        }),
+    });
 
     const specifier = "@tanstack/oracles/package.json";
 
@@ -344,7 +390,7 @@ export const gapCommands = Effect.fn("OracleGaps.commands")(
       )
     );
 
-    // The oracle compiler and ownership API are synchronous and may throw.
+    // Why: The oracle compiler and ownership API are synchronous and may throw.
     return yield* Effect.try({
       try: () =>
         analyze(
@@ -374,23 +420,23 @@ const main = Effect.fn("OracleGaps.main")(function* main(
   );
 
   if (diff.code !== 0) {
-    return yield* new OracleGapsFailed({
-      message: `Failed to determine changed sources: ${diff.stderr.trim()}`,
+    return yield* OracleGapsFailed.make({
+      message: `Failed to determine changed sources: ${EffectString.trim(diff.stderr)}`,
     });
   }
 
   const commands = yield* gapCommands(
-    diff.stdout.split("\0"),
+    EffectString.split(diff.stdout, "\0"),
     undefined,
     root,
-    !args.includes("--no-daemon")
+    !EffectArray.contains(args, "--no-daemon")
   );
 
   yield* Console.log(
     `oracle:gaps:changed: ${commands.length} affected packages`
   );
 
-  if (commands.length === 0) {
+  if (!EffectArray.isReadonlyArrayNonEmpty(commands)) {
     return yield* Effect.void;
   }
 
@@ -410,11 +456,20 @@ const main = Effect.fn("OracleGaps.main")(function* main(
     { concurrency: "unbounded" }
   );
 
-  const failed = commands.filter((_, index) => codes[index] !== 0);
+  const failed = pipe(
+    commands,
+    EffectArray.filter((_, index) => codes[index] !== 0)
+  );
 
-  if (failed.length > 0) {
-    return yield* new OracleGapsFailed({
-      message: failed.map((command) => `Failed: bun ${command.join(" ")}`).join("\n"),
+  if (EffectArray.isReadonlyArrayNonEmpty(failed)) {
+    return yield* OracleGapsFailed.make({
+      message: pipe(
+        failed,
+        EffectArray.map(
+          (command) => `Failed: bun ${EffectArray.join(command, " ")}`
+        ),
+        EffectArray.join("\n")
+      ),
     });
   }
 

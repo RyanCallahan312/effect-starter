@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import nodePath from "node:path";
 
 import { Effect, FileSystem, Path } from "effect";
 
@@ -10,13 +9,6 @@ import {
   runCheck,
   SkillError,
 } from "./_shared.ts";
-
-const sourceRoot = nodePath.join(repoRoot, "node_modules/effect/src");
-
-const bunDist = nodePath.join(
-  repoRoot,
-  "node_modules/@effect/platform-bun/dist"
-);
 
 const banned = [
   [/\bEither\./gu, "Result"],
@@ -120,6 +112,8 @@ const scanExports = (text: string, symbols: Set<string>) => {
 const verifyApis = Effect.gen(function* verifyApis() {
   const { join, basename } = yield* Path.Path;
   const fs = yield* FileSystem.FileSystem;
+  const sourceRoot = join(repoRoot, "node_modules/effect/src");
+  const bunDist = join(repoRoot, "node_modules/@effect/platform-bun/dist");
   const exportedSymbols = new Map<string, Set<string>>();
 
   const rootModules = (yield* fs.readDirectory(sourceRoot)).filter((file) =>
@@ -196,7 +190,7 @@ const verifyApis = Effect.gen(function* verifyApis() {
   }
 
   if (failures.length > 0) {
-    return yield* new SkillError({
+    return yield* SkillError.make({
       message: `verify-apis: ${failures.length} stale API reference(s)\n${failures.join("\n")}`,
     });
   }

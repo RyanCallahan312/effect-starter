@@ -89,7 +89,7 @@ export const targetFor = Effect.fn("Deployment.targetFor")(function* targetFor(
 ) {
   const stage = yield* Schema.decodeEffect(StageName)(input).pipe(
     Effect.mapError(
-      (cause) => new InvalidStage({ cause: Redacted.make(cause) })
+      (cause) => InvalidStage.make({ cause: Redacted.make(cause) })
     )
   );
 

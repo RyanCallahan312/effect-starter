@@ -71,7 +71,7 @@
       "effect": "4.2.2",
     },
     "quality": {
-      "@rc312/oxlint-rules": "0.4.0",
+      "@rc312/oxlint-rules": "0.5.0",
       "oxc-parser": "0.164.0",
       "oxfmt": "0.84.0",
       "oxlint": "1.99.0",
@@ -381,7 +381,7 @@
 
     "@pnpm/deps.graph-sequencer": ["@pnpm/deps.graph-sequencer@1100.0.1", "", {}, "sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A=="],
 
-    "@rc312/oxlint-rules": ["@rc312/oxlint-rules@0.4.0", "", { "dependencies": { "@oxlint/plugins": "1.97.0" }, "peerDependencies": { "oxlint": ">=1.97.0" } }, "sha512-HGJ4lCdX454sCq2de36x2Xr0DJjj+sDiRfaGpRZxKpsG9nY03p2Muyj/JOIQsyspR8ew03Aka95tb2cWKU8F3w=="],
+    "@rc312/oxlint-rules": ["@rc312/oxlint-rules@0.5.0", "", { "dependencies": { "@oxlint/plugins": "1.97.0" }, "peerDependencies": { "oxlint": ">=1.97.0" } }, "sha512-uuuMBbA2bScVDt+6f+GRZvj3skv06/QkZjRPm3ML3m54l4Hv9GbhfsB7iVKMP4inuDQi8YzZQikC1AHhlFoXCQ=="],
 
     "@rolldown/binding-android-arm-eabi": ["@rolldown/binding-android-arm-eabi@1.2.14", "", { "os": "android", "cpu": "arm" }, "sha512-aWR+XKH9+rW7m5fWq/5360J3mHycrx/o6xZM2DQFdJnTMdyP7/WzxPjhtLbVWdKo2y612/4U1bWqb3HQhiF7vg=="],
 

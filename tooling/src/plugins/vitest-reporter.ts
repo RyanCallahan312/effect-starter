@@ -1,13 +1,13 @@
-import { Schema } from "effect";
-import { isNumber } from "effect/Predicate";
+import { Predicate, Result, Schema } from "effect";
 import type { Reporter, TestCase, TestSuite, Vitest } from "vitest/node";
 
 import { VitestReport } from "#runtime/vitest-report";
 
-const encodeReport = Schema.encodeSync(VitestReport);
+const encodeReport = Schema.encodeResult(VitestReport);
 
 const hasRetry = (retry: TestCase["options"]["retry"]) =>
-  retry !== undefined && (isNumber(retry) ? retry : retry.count) !== 0;
+  retry !== undefined &&
+  (Predicate.isNumber(retry) ? retry : retry.count) !== 0;
 
 const matchesLine = (
   test: TestCase | TestSuite,
@@ -30,12 +30,20 @@ export default class StrictReporter implements Reporter {
   onInit(ctx: Vitest) {
     this.pattern = ctx.getGlobalTestNamePattern();
 
-    if (
-      [ctx.config, ...ctx.projects.map(({ config }) => config)].some(
-        ({ retry }) => hasRetry(retry)
-      )
-    ) {
+    const configs = [ctx.config, ...ctx.projects.map(({ config }) => config)];
+
+    if (configs.some(({ retry }) => hasRetry(retry))) {
       this.reject("StrictReporter requires retry to be disabled");
+    }
+
+    for (const option of [
+      "dangerouslyIgnoreUnhandledErrors",
+      "disableConsoleIntercept",
+      "allowOnly",
+    ] as const) {
+      if (configs.some((config) => config[option])) {
+        this.reject(`StrictReporter requires ${option} to be disabled`);
+      }
     }
   }
 
@@ -78,6 +86,27 @@ export default class StrictReporter implements Reporter {
     );
   }
 
+  // Why: Vitest marks a suite as skipped when a name or line filter excludes
+  // every descendant. Empty suites and selected skips must still fail.
+  private checkSuite(suite: TestSuite) {
+    this.checkRetry(suite);
+    const { mode } = suite.options;
+
+    if (mode === "run") {
+      return;
+    }
+
+    if (mode === "skip") {
+      const tests = [...suite.children.allTests()];
+
+      if (tests.length > 0 && tests.every((test) => this.excluded(test))) {
+        return;
+      }
+    }
+
+    this.reject(`${suite.module.relativeModuleId} ${suite.name} ${mode}`);
+  }
+
   // The JSON reporter alone would discard intercepted console output.
   onUserConsoleLog: NonNullable<Reporter["onUserConsoleLog"]> = (log) => {
     if (log.type === "stdout" && log.content.startsWith("ORACLE_SEED ")) {
@@ -102,13 +131,7 @@ export default class StrictReporter implements Reporter {
     for (const file of modules) {
       for (const suite of [file, ...file.children.allSuites()]) {
         if (suite.type === "suite") {
-          this.checkRetry(suite);
-
-          if (suite.options.mode !== "run") {
-            this.reject(
-              `${file.relativeModuleId} ${suite.name} ${suite.options.mode}`
-            );
-          }
+          this.checkSuite(suite);
         }
 
         for (const error of suite.errors()) {
@@ -148,12 +171,14 @@ export default class StrictReporter implements Reporter {
     }
 
     process.stdout.write(
-      `${encodeReport({
-        reporter: "StrictReporter",
-        success: reason === "passed" && errors.length === 0 && this.valid,
-        numPassedTests,
-        numTotalTests,
-      })}\n`
+      `${Result.getOrThrow(
+        encodeReport({
+          reporter: "StrictReporter",
+          success: reason === "passed" && errors.length === 0 && this.valid,
+          numPassedTests,
+          numTotalTests,
+        })
+      )}\n`
     );
   };
 }

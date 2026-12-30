@@ -11,7 +11,7 @@ const exitCodes = {
 export class CliFailure extends Schema.TaggedError<
   CliFailure,
   { readonly brand: unique symbol }
->("{{packageName}}/CliFailure")("CliFailure", {
+>()("CliFailure", {
   code: Schema.Int,
   message: Schema.String,
   cause: Schema.optionalKey(Schema.Redacted(Schema.Unknown)),
@@ -26,13 +26,13 @@ export class CliFailure extends Schema.TaggedError<
 }
 
 const notFound = (key: typeof Key.Type) =>
-  new CliFailure({
+  CliFailure.make({
     code: exitCodes.missing,
     message: `Item "${key}" was not found.`,
   });
 
 const unavailable = () =>
-  new CliFailure({
+  CliFailure.make({
     code: exitCodes.unavailable,
     message: "The service is unavailable.",
   });
@@ -40,7 +40,7 @@ const unavailable = () =>
 const encodeItem = Schema.encodeEffect(Schema.fromJsonString(Item));
 
 const encodingFailure = (error: Schema.SchemaError) =>
-  new CliFailure({
+  CliFailure.make({
     code: exitCodes.encoding,
     message: "The item could not be encoded.",
     cause: Redacted.make(error),

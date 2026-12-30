@@ -37,7 +37,7 @@ const config = Effect.fn("WorkspaceSync.config")(function* config<A>(
   )(text);
 
   if (!Schema.is(schema)(value)) {
-    return yield* new WorkspaceSyncError({
+    return yield* WorkspaceSyncError.make({
       message: `Invalid configuration: ${file}`,
     });
   }
@@ -57,7 +57,7 @@ const updateTasks = Effect.fn("WorkspaceSync.updateTasks")(
       const task = tasks[name];
 
       if (task === undefined) {
-        return yield* new WorkspaceSyncError({
+        return yield* WorkspaceSyncError.make({
           message: `Missing ${name} in ${file}`,
         });
       }
@@ -84,7 +84,7 @@ export const workspacePlan = Effect.fn("WorkspaceSync.plan")(
     const entries = yield* Effect.try({
       try: () => discoverWorkspaces(".", patterns),
       catch: (cause) =>
-        new WorkspaceSyncError({
+        WorkspaceSyncError.make({
           message: `Workspace discovery failed: ${String(cause)}`,
         }),
     });
@@ -104,7 +104,7 @@ export const workspacePlan = Effect.fn("WorkspaceSync.plan")(
 
     for (const project of projects) {
       if (names.has(project.name)) {
-        return yield* new WorkspaceSyncError({
+        return yield* WorkspaceSyncError.make({
           message: `Duplicate workspace: ${project.name}`,
         });
       }
@@ -158,7 +158,7 @@ export const workspaceSync = Effect.fn("WorkspaceSync.run")(
     const changes = yield* workspacePlan();
 
     if (check && changes.length > 0) {
-      return yield* new WorkspaceSyncError({
+      return yield* WorkspaceSyncError.make({
         message: `Run bun run workspace:sync to update ${changes.map(({ file }) => file).join(", ")}`,
       });
     }

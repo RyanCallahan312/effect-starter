@@ -91,6 +91,74 @@ export const scopedTestDir = Effect.fn("Testing.scopedTestDir")(
   }
 );
 
+const ambientCloudCredentialKeys = [
+  "ALCHEMY_PASSWORD",
+  "ALCHEMY_PROFILE",
+  "ALCHEMY_SECRET_KEY",
+  "ALCHEMY_STAGE",
+  "ALCHEMY_STATE_TOKEN",
+  "AWS_ACCESS_KEY_ID",
+  "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+  "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+  "AWS_DEFAULT_PROFILE",
+  "AWS_PROFILE",
+  "AWS_ROLE_ARN",
+  "AWS_SECRET_ACCESS_KEY",
+  "AWS_SECURITY_TOKEN",
+  "AWS_SESSION_TOKEN",
+  "AWS_WEB_IDENTITY_TOKEN_FILE",
+  "CLOUDFLARE_ACCOUNT_ID",
+  "CLOUDFLARE_API_KEY",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_EMAIL",
+] as const;
+
+const localCloudKeys = [
+  "DATABASE_URL",
+  "S3_ACCESS_KEY_ID",
+  "S3_BUCKET",
+  "S3_ENDPOINT",
+  "S3_SECRET_ACCESS_KEY",
+  "S3_SESSION_TOKEN",
+] as const;
+
+/** Strips ambient cloud credentials and redirects `~/.aws` and `~/.alchemy` lookups to `devNull`. */
+export const sanitizeAmbientCloudEnv = (
+  env: Record<string, string | undefined> = process.env
+): void => {
+  const keysByUpper = new Map<string, string[]>();
+
+  for (const key of Object.keys(env)) {
+    const upper = key.toUpperCase();
+    const bucket = keysByUpper.get(upper) ?? [];
+    bucket.push(key);
+    keysByUpper.set(upper, bucket);
+  }
+
+  const removeKeys = (names: readonly string[]) => {
+    for (const name of names) {
+      for (const existing of keysByUpper.get(name) ?? []) {
+        Reflect.deleteProperty(env, existing);
+      }
+    }
+  };
+
+  removeKeys(ambientCloudCredentialKeys);
+
+  if (env["LOCAL_CLOUD"] !== "1") {
+    removeKeys(localCloudKeys);
+  }
+
+  // Why: Redirecting SDK config/profile files to devNull stops tests from
+  // silently reading developer credentials from ~/.aws or ~/.alchemy without
+  // breaking HOME/USERPROFILE for Bun, Vitest, or TypeScript tooling.
+  env["ALCHEMY_HOME"] = devNull;
+  env["AWS_CONFIG_FILE"] = devNull;
+  env["AWS_EC2_METADATA_DISABLED"] = "true";
+  env["AWS_SDK_LOAD_CONFIG"] = "0";
+  env["AWS_SHARED_CREDENTIALS_FILE"] = devNull;
+};
+
 /** Creates a temporary directory cleaned up automatically when the current Vitest test finishes. */
 export const makeTestDir = (prefix = "effect-starter-test-"): string => {
   const dir = realpathSync(mkdtempSync(nodePath.join(tmpdir(), prefix)));

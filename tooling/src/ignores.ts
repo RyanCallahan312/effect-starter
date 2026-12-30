@@ -1,5 +1,1 @@
-export const projectIgnores = [
-  ".agents/**",
-  ".claude/**",
-  "turbo/generators/templates/**",
-];
+export const projectIgnores = [".claude/**", "turbo/generators/templates/**"];

@@ -28,14 +28,14 @@ const handlers = Api.toLayer(
           : Ref.get(current).pipe(
               Effect.filterOrFail(
                 (item) => item.key === key,
-                () => new Missing({ key })
+                () => Missing.make({ key })
               )
             ),
       SetTitle: (item) =>
         Ref.get(current).pipe(
           Effect.filterOrFail(
             (previous) => previous.key === item.key,
-            () => new Missing({ key: item.key })
+            () => Missing.make({ key: item.key })
           ),
           Effect.andThen(Ref.set(current, item)),
           Effect.as(item)

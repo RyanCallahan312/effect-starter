@@ -1,0 +1,114 @@
+import gateway from "../src/cloudflare/worker.ts";
+
+interface WorkerdTestController {
+  readonly name?: string;
+}
+
+const origin = "https://{{appSlug}}.{{domain}}";
+
+// Why: A real local Durable Object stands at the container boundary in workerd.
+export class LocalServer {
+  private deliveries = 0;
+  private wakes = 0;
+
+  fetch(request: Request) {
+    const { pathname } = new URL(request.url);
+
+    if (pathname === "/health") {
+      if (request.url !== `${origin}/health` || request.method !== "GET") {
+        return new Response(null, { status: 400 });
+      }
+
+      this.wakes += 1;
+
+      return Response.json({ ok: true });
+    }
+
+    this.deliveries += 1;
+
+    return new Response(request.body, {
+      status: 206,
+      headers: {
+        "x-original": request.url,
+        "x-wakes": String(this.wakes),
+        "x-deliveries": String(this.deliveries),
+        "x-verb": request.method,
+        "x-range": request.headers.get("Range") ?? "",
+      },
+    });
+  }
+}
+
+export default {
+  async test(
+    _controller: WorkerdTestController,
+    env: Parameters<typeof gateway.fetch>[1],
+    context: NonNullable<Parameters<typeof gateway.scheduled>[2]>
+  ) {
+    const allowed = new Request(`${origin}/api/data?revision=3`, {
+      method: "POST",
+      headers: { Range: "bytes=10-15" },
+      body: "sample",
+    });
+
+    const reply = await gateway.fetch(allowed, env);
+
+    if (
+      reply.status !== 206 ||
+      reply.headers.get("x-original") !== allowed.url ||
+      reply.headers.get("x-deliveries") !== "1" ||
+      reply.headers.get("x-verb") !== "POST" ||
+      reply.headers.get("x-range") !== "bytes=10-15" ||
+      (await reply.text()) !== "sample"
+    ) {
+      throw new Error("The Worker lost request or response data");
+    }
+
+    const other = await gateway.fetch(
+      new Request("https://staging-{{appSlug}}.{{domain}}/health"),
+      env
+    );
+
+    if (
+      other.status !== 421 ||
+      other.headers.get("cache-control") !== "no-store"
+    ) {
+      throw new Error("A stage crossed its origin boundary");
+    }
+
+    const pending: Promise<unknown>[] = [];
+    gateway.scheduled(
+      {
+        scheduledTime: 0,
+        cron: "* * * * *",
+        noRetry() {
+          throw new Error("Health checks should remain retryable");
+        },
+      },
+      env,
+      {
+        waitUntil(task) {
+          pending.push(task);
+          context.waitUntil(task);
+        },
+      }
+    );
+
+    if (pending.length !== 1) {
+      throw new Error("Expected one wake request");
+    }
+
+    await Promise.all(pending);
+
+    const after = await gateway.fetch(new Request(`${origin}/tick`), env);
+
+    if (
+      after.headers.get("x-wakes") !== "1" ||
+      after.headers.get("x-deliveries") !== "2"
+    ) {
+      throw new Error(
+        "The scheduled wake did not reach the primary instance exactly once"
+      );
+    }
+  },
+};

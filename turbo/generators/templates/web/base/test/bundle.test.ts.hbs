@@ -1,43 +1,125 @@
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import path from "node:path";
-import { pathToFileURL } from "node:url";
-
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
-import { makeTestDir } from "{{testingPackage}}/env";
+import { scopedTestDir } from "{{testingPackage}}/env";
+import { Effect, FileSystem, Path, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect } from "vitest";
 
-it("rejects a server-only package imported through a barrel before writing", () => {
-  const root = makeTestDir("web-bundle-");
-  const server = path.join(root, "node_modules", "server-only");
-  mkdirSync(server, { recursive: true });
-  mkdirSync(path.join(root, "src"));
-  writeFileSync(
-    path.join(server, "index.js"),
-    'export const secret="server-only";'
+const encodeJsonString = Schema.encodeEffect(
+  Schema.fromJsonString(Schema.String)
+);
+
+const runBundle = Effect.fn("WebBundleTest.runBundle")(function* runBundle(
+  root: string,
+  budgets?: string
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+
+  const bundleUrl = yield* path.toFileUrl(
+    path.resolve(import.meta.dirname, "../bundle.ts")
   );
-  writeFileSync(
-    path.join(root, "src/barrel.ts"),
-    'export { secret } from "server-only";'
-  );
-  writeFileSync(
-    path.join(root, "src/main.ts"),
-    'import { secret } from "./barrel"; document.title=secret;'
-  );
-  const url = pathToFileURL(path.resolve(import.meta.dirname, "../bundle.ts"));
-  writeFileSync(
+
+  const args = budgets === undefined ? '""' : `"", ${budgets}`;
+
+  yield* fs.writeFileString(
     path.join(root, "run.ts"),
-    `import {bundle} from "${url.href}"; await bundle(process.cwd(),"");`
+    `import { bundle } from "${bundleUrl.href}"; await bundle(process.cwd(), ${args});`
   );
 
-  const result = spawnSync("bun", ["run", "run.ts"], {
-    cwd: root,
-    encoding: "utf-8",
-  });
+  return yield* Effect.scoped(
+    Effect.gen(function* spawnBundle() {
+      const child = yield* spawner.spawn(
+        ChildProcess.make(process.execPath, ["run", "run.ts"], {
+          cwd: root,
+          stdin: "ignore",
+        })
+      );
 
-  expect(result.error).toBeUndefined();
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("outside approved browser roots");
-  expect(result.stderr).toContain("server-only");
-  expect(existsSync(path.join(root, "dist"))).toBe(false);
+      return yield* Effect.all(
+        {
+          code: child.exitCode,
+          stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          stderr: child.stderr.pipe(Stream.decodeText(), Stream.mkString),
+        },
+        { concurrency: "unbounded" }
+      );
+    })
+  );
 });
+
+it.live(
+  "rejects a server-only package imported through a barrel before writing",
+  () =>
+    Effect.gen(function* rejectServerOnly() {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* scopedTestDir("web-bundle-");
+      const server = path.join(root, "node_modules", "server-only");
+      yield* fs.makeDirectory(server, { recursive: true });
+      yield* fs.makeDirectory(path.join(root, "src"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(server, "index.js"),
+        'export const secret="server-only";'
+      );
+      yield* fs.writeFileString(
+        path.join(root, "src/barrel.ts"),
+        'export { secret } from "server-only";'
+      );
+      yield* fs.writeFileString(
+        path.join(root, "src/main.ts"),
+        'import { secret } from "./barrel"; document.title=secret;'
+      );
+
+      const result = yield* runBundle(root);
+
+      expect(result.code).not.toBe(0);
+      expect(result.stderr).toContain("outside approved browser roots");
+      expect(result.stderr).toContain("server-only");
+      expect(yield* fs.exists(path.join(root, "dist"))).toBe(false);
+    }).pipe(Effect.provide(BunServices.layer))
+);
+
+it.live(
+  "enforces byte-size and inline data:image/ asset budgets before writing",
+  () =>
+    Effect.gen(function* enforceBudgets() {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* scopedTestDir("web-budget-");
+      yield* fs.makeDirectory(path.join(root, "src"), { recursive: true });
+      yield* fs.writeFileString(
+        path.join(root, "index.html"),
+        "<!doctype html><html></html>"
+      );
+      yield* fs.writeFileString(
+        path.join(root, "styles.css"),
+        "body { margin: 0; }"
+      );
+      yield* fs.writeFileString(
+        path.join(root, "src/main.ts"),
+        `document.title = ${yield* encodeJsonString("x".repeat(256))};`
+      );
+
+      const oversizedBundle = yield* runBundle(root, "{ maxBundleBytes: 64 }");
+      expect(oversizedBundle.code).not.toBe(0);
+      expect(oversizedBundle.stderr).toContain("byte-size budget");
+      expect(yield* fs.exists(path.join(root, "dist"))).toBe(false);
+
+      const dataUri = `data:image/png;base64,${"A".repeat(200)}`;
+      yield* fs.writeFileString(
+        path.join(root, "styles.css"),
+        `body { background-image: url("${dataUri}"); }`
+      );
+
+      const oversizedInline = yield* runBundle(
+        root,
+        "{ maxInlineDataImageBytes: 64 }"
+      );
+
+      expect(oversizedInline.code).not.toBe(0);
+      expect(oversizedInline.stderr).toContain("data:image/");
+      expect(yield* fs.exists(path.join(root, "dist"))).toBe(false);
+    }).pipe(Effect.provide(BunServices.layer))
+);

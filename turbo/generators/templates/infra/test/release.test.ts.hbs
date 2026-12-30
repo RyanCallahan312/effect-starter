@@ -1,44 +1,73 @@
 import { layer } from "@effect/vitest";
-import { Effect } from "effect";
+import { ConfigProvider, Effect } from "effect";
 import { Digest } from "effect/crypto";
 import { expect } from "vitest";
 
 import { releaseCommand, ReleaseError } from "../src/deployment/release.ts";
+import type { ReleaseRuntimeOptions } from "../src/deployment/release.ts";
 import { GatewayVerifier } from "../src/deployment/smoke.ts";
 import { CommandError } from "../src/platform/command.ts";
 import { Commands } from "../src/platform/platform.ts";
 
-const alchemy = (verb: string, stage: string) => [
-  "varlock",
-  "run",
-  "--",
-  "bun",
-  "run",
-  "alchemy",
-  verb,
-  "--stage",
-  stage,
-];
+const alchemy = (verb: string, stage: string, yes = false) => {
+  const argv = [
+    "varlock",
+    "run",
+    "--",
+    process.execPath,
+    "run",
+    "alchemy",
+    verb,
+    "--stage",
+    stage,
+  ];
 
-const rehearsal = (failPlan = false) => {
+  if (yes) {
+    argv.push("--yes");
+  }
+
+  return argv;
+};
+
+const defaultRuntime: typeof ReleaseRuntimeOptions.Type = {
+  nonInteractive: true,
+  platform: "linux",
+};
+
+const rehearsal = (
+  failPlan = false,
+  config: Readonly<Record<string, string>> = {},
+  runtimeOptions?: typeof ReleaseRuntimeOptions.Type
+) => {
   const calls: string[][] = [];
   const git: string[][] = [];
   const environments: unknown[] = [];
 
-  const dispatch = (args: readonly string[]) =>
-    releaseCommand(args).pipe(
+  const dispatch = (
+    args: readonly string[],
+    override?: typeof ReleaseRuntimeOptions.Type
+  ) =>
+    releaseCommand(args, override ?? runtimeOptions ?? defaultRuntime).pipe(
+      Effect.provideService(
+        ConfigProvider.ConfigProvider,
+        ConfigProvider.fromUnknown(config)
+      ),
       Effect.provideService(Commands, {
         read: (command, argv) => {
           git.push([command, ...argv]);
 
-          return Effect.succeed(argv.includes("--show-toplevel") ? "/checkout" : "feature");
+          return Effect.succeed(
+            argv.includes("--show-toplevel") ? "/checkout" : "feature"
+          );
         },
         run: (argv, env) => {
           calls.push([...argv]);
           environments.push(env);
 
           return failPlan && argv.includes("plan")
-            ? Effect.fail(new CommandError({ command: "bun", message: "Plan failed" }))
+            ? Effect.fail(
+                CommandError.make({ command: "bun", message: "Plan failed" })
+              )
             : Effect.void;
         },
       }),
@@ -98,18 +127,55 @@ layer(Digest.layerWebCrypto)((test) => {
         ["alchemy", "profile", "list"],
         alchemy("plan", "preview-feature"),
         ["smoke", "staging"],
-        alchemy("destroy", "preview-other"),
+        alchemy("destroy", "preview-other", true),
         ["--cwd", "/checkout", "build"],
         alchemy("plan", "production"),
-        alchemy("deploy", "production"),
+        alchemy("deploy", "production", true),
       ]);
     })
+  );
+
+  test.effect(
+    "omits --yes in interactive TTY mode and resolves Windows Proton Pass CLI path",
+    () =>
+      Effect.gen(function* windowsAndTty() {
+        const { calls, dispatch, environments } = rehearsal(
+          false,
+          {
+            LOCALAPPDATA: "C:\\Users\\demo\\AppData\\Local",
+            PATH: "C:\\Windows\\System32",
+          },
+          { nonInteractive: false, platform: "win32" }
+        );
+
+        yield* dispatch(["deploy", "staging"]);
+        expect(calls).toEqual([
+          ["--cwd", "/checkout", "build"],
+          alchemy("plan", "staging", false),
+          alchemy("deploy", "staging", false),
+        ]);
+        expect(environments).toEqual([
+          undefined,
+          {
+            PASS_CLI_PATH:
+              "C:\\Users\\demo\\AppData\\Local\\Programs\\ProtonPass\\pass-cli.exe",
+            PATH: "C:\\Users\\demo\\AppData\\Local\\Programs\\ProtonPass;C:\\Windows\\System32",
+          },
+          {
+            PASS_CLI_PATH:
+              "C:\\Users\\demo\\AppData\\Local\\Programs\\ProtonPass\\pass-cli.exe",
+            PATH: "C:\\Users\\demo\\AppData\\Local\\Programs\\ProtonPass;C:\\Windows\\System32",
+          },
+        ]);
+      })
   );
 
   test.effect("a failed plan prevents publication", () =>
     Effect.gen(function* stop() {
       const { calls, dispatch } = rehearsal(true);
-      expect(yield* Effect.flip(dispatch(["deploy", "staging"]))).toBeInstanceOf(CommandError);
+      expect(yield* Effect.flip(dispatch(["deploy", "staging"]))).toBeInstanceOf(
+        CommandError
+      );
       expect(calls).toEqual([
         ["--cwd", "/checkout", "build"],
         alchemy("plan", "staging"),

@@ -1,4 +1,4 @@
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
 import { scopedTestDir } from "{{testingPackage}}/env";
 import { checkpoints } from "{{testingPackage}}/sync";
@@ -12,11 +12,11 @@ import {
   FileSystem,
   Layer,
   Path,
+  PlatformError,
   Predicate,
   Schema,
 } from "effect";
 import { SecureRandom } from "effect/crypto";
-import * as PlatformError from "effect/PlatformError";
 import { expect } from "vitest";
 
 import {
@@ -202,7 +202,7 @@ it.live("refuses to adopt an existing artifact directory on id collision", () =>
 
     expect(Predicate.isTagged(conflict, "ArtifactAlreadyExists")).toBe(true);
     expect(conflict).toEqual(
-      new ArtifactAlreadyExists({ id: ArtifactId.make(fixedId) })
+      ArtifactAlreadyExists.make({ id: ArtifactId.make(fixedId) })
     );
     expect(yield* store.readText(first.id)).toBe("first payload");
     expect((yield* store.list()).length).toBe(1);

@@ -7,20 +7,13 @@ const longTitle =
     .repeat(2)
     .trim();
 
-const assertLayout = async (page: Page) => {
-  await page.evaluate(async () => {
-    await document.fonts.ready;
-  });
-  const chart = page.locator(".chart svg:visible").first();
-  await expect(chart).toBeVisible();
-  await expect
-    .poll(
-      async () =>
-        await chart.evaluate((node) => node.getBoundingClientRect().width)
-    )
-    .toBeGreaterThan(0);
+const rawUuidPattern =
+  /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/iu;
 
-  const report = await page.evaluate(() => {
+const rawIsoTimestampPattern = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/u;
+
+const measureTypography = async (page: Page) =>
+  await page.evaluate(() => {
     const root = document.documentElement;
 
     const texts: {
@@ -34,7 +27,7 @@ const assertLayout = async (page: Page) => {
       document.querySelectorAll<SVGTextElement>("svg text")
     );
 
-    for (const node of document.querySelectorAll<Element>("*")) {
+    for (const node of document.querySelectorAll("*")) {
       const style = getComputedStyle(node);
 
       if (node.getClientRects().length === 0 || style.visibility === "hidden") {
@@ -54,7 +47,14 @@ const assertLayout = async (page: Page) => {
       const fontSize = Number(style.fontSize.replace("px", ""));
       const svgText = [...svgTextNodes].find((entry) => entry === node);
 
-      if (svgText !== undefined) {
+      if (svgText === undefined) {
+        texts.push({
+          hasMatrix: true,
+          isSvg: false,
+          renderedPx: fontSize,
+          text: node.textContent?.trim() ?? "",
+        });
+      } else {
         const matrix = svgText.getScreenCTM();
         texts.push({
           hasMatrix: matrix !== null,
@@ -63,57 +63,255 @@ const assertLayout = async (page: Page) => {
             matrix === null ? 0 : fontSize * Math.hypot(matrix.c, matrix.d),
           text: svgText.textContent ?? "",
         });
-      } else {
-        texts.push({
-          hasMatrix: true,
-          isSvg: false,
-          renderedPx: fontSize,
-          text: node.textContent?.trim() ?? "",
-        });
       }
     }
 
     return {
       overflow: root.scrollWidth - root.clientWidth,
       viewportOverflow: root.scrollWidth - window.innerWidth,
+      visibleText: document.body.textContent ?? "",
       texts,
     };
   });
 
-  expect(report.overflow).toBe(0);
-  expect(report.viewportOverflow).toBeLessThanOrEqual(0);
-  expect(report.texts.length).toBeGreaterThan(0);
-  const svgLabels = report.texts
+const measureGridRowParity = async (page: Page) =>
+  await page.evaluate(() => {
+    const mismatches: {
+      readonly top: number;
+      readonly heights: readonly number[];
+    }[] = [];
+
+    const rows = new Map<number, number[]>();
+
+    for (const card of document.querySelectorAll<HTMLElement>(".cards .card")) {
+      const rect = card.getBoundingClientRect();
+
+      if (rect.width === 0 || rect.height === 0) {
+        continue;
+      }
+
+      const key = Math.round(rect.top / 2) * 2;
+      const bucket = rows.get(key) ?? [];
+      bucket.push(Math.round(rect.height));
+      rows.set(key, bucket);
+    }
+
+    for (const [top, heights] of rows) {
+      if (heights.length > 1 && Math.max(...heights) - Math.min(...heights) > 1) {
+        mismatches.push({ top, heights });
+      }
+    }
+
+    return mismatches;
+  });
+
+const measureSvgTextCollisions = async (page: Page) =>
+  await page.evaluate(() => {
+    const collisions: [string, string][] = [];
+
+    for (const svg of document.querySelectorAll<SVGSVGElement>("svg")) {
+      if (svg.getClientRects().length === 0) {
+        continue;
+      }
+
+      const labels = [...svg.querySelectorAll<SVGTextElement>("text")].filter(
+        (node) => node.getClientRects().length > 0
+      );
+
+      for (const [index, first] of labels.entries()) {
+        const a = first.getBoundingClientRect();
+
+        for (const second of labels.slice(index + 1)) {
+          const b = second.getBoundingClientRect();
+
+          if (
+            a.left < b.right &&
+            a.right > b.left &&
+            a.top < b.bottom &&
+            a.bottom > b.top
+          ) {
+            collisions.push([
+              first.textContent?.trim() ?? "",
+              second.textContent?.trim() ?? "",
+            ]);
+          }
+        }
+      }
+    }
+
+    return collisions;
+  });
+
+const measureMarkerCollisions = async (page: Page) =>
+  await page.evaluate(() => {
+    const selectedPin = document.querySelector(".marker.selected .pin-name");
+
+    if (selectedPin === null) {
+      return [];
+    }
+
+    const a = selectedPin.getBoundingClientRect();
+    const collisions: [string, string][] = [];
+
+    for (const dot of document.querySelectorAll(
+      ".marker:not(.selected) .dot"
+    )) {
+      const b = dot.getBoundingClientRect();
+
+      if (
+        a.left < b.right &&
+        a.right > b.left &&
+        a.top < b.bottom &&
+        a.bottom > b.top
+      ) {
+        collisions.push([
+          selectedPin.textContent?.trim() ?? "",
+          dot.parentElement?.getAttribute("aria-label") ?? "",
+        ]);
+      }
+    }
+
+    return collisions;
+  });
+
+const measureNavBadges = async (page: Page) =>
+  await page.evaluate(() => {
+    const allBadge = document.querySelector<HTMLElement>('[data-badge="All"]');
+
+    const pinnedBadge = document.querySelector<HTMLElement>(
+      '[data-badge="Pinned"]'
+    );
+
+    if (
+      allBadge === null ||
+      pinnedBadge === null ||
+      allBadge.getClientRects().length === 0
+    ) {
+      return null;
+    }
+
+    return {
+      all: Number(allBadge.textContent?.trim() ?? ""),
+      pinned: Number(pinnedBadge.textContent?.trim() ?? ""),
+    };
+  });
+
+const assertLayout = async (page: Page) => {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+  });
+  const chart = page.locator(".chart svg:visible").first();
+  await expect(chart).toBeVisible();
+  await expect
+    .poll(
+      async () =>
+        await chart.evaluate((node) => node.getBoundingClientRect().width)
+    )
+    .toBeGreaterThan(0);
+
+  const typography = await measureTypography(page);
+  const rowMismatches = await measureGridRowParity(page);
+
+  const svgCollisions = [
+    ...(await measureSvgTextCollisions(page)),
+    ...(await measureMarkerCollisions(page)),
+  ];
+
+  const badgeCounts = await measureNavBadges(page);
+
+  expect(typography.overflow).toBe(0);
+  expect(typography.viewportOverflow).toBeLessThanOrEqual(0);
+  expect(typography.texts.length).toBeGreaterThan(0);
+  expect(typography.visibleText).not.toMatch(rawUuidPattern);
+  expect(typography.visibleText).not.toMatch(rawIsoTimestampPattern);
+  expect(rowMismatches).toEqual([]);
+  expect(svgCollisions).toEqual([]);
+
+  const svgLabels = typography.texts
     .filter((item) => item.isSvg)
     .map((item) => item.text);
+
   expect(svgLabels).toContain("Pinned");
   expect(svgLabels).toContain("Other");
 
-  for (const item of report.texts) {
+  for (const item of typography.texts) {
     expect(item.hasMatrix).toBe(true);
-    expect(item.renderedPx, `Rendered text too small: ${item.text}`).toBeGreaterThanOrEqual(12);
+    expect(
+      item.renderedPx,
+      `Rendered text too small: ${item.text}`
+    ).toBeGreaterThanOrEqual(12);
   }
+
+  return badgeCounts;
+};
+
+const addAllNotes = async (
+  page: Page,
+  titles: readonly string[],
+  index = 0
+): Promise<void> => {
+  const title = titles[index];
+
+  if (title === undefined) {
+    return;
+  }
+
+  await addNote(page, title);
+  await addAllNotes(page, titles, index + 1);
 };
 
 for (const width of [375, 1440, 2560, 3440]) {
-  test(`keeps a long note and chart labels legible without overflow at ${width}px`, async ({
+  test(`keeps notes, badges, pagination, and SVG labels legible without overflow at ${width}px`, async ({
     page,
     server,
   }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(server.origin);
     await expect(page.getByRole("heading", { name: "Notes" })).toBeVisible();
+
+    // Invariant: Escape closes the editor, restores focus, and clears unsaved draft state.
+    const opener = page.getByRole("button", { name: "New note" });
+    await opener.focus();
+    await opener.click();
+    const dialog = page.getByRole("dialog", { name: "New note" });
+    await expect(dialog).toBeVisible();
+    await dialog.getByRole("textbox", { name: "Title" }).fill("Unsaved draft");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+    await opener.click();
+    await expect(dialog.getByRole("textbox", { name: "Title" })).toHaveValue(
+      ""
+    );
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await expect(dialog).toBeHidden();
+    await expect(opener).toBeFocused();
+
     await addNote(page, longTitle);
     await expect(
       page.locator(".card").filter({ hasText: longTitle })
     ).toContainText(longTitle);
     await assertLayout(page);
-    await addNote(page, "One");
-    await addNote(page, "Two");
-    await addNote(page, "Three");
-    await addNote(page, "Four");
-    await addNote(page, "Five");
+
+    await addAllNotes(page, ["One", "Two", "Three", "Four", "Five", "Six"]);
+
     await expect(page.locator(".card")).toHaveCount(6);
+    const badges = await assertLayout(page);
+
+    if (badges !== null) {
+      expect(badges).toEqual({ all: 7, pinned: 0 });
+    }
+
+    // Invariant: Scale-smoke pagination renders the overflow page cleanly without overflow.
+    await page.getByRole("button", { name: "Next page" }).click();
+    await expect(page.locator(".card")).toHaveCount(1);
+    await expect(page.locator(".card")).toContainText(longTitle);
+    await assertLayout(page);
+
+    // Invariant: Persisted mutations survive a full reload.
+    await page.reload();
+    await expect(page.locator(".card")).toHaveCount(6);
+    await expect(page.locator(".card").first()).toContainText("Six");
     await assertLayout(page);
   });
 }

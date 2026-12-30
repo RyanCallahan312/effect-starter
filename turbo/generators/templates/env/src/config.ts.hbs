@@ -35,7 +35,7 @@ export const loadConfig = Effect.gen(function* readSettings() {
 export class AppConfigService extends Context.Service<
   AppConfigService,
   AppConfig
->()("{{packageName}}/AppConfigService") {
+>()("{{packageName}}/config/AppConfigService") {
   static readonly make = loadConfig;
   static readonly layer = Layer.effect(this, this.make);
 }

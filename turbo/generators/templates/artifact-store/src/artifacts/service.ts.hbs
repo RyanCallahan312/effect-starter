@@ -56,7 +56,7 @@ const decodeUtf8 = (bytes: Uint8Array) =>
   );
 
 const ioError = (operation: typeof ArtifactOperation.Type, cause: unknown) =>
-  new ArtifactIoError({ operation, cause: Redacted.make(cause) });
+  ArtifactIoError.make({ operation, cause: Redacted.make(cause) });
 
 const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -77,14 +77,14 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
     const decoded = Schema.decodeOption(ArtifactId)(input);
 
     if (Option.isNone(decoded)) {
-      return yield* new ArtifactInvalidId({ reason: "invalid_id" });
+      return yield* ArtifactInvalidId.make({ reason: "invalid_id" });
     }
 
     const within = paths.resolveWithin(root, decoded.value);
 
     return yield* Option.match(within, {
       onNone: () =>
-        Effect.fail(new ArtifactInvalidId({ reason: "escapes_root" })),
+        Effect.fail(ArtifactInvalidId.make({ reason: "escapes_root" })),
       onSome: (dir) => Effect.succeed({ id: decoded.value, dir }),
     });
   });
@@ -115,7 +115,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
   ) {
     const raw = yield* fs.readFileString(metadataPath(dir)).pipe(
       Effect.catchReason("PlatformError", "NotFound", () =>
-        Effect.fail(new ArtifactNotFound({ id }))
+        Effect.fail(ArtifactNotFound.make({ id }))
       ),
       Effect.catchTag("PlatformError", (cause) =>
         Effect.fail(ioError(operation, cause))
@@ -125,13 +125,13 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
     const decoded = Schema.decodeOption(ArtifactMetadataJson)(raw);
 
     if (Option.isNone(decoded)) {
-      return yield* new ArtifactCorrupt({ id, reason: "metadata_invalid" });
+      return yield* ArtifactCorrupt.make({ id, reason: "metadata_invalid" });
     }
 
     const metadata = decoded.value;
 
     if (metadata.id !== id) {
-      return yield* new ArtifactCorrupt({ id, reason: "metadata_mismatch" });
+      return yield* ArtifactCorrupt.make({ id, reason: "metadata_mismatch" });
     }
 
     return metadata;
@@ -145,7 +145,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
   ) {
     const bytes = yield* fs.readFile(payloadPath(dir)).pipe(
       Effect.catchReason("PlatformError", "NotFound", () =>
-        Effect.fail(new ArtifactCorrupt({ id, reason: "payload_missing" }))
+        Effect.fail(ArtifactCorrupt.make({ id, reason: "payload_missing" }))
       ),
       Effect.catchTag("PlatformError", (cause) =>
         Effect.fail(ioError(operation, cause))
@@ -153,7 +153,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
     );
 
     if (bytes.byteLength !== metadata.byteLength) {
-      return yield* new ArtifactCorrupt({
+      return yield* ArtifactCorrupt.make({
         id,
         reason: "payload_size_mismatch",
       });
@@ -190,7 +190,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
     yield* Effect.acquireUseRelease(
       fs.makeDirectory(located.dir, { mode: 0o700 }).pipe(
         Effect.catchReason("PlatformError", "AlreadyExists", () =>
-          Effect.fail(new ArtifactAlreadyExists({ id: located.id }))
+          Effect.fail(ArtifactAlreadyExists.make({ id: located.id }))
         ),
         Effect.catchTag("PlatformError", (cause) =>
           Effect.fail(ioError("put", cause))
@@ -255,7 +255,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
     const metadata = yield* readMetadata(located.id, located.dir, "read");
 
     if (Schema.is(BinaryKind)(metadata.kind)) {
-      return yield* new ArtifactKindMismatch({
+      return yield* ArtifactKindMismatch.make({
         id: located.id,
         expected: "text",
         actual: metadata.kind,
@@ -270,7 +270,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
       encoded.length !== bytes.length ||
       !bytes.every((value, index) => value === encoded[index])
     ) {
-      return yield* new ArtifactCorrupt({
+      return yield* ArtifactCorrupt.make({
         id: located.id,
         reason: "text_invalid",
       });
@@ -329,7 +329,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
 
       yield* fs.remove(located.dir, { recursive: true }).pipe(
         Effect.catchReason("PlatformError", "NotFound", () =>
-          Effect.fail(new ArtifactNotFound({ id: located.id }))
+          Effect.fail(ArtifactNotFound.make({ id: located.id }))
         ),
         Effect.catchTag("PlatformError", (cause) =>
           Effect.fail(ioError("delete", cause))
@@ -354,7 +354,7 @@ const make = Effect.fn("ArtifactStore.make")(function* make(dataDir: string) {
 export class ArtifactStore extends Context.Service<
   ArtifactStore,
   Effect.Success<ReturnType<typeof make>>
->()("{{packageName}}/ArtifactStore") {
+>()("{{packageName}}/artifacts/service/ArtifactStore") {
   static readonly make = make;
   static readonly layer = (dataDir: string) =>
     Layer.effect(this, this.make(dataDir));

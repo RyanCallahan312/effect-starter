@@ -142,6 +142,7 @@ const scaffold = Effect.fn("Generator.scaffold")(function* scaffold(
   );
   yield* workspace.tree(template, dir, {
     packageName,
+    clientServiceKey: `${packageName}/Client`,
     name: project.name,
     testingPackage,
     contractsPackage: contractsPackage ?? "",
@@ -326,6 +327,7 @@ const existingContracts = Effect.fn("Generator.existingContracts")(
         `${dir}/src/rpc.ts`,
         yield* workspace.template("rpc-app/contracts/src/index.ts", {
           packageName,
+          clientServiceKey: `${packageName}/rpc/Client`,
         })
       );
     }

@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -8,7 +7,9 @@ import { createInterface } from "node:readline";
 
 import { expect, test as base } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { browserChildEnvironment } from "{{testingPackage}}/child-environment";
 import { Redacted, Schema } from "effect";
+import { SecureRandom } from "effect/crypto";
 
 export { expect } from "@playwright/test";
 
@@ -29,14 +30,15 @@ const serve = async (
     recursive: true,
   });
 
-  const token = randomUUID();
+  const token = SecureRandom.uuidV4Unsafe();
 
   const child = spawn(
-    "bun",
+    process.execPath,
     [path.join(import.meta.dirname, "{{serverEntry}}"), publicDir],
     {
       cwd: temp,
       env: {
+        ...browserChildEnvironment("{{name}}"),
         RPC_TOKEN: token,
         RPC_PORT: "0",
         RPC_PUBLIC_DIR: publicDir,
@@ -64,7 +66,10 @@ const serve = async (
     }
 
     await use(
-      Schema.decodeSync(Server)({ origin: first.value, token: Redacted.make(token) })
+      Schema.decodeSync(Server)({
+        origin: first.value,
+        token: Redacted.make(token),
+      })
     );
   } finally {
     lines.close();
@@ -95,8 +100,10 @@ export const test = base.extend<{ server: typeof Server.Type }>({
       errors.push(`pageerror: ${error.message}`);
     });
     page.on("console", (message) => {
-      if (message.type() === "error") {
-        errors.push(`console: ${message.text()}`);
+      const kind = message.type();
+
+      if (kind === "error" || kind === "warning") {
+        errors.push(`console.${kind}: ${message.text()}`);
       }
     });
     await page.context().route("**/*", async (route) => {

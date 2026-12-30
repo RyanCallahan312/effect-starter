@@ -1,4 +1,4 @@
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
 import { Effect, Redacted, Runtime } from "effect";
 import { expect } from "vitest";
@@ -25,7 +25,7 @@ it.live("rejects failed commands even when they write stdout", () =>
 );
 
 it("preserves the interactive child's exit status without duplicate reporting", () => {
-  const failure = new ScriptFailed({ code: 7 });
+  const failure = ScriptFailed.make({ code: 7 });
   expect(failure[Runtime.errorExitCode]).toBe(7);
   expect(failure[Runtime.errorReported]).toBe(false);
 });

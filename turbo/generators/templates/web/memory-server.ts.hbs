@@ -1,9 +1,9 @@
 import path from "node:path";
 
-import { DateTime } from "effect";
+import { DateTime, Duration } from "effect";
 
 const HOST = "127.0.0.1";
-const WINDOW_MS = 60 * 60_000;
+const WINDOW_MS = Duration.toMillis(Duration.hours(1));
 const approvedAt = DateTime.toEpochMillis(DateTime.nowUnsafe());
 const expiresAt = approvedAt + WINDOW_MS;
 

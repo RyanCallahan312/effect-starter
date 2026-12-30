@@ -12,7 +12,7 @@
     "dev": "turbo watch build",
     "gen": "gen run",
     "lint": "ultracite check --max-warnings 0 && tooling check-suppressions",
-    "fix": "ultracite fix",
+    "fix": "tooling fix",
     "typecheck": "turbo run typecheck",
     "test": "turbo run test:workspace",
     "skill:docs": "tooling skill-docs",
@@ -30,6 +30,10 @@
     "toolchain:sync:check": "tooling toolchain-sync --check",
     "workspace:sync": "tooling workspace-sync",
     "workspace:sync:check": "tooling workspace-sync --check",
+    "check:templates": "tooling check-templates",
+    "typecheck:readme": "tooling typecheck-readme",
+    "lookup-api": "tooling lookup-api",
+    "clean:dist": "tooling clean-dist",
     "test:generators": "turbo run test:generators"
   },
   "devDependencies": {
@@ -63,7 +67,7 @@
       "tsrs": "7.1.0"
     },
     "quality": {
-      "@rc312/oxlint-rules": "0.4.0",
+      "@rc312/oxlint-rules": "0.5.0",
       "oxc-parser": "0.164.0",
       "oxfmt": "0.84.0",
       "oxlint": "1.99.0",

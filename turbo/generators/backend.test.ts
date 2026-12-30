@@ -17,14 +17,14 @@ const installBackend = (repo: Fixture) => {
   rmSync(repo.file("node_modules"));
   copyFileSync(path.join(root, "bun.lock"), repo.file("bun.lock"));
 
-  const cache = spawnSync("bun", ["pm", "cache"], {
+  const cache = spawnSync(process.execPath, ["pm", "cache"], {
     cwd: root,
     encoding: "utf-8",
   });
 
   assert.equal(cache.status, 0, cache.stderr);
 
-  const install = spawnSync("bun", ["install", "--prefer-offline"], {
+  const install = spawnSync(process.execPath, ["install", "--prefer-offline"], {
     cwd: repo.file("."),
     env: { ...repo.env, BUN_INSTALL_CACHE_DIR: cache.stdout.trim() },
     encoding: "utf-8",
@@ -181,7 +181,7 @@ describe("backend generators", () => {
       smoke,
       `
 import assert from "node:assert/strict";
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { Effect, FileSystem, Path } from "effect";
 import { Digest, SecureRandom } from "effect/crypto";
 import { ArtifactStore, Database, DatabaseConfig, stagedTransaction } from "@starter/storage";

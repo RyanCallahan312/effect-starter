@@ -100,10 +100,9 @@ export const PlanIdSchema = Schema.Literals(["free", "team"]);
 
 export type PlanId = typeof PlanIdSchema.Type;
 
-export class Plan extends Schema.Class<
-  Plan,
-  { readonly brand: unique symbol }
->("app/Plan")({
+export class Plan extends Schema.Class<Plan, { readonly brand: unique symbol }>(
+  "app/Plan"
+)({
   id: PlanIdSchema,
   seats: Schema.Int.check(Schema.isGreaterThan(0)),
   exports: Schema.Boolean,
@@ -129,7 +128,7 @@ export const mayExport = (plan: Plan, members: number) =>
 
 When multiple concerns write to one consistency boundary, route every write through **one guarded door** that owns locking, admission, and persistence. Callers pass a domain verb or named transition—never an open `patch(Partial<T>)` or public `save(record)`.
 
-Default to **nested schema field groups** so each group keeps its own refinements intact, and let only the owning slice's transitions rebuild that group. Inside one consistency boundary, compose transitions synchronously under one lock instead of introducing an internal `PubSub` or event bus; events cross *between* boundaries.
+Default to **nested schema field groups** so each group keeps its own refinements intact, and let only the owning slice's transitions rebuild that group. Inside one consistency boundary, compose transitions synchronously under one lock instead of introducing an internal `PubSub` or event bus; events cross _between_ boundaries.
 
 In a multi-file layout, `Seats` and `seatReserved` live in `seating/seats.ts`, `Show` lives in `show/show.ts`, and `Shows` lives in `show/shows.ts`:
 
@@ -154,16 +153,15 @@ export const reserveOne = (seats: Seats) =>
         reserved: seats.reserved + 1,
       });
 
-export class Show extends Schema.Class<
-  Show,
-  { readonly brand: unique symbol }
->("app/Show")({
+export class Show extends Schema.Class<Show, { readonly brand: unique symbol }>(
+  "app/Show"
+)({
   id: Schema.NonEmptyString,
   closed: Schema.Boolean,
   seats: Seats,
 }) {
   withSeats(seats: Seats) {
-    return new Show({ id: this.id, closed: this.closed, seats });
+    return Show.make({ id: this.id, closed: this.closed, seats });
   }
 }
 
@@ -200,7 +198,7 @@ const make = Effect.gen(function* makeShows() {
           const show = yield* store.load(id);
 
           if (show.closed) {
-            return yield* new ShowClosed({ id });
+            return yield* ShowClosed.make({ id });
           }
 
           const next = transition(show);
@@ -228,6 +226,40 @@ export class Shows extends Context.Service<
 ```
 
 When an existing flat persisted schema forces spreading `...Group.fields` onto the root instead of nesting, re-apply any dropped outer `.check(...)` refinements on the root and import the root via `import type` in owner transition modules so value-import cycles cannot break module initialization.
+
+```ts test
+import { it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
+import { expect } from "vitest";
+
+const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+
+class Seats extends Schema.Class<Seats, { readonly brand: unique symbol }>(
+  "app/Seats"
+)({
+  available: Count,
+  reserved: Count,
+}) {}
+
+const reserveOne = (seats: Seats) =>
+  seats.available === 0
+    ? undefined
+    : Seats.make({
+        available: seats.available - 1,
+        reserved: seats.reserved + 1,
+      });
+
+it.effect("rebuilds owned field groups through validated transitions", () =>
+  Effect.sync(() => {
+    const initial = Seats.make({ available: 1, reserved: 0 });
+    const afterFirst = reserveOne(initial);
+    expect(afterFirst).toEqual(Seats.make({ available: 0, reserved: 1 }));
+    expect(
+      afterFirst === undefined ? undefined : reserveOne(afterFirst)
+    ).toBeUndefined();
+  })
+);
+```
 
 ## Ports Point Up and the Thin Root
 

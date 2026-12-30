@@ -1,4 +1,4 @@
-import * as BunServices from "@effect/platform-bun/BunServices";
+import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
 import { scopedTestDir } from "{{testingPackage}}/env";
 import { checkpoints } from "{{testingPackage}}/sync";
@@ -93,7 +93,11 @@ it.effect(
           Schema.Struct({ payload: Schema.String })
         )(raw[0]);
 
-        expect(JSON.parse(stored.payload)).toEqual({
+        expect(
+          yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Json))(
+            stored.payload
+          )
+        ).toEqual({
           id: "item-1",
           title: "Alpha",
           tags: ["one", "two"],
@@ -112,14 +116,15 @@ it.effect(
         expect(missing).toMatchObject({ collection: "items", id: "missing" });
 
         const sentinel = "private-decode-sentinel";
+
+        const badPayload = yield* Schema.encodeEffect(
+          Schema.fromJsonString(Schema.Json)
+        )({ id: "bad", title: 123, tags: [sentinel] });
+
         yield* database.transaction((query) =>
           query(
             "INSERT INTO records (collection, id, payload) VALUES (?, ?, ?)",
-            [
-              "items",
-              "bad",
-              JSON.stringify({ id: "bad", title: 123, tags: [sentinel] }),
-            ]
+            ["items", "bad", badPayload]
           ).pipe(Effect.asVoid)
         );
         const malformed = yield* Effect.flip(items.find("bad"));

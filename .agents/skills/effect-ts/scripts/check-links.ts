@@ -72,7 +72,7 @@ export const checkMarkdownLinks = Effect.fn("Skill.checkMarkdownLinks")(
                 decodeURIComponent(hash).toLowerCase(),
               ] as const,
             catch: () =>
-              new SkillError({
+              SkillError.make({
                 message: `check-links: invalid link encoding\n${diagnostic}`,
               }),
           });
@@ -116,7 +116,7 @@ export const checkMarkdownLinks = Effect.fn("Skill.checkMarkdownLinks")(
     }
 
     if (failures.length > 0) {
-      return yield* new SkillError({
+      return yield* SkillError.make({
         message: `check-links: ${failures.length} broken link(s)\n${failures.join("\n")}`,
       });
     }
@@ -133,16 +133,18 @@ if (import.meta.main) {
 
       if (sources.length > 0) {
         const fs = yield* FileSystem.FileSystem;
-        const documents = [];
 
-        for (const source of sources) {
-          const file = resolve(repoRoot, source);
-          documents.push({
-            source,
-            file,
-            markdown: yield* fs.readFileString(file),
-          });
-        }
+        const documents = yield* Effect.forEach(
+          sources,
+          (source) => {
+            const file = resolve(repoRoot, source);
+
+            return fs
+              .readFileString(file)
+              .pipe(Effect.map((markdown) => ({ source, file, markdown })));
+          },
+          { concurrency: 1 }
+        );
 
         return yield* checkMarkdownLinks(repoRoot, documents);
       }

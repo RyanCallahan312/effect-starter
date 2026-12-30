@@ -54,16 +54,20 @@ export const markdownFiles = Effect.fn("Skill.markdownFiles")(
 
     const fs = yield* FileSystem.FileSystem;
     const entries = yield* fs.readDirectory(root, { recursive: true });
-    const files = [];
 
-    for (const source of Arr.sort(entries, Order.String)) {
-      if (!source.endsWith(".md")) {
-        continue;
-      }
+    const files = yield* Effect.forEach(
+      Arr.sort(entries, Order.String).filter((source) =>
+        source.endsWith(".md")
+      ),
+      (source) => {
+        const file = join(root, source);
 
-      const file = join(root, source);
-      files.push({ source, file, markdown: yield* fs.readFileString(file) });
-    }
+        return fs
+          .readFileString(file)
+          .pipe(Effect.map((markdown) => ({ source, file, markdown })));
+      },
+      { concurrency: 1 }
+    );
 
     return { root, files };
   }

@@ -1,7 +1,14 @@
 #!/usr/bin/env bun
-import nodePath from "node:path";
 
-import { Effect, FileSystem, Option, Path } from "effect";
+import {
+  Clock,
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Schema,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
@@ -12,20 +19,22 @@ import {
   SkillError,
 } from "./_shared.ts";
 
-const examplesCacheRoot = nodePath.join(
-  repoRoot,
-  ".cache",
-  "effect-skill-examples"
-);
-
 const ownerMarkerName = ".effect-skill-examples-owner";
 const ownerMarkerContent = "effect-skill-examples\n";
-const staleRunAgeMs = 24 * 60 * 60 * 1000;
+const staleRunAgeMs = Duration.toMillis(Duration.days(1));
+
+const encodeJsonString = Schema.encodeSync(
+  Schema.fromJsonString(Schema.String)
+);
+
+const encodePrettyJson = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Json, { space: 2 })
+);
 
 const oxlintConfigSource = (configImport: string, root: string) =>
-  `import config from ${JSON.stringify(configImport)};
+  `import config from ${encodeJsonString(configImport)};
 
-const repoRoot = ${JSON.stringify(root)};
+const repoRoot = ${encodeJsonString(root)};
 
 export default {
   ...config,
@@ -52,7 +61,7 @@ const platformImport =
   /\b(?:from\s*|import\s*\(?\s*)["'](?:@effect\/platform-bun(?:\/|["'])|node:|bun["':/])/u;
 
 const invalidExample = (message: string) =>
-  new SkillError({ message: `typecheck-examples: ${message}` });
+  SkillError.make({ message: `typecheck-examples: ${message}` });
 
 const checkExamples = Effect.gen(function* checkExamples() {
   const { join, basename, relative } = yield* Path.Path;
@@ -104,9 +113,9 @@ const checkExamples = Effect.gen(function* checkExamples() {
   ) {
     const entries = yield* fs
       .readDirectoryEntries(root)
-      .pipe(Effect.catch(() => Effect.succeed([])));
+      .pipe(Effect.orElseSucceed(() => []));
 
-    const cutoff = Date.now() - staleRunAgeMs;
+    const cutoff = (yield* Clock.currentTimeMillis) - staleRunAgeMs;
 
     for (const entry of entries) {
       if (entry.type !== "Directory") {
@@ -155,10 +164,11 @@ const checkExamples = Effect.gen(function* checkExamples() {
 
       yield* fs
         .remove(candidate, { recursive: true, force: true })
-        .pipe(Effect.catch(() => Effect.void));
+        .pipe(Effect.ignore);
     }
   });
 
+  const examplesCacheRoot = join(repoRoot, ".cache", "effect-skill-examples");
   yield* fs.makeDirectory(examplesCacheRoot, { recursive: true });
   yield* sweepStaleRuns(examplesCacheRoot);
 
@@ -190,23 +200,39 @@ const checkExamples = Effect.gen(function* checkExamples() {
   const writeTsconfig = (path: string, files: string[], platform: boolean) =>
     fs.writeFileString(
       path,
-      JSON.stringify(
-        {
-          extends: baseConfigPath,
-          compilerOptions: {
-            composite: false,
-            incremental: false,
-            noEmit: true,
-            rootDir: projectDirectory,
-            jsx: "preserve",
-            moduleDetection: "force",
-            types: platform ? ["bun"] : [],
-          },
-          files,
+      encodePrettyJson({
+        extends: baseConfigPath,
+        compilerOptions: {
+          composite: false,
+          incremental: false,
+          noEmit: true,
+          rootDir: projectDirectory,
+          jsx: "preserve",
+          moduleDetection: "force",
+          types: platform ? ["bun"] : [],
+          plugins: [
+            {
+              name: "@effect/language-service",
+              allowedExperimentalApis: ["effect/ui"],
+              barrelImportPackages: ["effect", "@effect/*"],
+              namespaceImportPackages: [],
+              pipeableMinArgCount: 3,
+              diagnosticSeverity: {
+                deterministicKeys: "off",
+                forLoopPushToForEach: "error",
+                mapMapErrorToMapBoth: "error",
+                missedPipeableOpportunity: "error",
+                newSchemaClass: "error",
+                preferBarrelImport: "error",
+                preferEffectNumber: "error",
+                provideMergeAllToArray: "error",
+                unnecessaryArrowBlock: "error",
+              },
+            },
+          ],
         },
-        null,
-        2
-      )
+        files,
+      })
     );
 
   const files = examples.map((example) => example.filename);
@@ -286,7 +312,7 @@ const checkExamples = Effect.gen(function* checkExamples() {
 
     yield* fs.writeFileString(
       vitestConfig,
-      `export default { envDir: false, test: { include: ["test/*.test.{ts,tsx}"], setupFiles: [${JSON.stringify(setupPath)}] } }\n`
+      `export default { envDir: false, test: { include: ["test/*.test.{ts,tsx}"], setupFiles: [${encodeJsonString(setupPath)}] } }\n`
     );
 
     yield* run("strict-vitest", [

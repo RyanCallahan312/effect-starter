@@ -1,26 +1,49 @@
+import { devNull } from "node:os";
+
 import { it } from "@effect/vitest";
 import {
+  Arbitrary,
   ByteSize,
   Cause,
+  Clock,
   Duration,
   Effect,
   Exit,
   Fiber,
   FileSystem,
+  Logger,
   Predicate,
+  Redacted,
   Ref,
+  Schema,
   Scope,
   Stream,
 } from "effect";
-import * as Arbitrary from "effect/Arbitrary";
 import { TestClock } from "effect/testing";
 import { describe, expect } from "vitest";
 
-import { isolatedTestEnv, scopedTestDir } from "#env";
+import { withNonEnumerableSecret } from "#adversarial";
+import { isolatedTestEnv, sanitizeAmbientCloudEnv, scopedTestDir } from "#env";
 import { createLogCapture, scopedLogCapture } from "#logs";
 import { memoryFileSystemLayer } from "#memory-fs";
-import { checkProperty } from "#schema-coverage";
+import { checkCommands, checkProperty } from "#schema-coverage";
 import { checkpoints, HarnessWatchdogError, sleepWitness } from "#sync";
+
+class Increment extends Schema.TaggedClass<
+  Increment,
+  { readonly brand: unique symbol }
+>()("Increment", {
+  delta: Schema.Int.check(Schema.isBetween({ maximum: 5, minimum: 1 })),
+}) {}
+
+class Reset extends Schema.TaggedClass<
+  Reset,
+  { readonly brand: unique symbol }
+>()("Reset", {}) {}
+
+const CounterCommand = Schema.Union([Increment, Reset]).pipe(
+  Schema.toTaggedUnion("_tag")
+);
 
 describe("test support harness", () => {
   const windowsEnv = {
@@ -166,21 +189,70 @@ describe("test support harness", () => {
   );
 
   it.effect(
-    "captures Effect logs and fails on unexpected or missing warnings",
+    "captures Effect logs with bipartite warning matching, awaitEntry, and secret checks",
     () =>
       Effect.gen(function* verifyLogCapture() {
         const logs = createLogCapture();
-        logs.expectWarnings(/degraded mode/gu);
+        logs.expectWarnings(/degraded mode/gu, { count: 2 });
 
         yield* Effect.logWarning("running in degraded mode").pipe(logs.provide);
         yield* Effect.logWarning("still in degraded mode").pipe(logs.provide);
         expect(logs.verify).not.toThrow();
 
+        // Why: Broad pattern must relinquish its match to the narrower pattern.
+        logs.expectWarnings(/degraded/u, /degraded: specific/u);
+        yield* Effect.logWarning("degraded: specific").pipe(logs.provide);
+        yield* Effect.logWarning("degraded: general").pipe(logs.provide);
+        expect(logs.verify).not.toThrow();
+
+        // Why: Single expected pattern must reject two emitted warnings.
+        logs.expectWarnings(/duplicate/u);
+        yield* Effect.logWarning("duplicate one").pipe(logs.provide);
+        yield* Effect.logWarning("duplicate two").pipe(logs.provide);
+        expect(logs.verify).toThrow(/duplicate two/u);
+
+        // Why: Error logs are never excused by expectWarnings.
+        logs.expectWarnings(/surprise/u);
         yield* Effect.logError("surprise warning").pipe(logs.provide);
         expect(logs.verify).toThrow(/surprise warning/u);
 
         logs.expectWarnings(/never emitted/u);
         expect(logs.verify).toThrow(/never emitted/u);
+
+        const waiter = yield* Effect.forkChild(
+          logs.awaitEntry((entry) => entry.text.includes("async-signal"))
+        );
+
+        yield* Effect.logInfo("async-signal ready").pipe(logs.provide);
+        const found = yield* Fiber.join(waiter);
+        expect(found.level).toBe("Info");
+        expect(found.text).toContain("async-signal ready");
+
+        const redactedSecret = "super-redacted-token";
+
+        yield* Effect.logInfo({
+          token: Redacted.make(redactedSecret),
+        }).pipe(logs.provide);
+
+        expect(() => {
+          logs.assertNoSecrets([redactedSecret]);
+        }).not.toThrow();
+
+        const rawSecret = "raw-leaked-secret";
+        const hiddenPayload = withNonEnumerableSecret({}, rawSecret, "hidden");
+        yield* Effect.logInfo(hiddenPayload).pipe(logs.provide);
+        expect(() => {
+          logs.assertNoSecrets([rawSecret]);
+        }).toThrow(/Secret at index 0/u);
+      })
+  );
+
+  it.effect(
+    "shares the suiteChecks registry via Symbol.for on Logger.defaultLogger",
+    () =>
+      Effect.sync(() => {
+        const registryKey = Symbol.for("@starter/testing/suiteChecks");
+        expect(registryKey in Logger.defaultLogger).toBe(true);
       })
   );
 
@@ -336,6 +408,7 @@ describe("test support harness", () => {
           sync.watchdog("waiting", Effect.never, { duration: 0 })
         );
 
+        expect(Schema.is(HarnessWatchdogError)(failure)).toBe(true);
         expect(failure.checkpointsSeen).toEqual(["ready", "work:entered"]);
         expect(failure.openGates).toEqual(["work"]);
         expect(failure.label).toBe("waiting");
@@ -414,28 +487,180 @@ describe("test support harness", () => {
       }).pipe(Effect.provide(memoryFileSystemLayer))
   );
 
+  it.effect(
+    "sanitizeAmbientCloudEnv strips ambient cloud credentials and shields ~/.aws and ~/.alchemy",
+    () =>
+      Effect.sync(() => {
+        const env: Record<string, string | undefined> = Object.fromEntries([
+          ["ALCHEMY_PASSWORD", "secret"],
+          ["AWS_ACCESS_KEY_ID", "AKIA..."],
+          ["AWS_PROFILE", "prod"],
+          ["CLOUDFLARE_API_TOKEN", "cf-secret"],
+          ["DATABASE_URL", "postgres://remote.example.com/db"],
+          ["PATH", "/usr/bin"],
+          ["S3_BUCKET", "prod-bucket"],
+        ]);
+
+        sanitizeAmbientCloudEnv(env);
+
+        expect(env["AWS_ACCESS_KEY_ID"]).toBeUndefined();
+        expect(env["AWS_PROFILE"]).toBeUndefined();
+        expect(env["ALCHEMY_PASSWORD"]).toBeUndefined();
+        expect(env["CLOUDFLARE_API_TOKEN"]).toBeUndefined();
+        expect(env["DATABASE_URL"]).toBeUndefined();
+        expect(env["S3_BUCKET"]).toBeUndefined();
+        expect(env["PATH"]).toBe("/usr/bin");
+        expect(env["AWS_CONFIG_FILE"]).toBe(devNull);
+        expect(env["AWS_SHARED_CREDENTIALS_FILE"]).toBe(devNull);
+        expect(env["AWS_EC2_METADATA_DISABLED"]).toBe("true");
+        expect(env["AWS_SDK_LOAD_CONFIG"]).toBe("0");
+        expect(env["ALCHEMY_HOME"]).toBe(devNull);
+
+        const localCloudEnv: Record<string, string | undefined> =
+          Object.fromEntries([
+            ["AWS_SECRET_ACCESS_KEY", "ambient-aws"],
+            ["DATABASE_URL", "postgres://127.0.0.1:5432/test"],
+            ["LOCAL_CLOUD", "1"],
+            ["S3_ENDPOINT", "http://127.0.0.1:9000"],
+          ]);
+
+        sanitizeAmbientCloudEnv(localCloudEnv);
+        expect(localCloudEnv["AWS_SECRET_ACCESS_KEY"]).toBeUndefined();
+        expect(localCloudEnv["DATABASE_URL"]).toBe(
+          "postgres://127.0.0.1:5432/test"
+        );
+        expect(localCloudEnv["S3_ENDPOINT"]).toBe("http://127.0.0.1:9000");
+        expect(localCloudEnv["ALCHEMY_HOME"]).toBe(devNull);
+      })
+  );
+
   it.effect("bounds missing sleep registrations with a live watchdog", () =>
     Effect.gen(function* verifyMissingSleep() {
       const sleeps = yield* sleepWitness();
       const failure = yield* Effect.flip(sleeps.awaitArmed("1 second", 0));
-      expect(failure).toBeInstanceOf(HarnessWatchdogError);
+      expect(Schema.is(HarnessWatchdogError)(failure)).toBe(true);
       expect(failure.label).toBe("sleep:1000ms");
       expect(failure.state).toMatch(/^virtualNow=/u);
     })
   );
 
-  it.effect("reports the failing property input and a reproducible seed", () =>
-    Effect.gen(function* verifyProperty() {
-      const input = Arbitrary.Constant("sentinel");
-      yield* checkProperty(input, () => Effect.void, { seed: 1, runs: 2 });
+  it.effect(
+    "checkProperty shrinks defects, isolates per-attempt scopes, and resets freshTestClock",
+    () =>
+      Effect.gen(function* verifyProperty() {
+        const input = Arbitrary.Constant("sentinel");
+        yield* checkProperty(input, () => Effect.void, { seed: 1, runs: 2 });
 
-      const failed = yield* Effect.exit(
-        checkProperty(input, () => Effect.fail("invalid"), { seed: 42 })
-      );
+        const failed = yield* Effect.exit(
+          checkProperty(input, () => Effect.fail("invalid"), { seed: 42 })
+        );
 
-      expect(Exit.isFailure(failed)).toBe(true);
-      expect(String(failed)).toContain("shrunkInput: 'sentinel'");
-      expect(String(failed)).toContain("seed: 42, replay:");
-    })
+        expect(Exit.isFailure(failed)).toBe(true);
+        expect(String(failed)).toContain("shrunkInput: 'sentinel'");
+        expect(String(failed)).toContain("seed: 42, replay:");
+
+        // Why: Converting non-interrupt defects into failures lets Arbitrary shrink them.
+        const shrunkDefect = yield* Effect.exit(
+          checkProperty(
+            Arbitrary.schema(
+              Schema.Int.check(Schema.isBetween({ maximum: 100, minimum: 0 }))
+            ),
+            (value) =>
+              Effect.sync(() => {
+                expect(value).toBeLessThan(7);
+              }),
+            { runs: 50, seed: 11 }
+          )
+        );
+
+        expect(Exit.isFailure(shrunkDefect)).toBe(true);
+        expect(String(shrunkDefect)).toContain("shrunkInput: 7");
+
+        // Why: freshTestClock gives every attempt a clean clock starting at 0,
+        // and each attempt closes its own Scope before the next attempt begins.
+        const openScopes = yield* Ref.make(0);
+
+        yield* checkProperty(
+          Arbitrary.schema(
+            Schema.Int.check(Schema.isBetween({ maximum: 10, minimum: 1 }))
+          ),
+          () =>
+            Effect.gen(function* attempt() {
+              expect(yield* Ref.get(openScopes)).toBe(0);
+              expect(yield* Clock.currentTimeMillis).toBe(0);
+
+              yield* Effect.acquireRelease(
+                Ref.update(openScopes, (count) => count + 1),
+                () => Ref.update(openScopes, (count) => count - 1)
+              );
+
+              yield* TestClock.adjust("10 seconds");
+              expect(yield* Clock.currentTimeMillis).toBe(10_000);
+            }),
+          { freshTestClock: true, runs: 5, seed: 7 }
+        );
+
+        expect(yield* Ref.get(openScopes)).toBe(0);
+      })
+  );
+
+  it.effect(
+    "checkCommands verifies stateful models and reports failing step prefixes",
+    () =>
+      Effect.gen(function* verifyCommands() {
+        yield* checkCommands(
+          CounterCommand,
+          {
+            execute: (system, action, expected) =>
+              Effect.gen(function* runCommand() {
+                yield* CounterCommand.match(action, {
+                  Increment: ({ delta }) =>
+                    Ref.update(system, (value) => value + delta),
+                  Reset: () => Ref.set(system, 0),
+                });
+
+                expect(yield* Ref.get(system)).toBe(expected);
+              }),
+            initial: () => 0,
+            setup: Ref.make(0),
+            transition: (model, action) =>
+              CounterCommand.match(action, {
+                Increment: ({ delta }) => model + delta,
+                Reset: () => 0,
+              }),
+          },
+          { maxLength: 8, runs: 15, seed: 19 }
+        );
+
+        const broken = yield* Effect.exit(
+          checkCommands(
+            CounterCommand,
+            {
+              execute: (system, action, expected) =>
+                Effect.gen(function* runBroken() {
+                  yield* CounterCommand.match(action, {
+                    Increment: ({ delta }) =>
+                      Ref.update(system, (value) => value + delta),
+                    Reset: () => Ref.set(system, 1),
+                  });
+
+                  expect(yield* Ref.get(system)).toBe(expected);
+                }),
+              initial: () => 0,
+              setup: Ref.make(0),
+              transition: (model, action) =>
+                CounterCommand.match(action, {
+                  Increment: ({ delta }) => model + delta,
+                  Reset: () => 0,
+                }),
+            },
+            { maxLength: 6, minLength: 1, runs: 25, seed: 23 }
+          )
+        );
+
+        expect(Exit.isFailure(broken)).toBe(true);
+        expect(String(broken)).toContain("Failed at step");
+        expect(String(broken)).toContain("Command prefix:");
+      })
   );
 });

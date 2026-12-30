@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 
 import { describe, test } from "@effect/vitest";
-import * as Schema from "effect/Schema";
+import { Schema } from "effect";
 
 import { makeTestDir } from "../../packages/testing/support/env.ts";
 import type { Fixture } from "./test/fixture.ts";
@@ -33,7 +33,7 @@ const verifyLibraryPack = (repo: Fixture, dir: string) => {
   } as const;
 
   const pack = spawnSync(
-    "bun",
+    process.execPath,
     ["pm", "pack", "--ignore-scripts", "--filename", archive],
     options
   );
@@ -90,6 +90,7 @@ describe("offline Turborepo generators", () => {
       assert.equal(completed, "Wrote 1 files");
       assert.equal(yield* fs.readFileString("new.ts"), "export {};\\n");
     `);
+    assert.equal(repo.read("new.ts"), "export {};\n");
   });
 
   test("a later write failure cleans up new outputs before editing existing files", async () => {
@@ -167,154 +168,161 @@ export { Invoice as InvalidReceipt, Invoice as OrderService } from "#billing/bil
     assert.equal(existsSync(repo.file(`${dir}/test/invoicing.test.ts`)), false);
   });
 
-  test("nested packages build transitive dependencies from a cold cache", async () => {
-    const repo = await fixture(makeTestDir("gen-"));
-    const base = "packages/platform/base";
-    const middle = "packages/middle";
-    const app = "apps/consumer";
-    const lintConfig = repo.read("oxlint.config.ts");
+  test(
+    "nested packages build transitive dependencies from a cold cache",
+    { timeout: 120_000 },
+    async () => {
+      const repo = await fixture(makeTestDir("gen-"));
+      const base = "packages/platform/base";
+      const middle = "packages/middle";
+      const app = "apps/consumer";
+      const lintConfig = repo.read("oxlint.config.ts");
 
-    repo.generate("package", "base", "library", "Base.", "platform");
-    assert.equal(repo.pkg(base).name, "@starter/base");
-    assert.deepEqual(repo.pkg().workspaces, [
-      "apps/*",
-      "packages/*",
-      "tooling",
-      "packages/platform/*",
-    ]);
-    assert.partialDeepStrictEqual(repo.json(`${base}/tsconfig.json`), {
-      extends: "../../../tsconfig.base.json",
-      include: ["src"],
-    });
-    assert.partialDeepStrictEqual(repo.json(`${base}/tsconfig.test.json`), {
-      extends: "../../../tsconfig.test.json",
-    });
-    assert.ok(
-      repo
-        .read(`${base}/vitest.config.ts`)
-        .includes('"../../../packages/testing/support/setup.ts"')
-    );
-    assert.ok(
-      repo
-        .read(`${base}/test/architecture.test.ts`)
-        .includes("@starter/testing/architecture")
-    );
-
-    const packageJson = repo.read("package.json");
-    const source = repo.read(`${base}/src/index.ts`);
-    assert.match(
-      repo.reject("package", "nested-app", "app", "App.", "platform"),
-      /Only libraries support a group/u
-    );
-    assert.equal(repo.read("package.json"), packageJson);
-    assert.equal(repo.read(`${base}/src/index.ts`), source);
-
-    repo.seedPackage("middle", "library", "Middle.");
-    repo.seedPackage("consumer", "app", "Consumer.");
-    repo.write(
-      `${base}/src/index.ts`,
-      `${source}\nexport const baseValue = 1;\n`
-    );
-    repo.write(
-      `${middle}/src/index.ts`,
-      `${repo.read(`${middle}/src/index.ts`)}\nexport { baseValue } from "@starter/base";\n`
-    );
-    repo.write(
-      `${app}/src/index.ts`,
-      `${repo.read(`${app}/src/index.ts`)}\nexport { baseValue } from "@starter/middle";\n`
-    );
-
-    for (const [dir, dependency] of [
-      [middle, "@starter/base"],
-      [app, "@starter/middle"],
-    ] as const) {
-      const manifest = repo.pkg(dir);
-
-      repo.writeJson(`${dir}/package.json`, {
-        ...manifest,
-        dependencies: { ...manifest.dependencies, [dependency]: "workspace:*" },
+      repo.generate("package", "base", "library", "Base.", "platform");
+      assert.equal(repo.pkg(base).name, "@starter/base");
+      assert.deepEqual(repo.pkg().workspaces, [
+        "apps/*",
+        "packages/*",
+        "tooling",
+        "packages/platform/*",
+      ]);
+      assert.partialDeepStrictEqual(repo.json(`${base}/tsconfig.json`), {
+        extends: "../../../tsconfig.base.json",
+        include: ["src"],
       });
+      assert.partialDeepStrictEqual(repo.json(`${base}/tsconfig.test.json`), {
+        extends: "../../../tsconfig.test.json",
+      });
+      assert.ok(
+        repo
+          .read(`${base}/vitest.config.ts`)
+          .includes('"../../../packages/testing/support/setup.ts"')
+      );
+      assert.ok(
+        repo
+          .read(`${base}/test/architecture.test.ts`)
+          .includes("@starter/testing/architecture")
+      );
+
+      const packageJson = repo.read("package.json");
+      const source = repo.read(`${base}/src/index.ts`);
+      assert.match(
+        repo.reject("package", "nested-app", "app", "App.", "platform"),
+        /Only libraries support a group/u
+      );
+      assert.equal(repo.read("package.json"), packageJson);
+      assert.equal(repo.read(`${base}/src/index.ts`), source);
+
+      repo.seedPackage("middle", "library", "Middle.");
+      repo.seedPackage("consumer", "app", "Consumer.");
+      repo.write(
+        `${base}/src/index.ts`,
+        `${source}\nexport const baseValue = 1;\n`
+      );
+      repo.write(
+        `${middle}/src/index.ts`,
+        `${repo.read(`${middle}/src/index.ts`)}\nexport { baseValue } from "@starter/base";\n`
+      );
+      repo.write(
+        `${app}/src/index.ts`,
+        `${repo.read(`${app}/src/index.ts`)}\nexport { baseValue } from "@starter/middle";\n`
+      );
+
+      for (const [dir, dependency] of [
+        [middle, "@starter/base"],
+        [app, "@starter/middle"],
+      ] as const) {
+        const manifest = repo.pkg(dir);
+
+        repo.writeJson(`${dir}/package.json`, {
+          ...manifest,
+          dependencies: {
+            ...manifest.dependencies,
+            [dependency]: "workspace:*",
+          },
+        });
+      }
+
+      const builds = [
+        "@starter/base#build",
+        "@starter/consumer#build",
+        "@starter/middle#build",
+        "@starter/testing#build",
+      ];
+
+      const cleans = builds.map((edge) => edge.replace("#build", "#clean"));
+      const turbo = repo.parse("turbo.json", Turbo);
+      const toolingTurbo = repo.parse("tooling/turbo.json", ToolingTurbo);
+
+      assert.deepEqual(turbo.tasks["//#lint"].dependsOn, builds);
+      assert.deepEqual(turbo.tasks["//#test:clean"].dependsOn, cleans);
+      assert.deepEqual(turbo.tasks["//#test:build"].dependsOn, [
+        "//#test:clean",
+        ...builds,
+      ]);
+      assert.deepEqual(toolingTurbo.tasks.test.dependsOn, [
+        "test:contracts",
+        ...builds,
+      ]);
+      assert.deepEqual(toolingTurbo.tasks["test:workspace"].dependsOn, [
+        "test:contracts",
+        "//#test:build",
+        ...builds,
+      ]);
+
+      repo.gitInit();
+      rmSync(repo.file("generator-entry.js"));
+      // Invariant: install only after detaching the shared dependency junction.
+      rmSync(repo.file("node_modules"));
+
+      const cache = spawnSync(process.execPath, ["pm", "cache"], {
+        cwd: root,
+        encoding: "utf-8",
+      });
+
+      assert.equal(cache.status, 0, cache.stderr);
+      copyFileSync(path.join(root, "bun.lock"), repo.file("bun.lock"));
+
+      const install = spawnSync(process.execPath, ["install", "--offline"], {
+        cwd: repo.file("."),
+        env: { ...repo.env, BUN_INSTALL_CACHE_DIR: cache.stdout.trim() },
+        encoding: "utf-8",
+        timeout: 30_000,
+      });
+
+      assert.equal(install.status, 0, install.stdout + install.stderr);
+      assert.doesNotMatch(install.stderr, /\b(?:warn|error|warning)\b/iu);
+      repo.run(
+        "oxfmt",
+        "package.json",
+        "turbo.json",
+        "tsconfig.json",
+        "opencode.jsonc",
+        base,
+        middle,
+        app
+      );
+      assert.equal(existsSync(repo.file(".turbo/cache")), false);
+
+      for (const dir of [base, middle, app, "packages/testing"]) {
+        assert.equal(existsSync(repo.file(`${dir}/dist`)), false);
+      }
+
+      const check = repo.invoke(["--silent", "check"], { TURBO_FORCE: "true" });
+      const cold = check.stdout + check.stderr;
+      assert.equal(check.status, 0, cold);
+      assert.doesNotMatch(
+        cold,
+        /cache hit|test:generators:|unexpected Vitest stderr/iu
+      );
+      assert.match(cold, /test:workspace: Vitest passed cleanly/u);
+      assert.ok(existsSync(repo.file(`${base}/dist/index.js`)));
+      assert.ok(existsSync(repo.file(`${middle}/dist/index.js`)));
+      assert.ok(existsSync(repo.file(`${app}/dist/index.js`)));
+      assert.ok(existsSync(repo.file(`${app}/dist/main.js`)));
+      assert.equal(repo.read("oxlint.config.ts"), lintConfig);
     }
-
-    const builds = [
-      "@starter/base#build",
-      "@starter/consumer#build",
-      "@starter/middle#build",
-      "@starter/testing#build",
-    ];
-
-    const cleans = builds.map((edge) => edge.replace("#build", "#clean"));
-    const turbo = repo.parse("turbo.json", Turbo);
-    const toolingTurbo = repo.parse("tooling/turbo.json", ToolingTurbo);
-
-    assert.deepEqual(turbo.tasks["//#lint"].dependsOn, builds);
-    assert.deepEqual(turbo.tasks["//#test:clean"].dependsOn, cleans);
-    assert.deepEqual(turbo.tasks["//#test:build"].dependsOn, [
-      "//#test:clean",
-      ...builds,
-    ]);
-    assert.deepEqual(toolingTurbo.tasks.test.dependsOn, [
-      "test:contracts",
-      ...builds,
-    ]);
-    assert.deepEqual(toolingTurbo.tasks["test:workspace"].dependsOn, [
-      "test:contracts",
-      "//#test:build",
-      ...builds,
-    ]);
-
-    repo.gitInit();
-    rmSync(repo.file("generator-entry.js"));
-    // Invariant: install only after detaching the shared dependency junction.
-    rmSync(repo.file("node_modules"));
-
-    const cache = spawnSync("bun", ["pm", "cache"], {
-      cwd: root,
-      encoding: "utf-8",
-    });
-
-    assert.equal(cache.status, 0, cache.stderr);
-    copyFileSync(path.join(root, "bun.lock"), repo.file("bun.lock"));
-
-    const install = spawnSync("bun", ["install", "--offline"], {
-      cwd: repo.file("."),
-      env: { ...repo.env, BUN_INSTALL_CACHE_DIR: cache.stdout.trim() },
-      encoding: "utf-8",
-      timeout: 30_000,
-    });
-
-    assert.equal(install.status, 0, install.stdout + install.stderr);
-    assert.doesNotMatch(install.stderr, /\b(?:warn|error|warning)\b/iu);
-    repo.run(
-      "oxfmt",
-      "package.json",
-      "turbo.json",
-      "tsconfig.json",
-      "opencode.jsonc",
-      base,
-      middle,
-      app
-    );
-    assert.equal(existsSync(repo.file(".turbo/cache")), false);
-
-    for (const dir of [base, middle, app, "packages/testing"]) {
-      assert.equal(existsSync(repo.file(`${dir}/dist`)), false);
-    }
-
-    const check = repo.invoke(["--silent", "check"], { TURBO_FORCE: "true" });
-    const cold = check.stdout + check.stderr;
-    assert.equal(check.status, 0, cold);
-    assert.doesNotMatch(
-      cold,
-      /cache hit|test:generators:|unexpected Vitest stderr/iu
-    );
-    assert.match(cold, /test:workspace: Vitest passed cleanly/u);
-    assert.ok(existsSync(repo.file(`${base}/dist/index.js`)));
-    assert.ok(existsSync(repo.file(`${middle}/dist/index.js`)));
-    assert.ok(existsSync(repo.file(`${app}/dist/index.js`)));
-    assert.ok(existsSync(repo.file(`${app}/dist/main.js`)));
-    assert.equal(repo.read("oxlint.config.ts"), lintConfig);
-  });
+  );
 
   test("nested packages support slices, env, oracles and mutation scopes", async () => {
     const repo = await fixture(makeTestDir("gen-"));

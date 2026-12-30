@@ -1,7 +1,16 @@
 import { Html } from "effect/ui/html";
 
 import { subscriptions } from "#browser";
-import { isDrawer, Model, Msg, Persist, Select, Sync } from "#model";
+import {
+  filterForRoute,
+  isDrawer,
+  Model,
+  Msg,
+  Persist,
+  routeForFilter,
+  Select,
+  Sync,
+} from "#model";
 import { shell } from "#shell";
 
 const synchronize = (model: typeof Model.Type) =>
@@ -37,7 +46,22 @@ export const App = Html.component({
 
       return $.evolve({ layout }).run(Select.make({ layout }));
     },
-    Filter: ($, { filter }) => $.evolve({ filter, overlay: "none" }),
+    Filter: ($, { filter }) =>
+      $.evolve({
+        filter,
+        route: routeForFilter(filter, 1),
+        overlay: "none",
+      }),
+    Navigate: ($, { route }) =>
+      $.evolve({
+        route,
+        filter: filterForRoute(route),
+        overlay: "none",
+      }),
+    Page: ($, { page }) =>
+      $.evolve({
+        route: routeForFilter($.model.filter, page),
+      }),
     Edit: ($, { notes }) => {
       const m = $.model;
 
@@ -54,6 +78,7 @@ export const App = Html.component({
         overlay: "none",
         title: "",
         filter: "All",
+        route: routeForFilter("All", 1),
         error: "",
       }).run(Persist.make({ board }));
 

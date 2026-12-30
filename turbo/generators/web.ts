@@ -205,6 +205,7 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
         ? { effect: "catalog:effect", [contracts]: "workspace:*" }
         : { effect: "catalog:effect" },
       devDependencies: {
+        "@effect/platform-bun": "catalog:effect",
         "@effect/vitest": "catalog:testing",
         "@playwright/test": e2e ? "catalog:testing" : undefined,
         [testingPackage]: "workspace:*",
@@ -214,11 +215,19 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
       },
     })
   );
+
+  const effectUiPlugin = [
+    {
+      name: "@effect/language-service",
+      allowedExperimentalApis: ["effect/ui"],
+    },
+  ];
+
   yield* workspace.add(
     `${dir}/tsconfig.json`,
     json({
       extends: `${rootDir}/tsconfig.base.json`,
-      compilerOptions: { lib: browserLib },
+      compilerOptions: { lib: browserLib, plugins: effectUiPlugin },
       include: ["src"],
     })
   );
@@ -226,7 +235,7 @@ export const web = Effect.fn("Generator.web")(function* web(input: string) {
     `${dir}/tsconfig.test.json`,
     json({
       extends: `${rootDir}/tsconfig.test.json`,
-      compilerOptions: { lib: browserLib },
+      compilerOptions: { lib: browserLib, plugins: effectUiPlugin },
       include: ["src", "test", "vitest.config.ts", "bundle.ts"],
     })
   );

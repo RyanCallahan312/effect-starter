@@ -2,9 +2,10 @@ import { spawnSync } from "node:child_process";
 import path from "node:path";
 
 import type { PlopTypes } from "@turbo/gen";
-import * as Schema from "effect/Schema";
+import { Schema } from "effect";
 
 const readAnswer = Schema.decodeUnknownSync(Schema.optional(Schema.String));
+const encodeJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
 const readWorkspace = Schema.decodeUnknownSync(
   Schema.Struct({
@@ -72,7 +73,7 @@ export default function configure(plop: PlopTypes.NodePlopAPI) {
             {
               cwd: repoRoot,
               encoding: "utf-8",
-              input: JSON.stringify(Object.fromEntries(fields)),
+              input: encodeJson(Object.fromEntries(fields)),
             }
           );
 

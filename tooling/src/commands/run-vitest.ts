@@ -1,6 +1,15 @@
 #!/usr/bin/env bun
 import { BunServices } from "@effect/platform-bun";
-import { Console, Effect, Option, Path, Runtime, Schema, Stdio } from "effect";
+import {
+  Config,
+  Console,
+  Effect,
+  Option,
+  Path,
+  Runtime,
+  Schema,
+  Stdio,
+} from "effect";
 import { ChildProcess } from "effect/process";
 
 import { childOutput } from "#runtime/child-output";
@@ -92,6 +101,8 @@ const forbiddenFlags = new Set([
   "reporter",
   "reporters",
   "retry",
+  "run",
+  "passWithNoTests",
   "standalone",
   "tags",
   "tagsFilter",
@@ -125,7 +136,7 @@ export const runVitest = Effect.fn("Vitest.run")(function* runVitest(
   const unsupported = args.find(forbiddenFlag);
 
   if (unsupported !== undefined) {
-    return yield* new VitestFailed({
+    return yield* VitestFailed.make({
       message: `Remove ${unsupported}: the test script requires StrictReporter and a single run. Use bun run vitest directly for watch or custom reporters.`,
     });
   }
@@ -134,6 +145,16 @@ export const runVitest = Effect.fn("Vitest.run")(function* runVitest(
 
   const cwd = root === undefined ? undefined : yield* path.fromFileUrl(root);
 
+  // Why: Vitest clears the entire module cache on lockfile changes. Parallel
+  // Turbo tasks and junctioned generated workspaces must not share a cache.
+  const cache = yield* Config.String("VITEST_FS_MODULE_CACHE_PATH").pipe(
+    Config.withDefault(
+      root === undefined
+        ? ".cache/strict-vitest"
+        : ".cache/strict-vitest-contracts"
+    )
+  );
+
   const result = yield* childOutput(
     ChildProcess.make(
       process.execPath,
@@ -141,18 +162,17 @@ export const runVitest = Effect.fn("Vitest.run")(function* runVitest(
         "run",
         "vitest",
         "run",
-        "--allowOnly=false",
         "--reporter",
         path.join(import.meta.dirname, "../plugins/vitest-reporter.ts"),
         ...args,
       ],
+      // Why: CI defaults allowOnly to false without masking an explicit config override.
       {
         cwd,
-        // Why: generated workspaces share node_modules through a junction but
-        // have different lockfiles. A shared Vitest cache can be cleared mid-run.
         env: {
-          VITEST_FS_MODULE_CACHE_PATH: ".cache/vitest",
+          VITEST_FS_MODULE_CACHE_PATH: cache,
           ...env,
+          CI: "true",
           NO_COLOR: "1",
         },
         extendEnv: true,
@@ -180,7 +200,7 @@ export const runVitest = Effect.fn("Vitest.run")(function* runVitest(
   const errors = validateVitest(result.code, report, result.stderr);
 
   if (errors.length > 0) {
-    return yield* new VitestFailed({
+    return yield* VitestFailed.make({
       message: [...errors, report, result.stderr].filter(Boolean).join("\n"),
     });
   }
@@ -198,12 +218,9 @@ export const runVitestCli = Effect.fn("Vitest.cli")(
 
     return yield* runVitest([...prefixArgs, ...(yield* stdio.args)], env, root);
   },
-  (effect) =>
-    effect.pipe(
-      Effect.tapErrorTag("VitestFailed", (failure) =>
-        Console.error(failure.message)
-      )
-    )
+  Effect.tapErrorTag("VitestFailed", (failure) =>
+    Console.error(failure.message)
+  )
 );
 
 if (import.meta.main) {

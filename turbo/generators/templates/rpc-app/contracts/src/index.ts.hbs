@@ -42,7 +42,7 @@ const make = RpcClient.make(Api);
 export class Client extends Context.Service<
   Client,
   Effect.Success<typeof make>
->()("{{packageName}}/Client") {
+>()("{{clientServiceKey}}") {
   static readonly make = make;
   static readonly layer = Layer.effect(this, this.make);
 }

@@ -7,8 +7,8 @@ import { describe, test } from "@effect/vitest";
 import { makeTestDir } from "../../packages/testing/support/env.ts";
 import {
   fixture,
-  root,
   mutationOutputs,
+  root,
   strykerServer,
 } from "./test/fixture.ts";
 
@@ -122,7 +122,7 @@ describe("offline Turborepo generators", () => {
     assert.equal(repo.read("mcp.json"), identical);
   });
 
-  test("mutation scaffolds @systemfsoftware/stryker-js, mutant-cafe, MCP, and Bun patches", async () => {
+  test("mutation scaffolds Stryker Effect defaults, Effect Schema ignorer, mutant-cafe, MCP, and Bun patches", async () => {
     const repo = await fixture(makeTestDir("gen-"));
     repo.write(".gitignore", "cache/\r\n");
     repo.generate("mutation", "87");
@@ -132,8 +132,16 @@ describe("offline Turborepo generators", () => {
       "@systemfsoftware/stryker-js": "23.3.0",
       "@systemfsoftware/stryker-js-typescript-checker": "10.0.4",
       "@systemfsoftware/stryker-js-vitest-runner": "10.2.0",
+      "@systemfsoftware/stryker-ignorer-effect-schema-declarations": "0.3.5",
       "mutant-cafe": "0.3.1",
     };
+
+    const patchedPackages = new Set([
+      "@systemfsoftware/stryker-js",
+      "@systemfsoftware/stryker-js-typescript-checker",
+      "@systemfsoftware/stryker-js-vitest-runner",
+      "mutant-cafe",
+    ]);
 
     const expectedPatches: Record<string, string> = {};
 
@@ -145,15 +153,17 @@ describe("offline Turborepo generators", () => {
       );
       assert.equal(pkg.catalogs?.["testing"]?.[name], version);
 
-      const key = `${name}@${version}`;
-      const patch = `patches/${key.replace("/", "%2F")}.patch`;
-      expectedPatches[key] = patch;
-      const template = `turbo/generators/templates/mutation/${patch}`;
-      assert.deepEqual(
-        readFileSync(repo.file(patch)),
-        readFileSync(path.join(root, template)),
-        patch
-      );
+      if (patchedPackages.has(name)) {
+        const key = `${name}@${version}`;
+        const patch = `patches/${key.replace("/", "%2F")}.patch`;
+        expectedPatches[key] = patch;
+        const template = `turbo/generators/templates/mutation/${patch}`;
+        assert.deepEqual(
+          readFileSync(repo.file(patch)),
+          readFileSync(path.join(root, template)),
+          patch
+        );
+      }
     }
 
     assert.deepEqual(pkg.patchedDependencies, expectedPatches);
@@ -177,10 +187,17 @@ describe("offline Turborepo generators", () => {
     const config = repo.read("stryker.config.ts");
 
     for (const token of [
+      "@systemfsoftware/stryker-js/config",
+      "@systemfsoftware/stryker-js-vitest-runner",
+      "@systemfsoftware/stryker-js-typescript-checker",
+      "@systemfsoftware/stryker-ignorer-effect-schema-declarations",
+      'mutantSetPolicy: "default"',
+      "progressStreamFile:",
       "break: 87",
       "low: 87",
       "Math.max(95, 87)",
       "tooling/mutation/vitest.config.ts",
+      'from "effect"',
     ]) {
       assert.ok(config.includes(token), token);
     }
@@ -189,9 +206,18 @@ describe("offline Turborepo generators", () => {
       const cli = repo.read(`tooling/mutation/${name}.ts`);
       assert.ok(cli.includes("../src/runtime/node-runtime.ts"));
       assert.ok(cli.includes("./scopes.ts"));
+      assert.ok(cli.includes('from "effect"'), name);
+      assert.ok(cli.includes('from "effect/process"'), name);
     }
 
-    assert.ok(existsSync(repo.file("tooling/mutation/scopes.ts")));
+    const strykerScript = repo.read("tooling/mutation/stryker.ts");
+    assert.ok(strykerScript.includes("strykerEnv"));
+
+    const scopesScript = repo.read("tooling/mutation/scopes.ts");
+    assert.ok(scopesScript.includes("isDeclarationOnlyPackage"));
+    assert.ok(scopesScript.includes("strykerEnv"));
+    assert.ok(scopesScript.includes("@systemfsoftware/stryker-js"));
+
     assert.ok(
       existsSync(
         repo.file(".agents/skills/testing/references/oracles-and-mutation.md")
@@ -214,6 +240,15 @@ describe("offline Turborepo generators", () => {
       "cache/\r\n/reports/\r\n/mutants.out*\r\n/.stryker-tmp/\r\n"
     );
 
+    repo.clean(
+      "package.json",
+      "AGENTS.md",
+      "mcp.json",
+      "stryker.config.ts",
+      "tooling/mutation"
+    );
+    repo.verifyTooling();
+
     const contractTests = repo.run(
       "--silent",
       "--cwd",
@@ -224,7 +259,7 @@ describe("offline Turborepo generators", () => {
       "tooling/mutation/run.test.ts"
     );
 
-    assert.match(contractTests, /"numPassedTests":11\b/u);
+    assert.match(contractTests, /"numPassedTests":12\b/u);
   });
 
   test("mutation merges existing mcp.json servers and patchedDependencies", async () => {

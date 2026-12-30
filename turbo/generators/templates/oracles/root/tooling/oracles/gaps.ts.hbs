@@ -1,14 +1,17 @@
-import nodePath from "node:path";
-
 import { BunServices } from "@effect/platform-bun";
 import {
+  Array as EffectArray,
   Config,
   Effect,
+  FileSystem,
   Layer,
+  Option,
   Path,
+  pipe,
   Redacted,
   Runtime,
   Schema,
+  String as EffectString,
 } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
@@ -40,24 +43,40 @@ const resolveManifest = (manifest: string) =>
   Effect.try({
     try: () => import.meta.resolve(manifest),
     catch: (cause) =>
-      new OracleResolutionFailed({ manifest, cause: Redacted.make(cause) }),
+      OracleResolutionFailed.make({ manifest, cause: Redacted.make(cause) }),
   });
+
+const configBasename = (value: string) =>
+  pipe(
+    EffectString.split(value.replaceAll("\\", "/"), "/"),
+    EffectArray.last,
+    Option.getOrElse(() => "")
+  );
 
 export const gapArgs = (args: readonly string[]) => {
-  const oracleConfig = args.some((arg, index) => {
-    const value = arg.startsWith("--config=")
-      ? arg.slice("--config=".length)
-      : arg;
+  const oracleConfig = pipe(
+    args,
+    EffectArray.some((arg, index) => {
+      const value = arg.startsWith("--config=")
+        ? arg.slice("--config=".length)
+        : arg;
 
-    return (
-      (arg.startsWith("--config=") || args[index - 1] === "--config") &&
-      nodePath.win32.basename(value) === "vitest.oracle.config.ts"
-    );
-  });
+      return (
+        (arg.startsWith("--config=") || args[index - 1] === "--config") &&
+        configBasename(value) === "vitest.oracle.config.ts"
+      );
+    })
+  );
 
-  return oracleConfig &&
-    !args.some((arg) => arg === "--tsconfig" || arg.startsWith("--tsconfig="))
-    ? [...args, "--tsconfig", "tsconfig.test.json"]
+  const hasTsconfig = pipe(
+    args,
+    EffectArray.some(
+      (arg) => arg === "--tsconfig" || arg.startsWith("--tsconfig=")
+    )
+  );
+
+  return oracleConfig && !hasTsconfig
+    ? EffectArray.appendAll(args, ["--tsconfig", "tsconfig.test.json"])
     : args;
 };
 
@@ -66,6 +85,7 @@ const main = Effect.fn("Oracle.main")(function* main(
   input: readonly string[]
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
   const manifest = yield* resolveManifest("@tanstack/oracles/package.json");
@@ -78,20 +98,33 @@ const main = Effect.fn("Oracle.main")(function* main(
   const env = nodeChildEnv();
   const args = command === "oracle-gaps" ? gapArgs(input) : input;
 
-  // oracle-gaps resolves Vite from each linked workspace. Bun's isolated
+  // Why: oracle-gaps resolves Vite from each linked workspace. Bun's isolated
   // linker exposes it beside Vitest instead, in Vitest's dependency directory.
   if (command === "oracle-gaps") {
     const vitest = yield* resolveManifest("vitest/package.json");
-
     const modules = yield* path.fromFileUrl(new URL("../", vitest));
 
-    const existing = yield* Config.String("NODE_PATH").pipe(
-      Config.withDefault("")
+    const existing = yield* Config.option(Config.String("NODE_PATH")).pipe(
+      Effect.map(Option.filter(EffectString.isNonEmpty))
     );
 
-    env["NODE_PATH"] = [modules, existing]
-      .filter(Boolean)
-      .join(nodePath.delimiter);
+    const delimiter = path.sep === "\\" ? ";" : ":";
+
+    env["NODE_PATH"] = pipe(
+      [Option.some(modules), existing],
+      EffectArray.getSomes,
+      EffectArray.join(delimiter)
+    );
+
+    const oracleTemp = path.resolve(
+      import.meta.dirname,
+      "../../.cache/oracles-tmp"
+    );
+
+    yield* fs.makeDirectory(oracleTemp, { recursive: true });
+    env["TMPDIR"] = oracleTemp;
+    env["TEMP"] = oracleTemp;
+    env["TMP"] = oracleTemp;
   }
 
   const child = ChildProcess.make(node, [cli, ...args], {
@@ -105,7 +138,7 @@ const main = Effect.fn("Oracle.main")(function* main(
   const code = yield* spawner.exitCode(child);
 
   if (code !== 0) {
-    return yield* new OracleFailed({ command, code });
+    return yield* OracleFailed.make({ command, code });
   }
 
   return yield* Effect.void;

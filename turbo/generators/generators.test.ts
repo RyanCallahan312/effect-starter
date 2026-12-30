@@ -41,7 +41,7 @@ test("fixture value", () => expect(value).toBe(${index}));
             );
 
             const { stdout, stderr } = yield* runChecked(
-              "bun",
+              process.execPath,
               ["run", "strict-vitest", "isolated.test.ts"],
               {
                 cwd: repo.file("."),
@@ -52,7 +52,8 @@ test("fixture value", () => expect(value).toBe(${index}));
             assert.equal(stderr, "");
             assert.match(stdout, /"numPassedTests":1/u);
             assert.ok(
-              (yield* fs.readDirectory(repo.file(".cache/vitest"))).length > 0
+              (yield* fs.readDirectory(repo.file(".cache/strict-vitest")))
+                .length > 0
             );
           }),
         { concurrency: 2, discard: true }
