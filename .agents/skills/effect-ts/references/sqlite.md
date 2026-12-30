@@ -64,7 +64,7 @@ export const initializeSqlite = Effect.fn("Sqlite.initialize")(
 - `PRAGMA journal_mode = WAL` is persistent for the database file. WAL lets separate connections read a committed snapshot while one writer works and usually improves write throughput, but it creates `-wal` and `-shm` sidecar files, requires a local filesystem with working shared memory, and depends on checkpointing. Long-lived read transactions hold a snapshot and can make the WAL grow; keep transactions short. In-memory databases do not use WAL. Check that the statement result reports `wal` before relying on WAL behavior.
 - `PRAGMA synchronous = NORMAL` is per connection. With WAL it avoids an fsync on every commit while keeping the database consistent after an application crash; after an operating-system crash or power loss the most recent committed transactions can be lost. Use `FULL` when a committed write must survive power loss, and set the level on every connection.
 
-`Migrator.make` records applied migrations in `effect_sql_migrations`, makes migration ids unique, and runs pending migrations in a transaction. Treat migration files as immutable once applied, run migrations before serving requests, and avoid running `PRAGMA foreign_keys` from inside a migration.
+`Migrator.make` records applied migrations in `effect_sql_migrations`, makes migration ids unique, and runs pending migrations in a transaction. Treat migration files as immutable once applied, run migrations before serving requests, and avoid running `PRAGMA foreign_keys` from inside a migration. When adding a new migration, test upgrading a database whose earlier migration is already recorded in `effect_sql_migrations` (not only fresh databases), and assert that startup/migration failures preserve the underlying driver diagnostic inside their redacted cause.
 
 ## Schema-backed JSON repository
 
@@ -382,7 +382,7 @@ Keep this path private until verification. Reclaim incomplete staging directorie
 1. Run `verifySqlite` on the backup over a fresh connection. Require `PRAGMA integrity_check` to return exactly `ok` and `PRAGMA foreign_key_check` to return no rows; a non-`ok` result or any violation fails the backup.
 2. Check the migration history table reaches the expected latest id and name, and run a representative read query against the restored snapshot.
 3. Restore the backup into a fresh disposable temporary path, for example a scoped temporary directory from the platform `FileSystem` service, rather than over the live database. Use a fresh restored path so no stale `-wal` or `-shm` sidecars from an older file remain. Open the restored copy with a fresh runtime layer selected by `#sqlite`, run `verifySqlite`, run pending migrations or assert none are pending, and run the representative read and schema check. Remove the temporary directory with its scope when finished, including sidecar files.
-4. Record the verification result and restore time. A backup is not verified merely because the file exists or has a plausible size.
+4. Record the verification result and restore time. A backup is not verified merely because the file exists or has a plausible size. In tests, prove verification targets the backup file rather than the live database (for example, corrupt or diverge only one of the two files after `VACUUM INTO`), and test transaction-level (`COMMIT`) SQL failure mapping as well as statement failures.
 
 ```ts test
 import { it } from "@effect/vitest";

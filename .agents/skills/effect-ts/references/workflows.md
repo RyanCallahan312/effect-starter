@@ -1,6 +1,6 @@
 # Durable Workflows
 
-Read this only for work that must survive suspension or process restart. Use public `effect/workflow` (never beta unstable subpaths).
+Read this only for work that must survive suspension or process restart. Import from `effect/workflow` (unstable APIs are permitted by config).
 
 ## Minimal 4.2.2 Pattern & In-Memory Proof
 

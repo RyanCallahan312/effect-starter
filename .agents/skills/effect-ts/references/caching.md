@@ -6,7 +6,7 @@ Use `Cache` instead of a `Map` plus timestamp, prune loop, and in-flight map whe
 
 Concurrent `Cache.get` calls for one missing key share a lookup while its pending entry remains in the cache. At capacity, least-recently-used (LRU) eviction can remove an in-flight entry. Use separate single-flight coordination if duplicate work must be impossible.
 
-Construct the cache once in its owning Layer or Scope: a per-call cache has no useful hits. Use `Cache.invalidate`, `Cache.refresh`, and `Cache.has` for explicit staleness. Use `Effect.cached` or `Effect.cachedWithTTL` for one unkeyed value.
+Construct the cache once in its owning Layer or Scope: a per-call cache has no useful hits. Capture upstream dependency services inside the service's `make` factory (never resolve them from ambient `R` inside the `Cache` lookup); otherwise a caller overriding ambient context on a cache miss runs against the wrong provider and poisons the shared cache for subsequent callers. Use `Cache.invalidate`, `Cache.refresh`, and `Cache.has` for explicit staleness. Use `Effect.cached` or `Effect.cachedWithTTL` for one unkeyed value.
 
 ```ts
 import { Cache, Context, Duration, Effect, Exit, Layer, Schema } from "effect";

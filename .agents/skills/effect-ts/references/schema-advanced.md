@@ -50,7 +50,7 @@ const isEditorRole = Schema.is(RoleSchema.pick(["editor", "admin"]));
 export const canEdit = (m: Membership) => isEditorRole(m.role);
 ```
 
-A `Schema.Class` unifies schema, nominal type, validated construction (`User.make(...)`), `Equal`, and optional pure domain methods. Branding prevents plain objects from silently satisfying a class type, and constructing a new instance on updates (`User.make({ id: user.id, name })`) keeps invariants checked on every transition. Always construct `Schema.Class`, `Schema.TaggedClass`, and `Schema.TaggedError` values with `.make(...)` rather than `new MyClass(...)` (`newSchemaClass: "error"`). Pass a checked `Schema.Struct(...).check(...)` to `Schema.Class` for cross-field invariants.
+A `Schema.Class` unifies schema, nominal type, validated construction (`User.make(...)`), `Equal`, and optional pure domain methods. Branding prevents plain objects from silently satisfying a class type, and constructing a new instance on updates (`User.make({ id: user.id, name })`) keeps invariants checked on every transition. Always construct `Schema.Class`, `Schema.TaggedClass`, and `Schema.TaggedError` values with `.make(...)` rather than `new MyClass(...)` (`newSchemaClass: "error"`). Because `.make(...)` throws a synchronous defect on constraint violations (such as arithmetic overflowing `Schema.Finite`), check untrusted inputs and computed numbers before `.make(...)` or use `.makeEffect(...)` and map failures into a typed domain error. Pass a checked `Schema.Struct(...).check(...)` to `Schema.Class` for cross-field invariants.
 
 Escape hatches: use `Schema.Struct(...)` for anonymous shapes, tool inputs, and shared field fragments; use `Schema.Opaque` when a plain object needs nominal identity without class behavior.
 

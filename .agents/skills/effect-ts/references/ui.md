@@ -80,7 +80,7 @@ Resolve a real container in the DOM-enabled browser entry. Launch the mount laye
 
 **One writer per external fact.** Only `HtmlSubscription.onConnectivity` drives `online`. Handle the offline-to-online edge in `Online` and issue one pending-sync command there. `Tick` updates time only; sampling connectivity there can consume the edge. Feed a mounted test `offline → edit → Tick → Online(true) → Online(true)` and count exactly one sync through a fake layer.
 
-**Stale refreshes & loopback offline.** When an async refresh can race with local editing, track a `generation` counter incremented on each local edit and discard refresh responses whose captured generation no longer matches. When `HtmlSubscription.onConnectivity` emits `online: false`, check whether the configured endpoint is loopback (`localhost` / `127.0.0.1`) before locking out local editing — remote sync respects offline, while loopback stays usable.
+**Stale refreshes, command status & loopback offline.** When an async refresh can race with local editing, track a `generation` counter incremented on each local edit and discard refresh responses whose captured generation no longer matches (including replies arriving while a confirmation dialog is open). Drive persistence success notices from the command's completion message rather than optimistically before the write finishes—or clear them on failure—so a failed write never displays contradictory success and error banners, and ensure every recoverable RPC/storage failure resolves to a typed UI failure message that resets busy/disabled controls. When `HtmlSubscription.onConnectivity` emits `online: false`, check whether the configured endpoint is loopback (`localhost` / `127.0.0.1`) before locking out local editing — remote sync respects offline, while loopback stays usable.
 
 **Mounted testing quick reference (`effect/ui/html/testing` + `effect/ui/testing`).**
 
@@ -88,6 +88,7 @@ Resolve a real container in the DOM-enabled browser entry. Launch the mount laye
 - Locators: `HtmlLocator.role("button", { name })`, `HtmlLocator.label(text)`, `HtmlLocator.text(text)`
 - Actions & assertions: `play.click(loc)`, `play.fill(loc, value)`, `play.press(key)`, `play.expect(loc).toHaveAttribute(name, val)`, `play.expect(loc).toHaveValue(val)`, `play.expect(loc).toBeVisible()`, `play.expect(loc).toBeFocused()`, `play.expect(loc).toBeEnabled()`, `play.expect(loc).toBeDisabled()`
 - Global browser/window events (e.g. `online`/`offline`, `keydown`): merge `TestGlobalEvents.layer` next to `TestHost.layer()`, fire with `yield* TestGlobalEvents.fire("window", "offline")`, then `yield* TestHost.settle`.
+- Verify persistence by remounting with the same storage or decoding the full persisted payload (not substring checks), and exercise the production transport/command wiring on reload and error paths rather than only bypassing it with stub commands.
 
 ## Kit chooser
 

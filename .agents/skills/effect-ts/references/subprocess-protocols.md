@@ -207,8 +207,9 @@ Test a repeated ID followed by a valid second reply, a terminal notification buf
 ## Rules
 
 - Consume `handle.stdout` once. A second reader steals chunks or lines and breaks request correlation. Drain `handle.stderr` concurrently or configure it as inherited/ignored so a full pipe cannot stall the child.
+- Decode wire bytes with strict UTF-8 (`TextDecoder("utf-8", { fatal: true })`, including the final flush) rather than non-fatal replacement decoding (`Stream.decodeText()` defaults to non-fatal), and frame strictly on `\n` (allowing `\r\n`): treat any nonempty unterminated trailing buffer at EOF as a malformed/truncated reply rather than completing a pending caller. Test invalid UTF-8 bytes, a split multibyte character, an unterminated EOF frame, and a failed stdout read.
 - Register the one-shot `Deferred` before writing the request, and remove it on every exit path with `Effect.acquireUseRelease`. Bound in-flight work with a `Semaphore` around the request, never inside reply dispatch.
-- Treat unknown and duplicate reply ids as terminal protocol noise: ignore them or report them, but never await, acquire, or release a permit for them.
+- Treat unknown and duplicate reply ids as terminal protocol noise: ignore them or report them, but never await, acquire, or release a permit for them (verify under cap `1` that noise replies never release a permit early).
 - End inbound queues with `Queue.end` (or fail them with `Queue.fail`) after the producer stops, and drain with `Stream.fromQueue` before failing pending callers or closing the supervisor.
 - Producer completion does not imply consumer completion. A closed pipe, child exit, or ended stream only closes the source; buffered values and consumer fibers still need to finish or be interrupted by their owning Scope.
 - Own the handle, queues, reader, writer, and dispatcher with the service's Layer/Scope. `Layer.effect` supplies the Scope for `forkScoped`; do not create a nested `Effect.scoped` that closes the child while the service is still live.
