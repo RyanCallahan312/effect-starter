@@ -2,9 +2,15 @@
 
 Contents: [Contract and adapters](#contract-and-adapters) · [Readiness and disconnect cleanup](#readiness-and-disconnect-cleanup) · [Ephemeral-port proof](#ephemeral-port-proof)
 
+## 4.2.2 RPC/HTTP Quick Signatures
+
+- Contracts: `Rpc.make(tag, { payload?, success?, error?, stream? })`, `RpcGroup.make(...rpcs)` -> `.toLayer(handlers)`, `RpcTest.makeClient(group)`.
+- Server: `RpcServer.toHttpEffect(group)`, `RpcServer.toHttpEffectWebsocket(group)`, `HttpRouter.use`, `HttpRouter.serve`, `BunHttpServer.layer({ hostname: "127.0.0.1", port: 0 })`, `HttpServer.HttpServer` (read bound port from `server.address`, never hardcode a port).
+- Client: `RpcClient.make(group)`, `RpcClient.layerProtocolHttp({ url })`, `RpcClient.layerProtocolSocket()`, `Socket.layerWebSocket(url)` + `Socket.layerWebSocketConstructorGlobal`, `RpcSerialization.layerNdjson` / `RpcSerialization.layerJson`.
+
 ## Contract and adapters
 
-Own schemas, the group and type helpers in a browser-safe contracts package. Only the server supplies handlers. Clients share the group and framing, not a dependency on the app. The single fence shows the three pieces together.
+Own schemas, `RpcGroup`, and `Payload`/`Success` helpers in a browser-safe contracts package; only the server supplies handlers. Build `RpcServer.toHttpEffect` and `RpcServer.toHttpEffectWebsocket` **once** in the router layer scope. Keep the client scope open through stream consumption; apply [host/origin/auth checks](./http.md) to both paths before exposing beyond tests.
 
 ```ts
 import { BunHttpServer } from "@effect/platform-bun";
@@ -21,9 +27,7 @@ import { Socket } from "effect/socket";
 
 class Missing extends Schema.TaggedError<
   Missing,
-  {
-    readonly brand: unique symbol;
-  }
+  { readonly brand: unique symbol }
 >()("Missing", { id: Schema.String }) {}
 
 export const Catalog = RpcGroup.make(
@@ -45,11 +49,11 @@ export type Payload<K extends Method> = Rpc.PayloadConstructor<
 
 export type Success<K extends Method> = Rpc.Success<Rpc.ExtractTag<Methods, K>>;
 
-const known = Schema.is(Schema.Literal("a"));
-
 const handlers = Catalog.toLayer({
   Lookup: ({ id }) =>
-    known(id) ? Effect.succeed("Atlas") : Effect.fail(Missing.make({ id })),
+    Schema.is(Schema.Literal("a"))(id)
+      ? Effect.succeed("Atlas")
+      : Effect.fail(Missing.make({ id })),
   Revisions: () => Stream.make(1, 2),
 });
 
@@ -80,29 +84,13 @@ export const websocket = (url: string) =>
       RpcSerialization.layerNdjson,
     ])
   );
-
-export const sample = Effect.fn("Catalog.sample")(function* sample(
-  input: Payload<"Lookup">
-) {
-  const client = yield* RpcClient.make(Catalog);
-  const title: Success<"Lookup"> = yield* client.Lookup(input);
-  const revisions = yield* Stream.runCollect(client.Revisions());
-
-  return { title, revisions };
-}, Effect.scoped);
 ```
-
-`Payload` describes constructor input, not encoded bytes. `Success` is the decoded result; for a streaming procedure it is the **stream**, not one item. Keep the client scope open through consumption. Provide `http` with the full HTTP `/rpc` URL or `websocket` with the WS `/rpc/ws` URL around `sample`. For repeated calls capture one client in a service layer as in the [CLI](./cli.md).
-
-Build both outer server effects **once** in the router layer scope. They fork servers and return request effects. Route those effects in the request scope. Before exposing the fixture beyond tests, apply [host, origin and auth checks](./http.md) to both paths, including before upgrade. Preserve `Accept` through proxies.
 
 ## Readiness and disconnect cleanup
 
-**Acquire → replay → ready → bind.** Complete storage initialization and startup replay _inside_ the dependency layer's `Layer.effect` acquisition before `HttpRouter.serve` binds the listening socket. Never fork startup replay fire-and-forget while opening the port, or clients will observe transient not-ready failures and startup failures will be hidden.
-
-**Sanitized typed errors across RPC boundaries.** Do not convert recoverable storage or backend failures into defects (`Effect.orDie`) inside RPC handlers when callers need to recover. Declare a sanitized, browser-safe failure variant in the shared RPC error union (without exposing internal causes) and map infrastructure failures into it while preserving domain errors and interruption, so RPC clients and Effect UI commands receive a typed failure and clear busy state instead of crashing into defects.
-
-**Scoped stream subscriber cleanup.** Every streaming RPC handler that registers a queue or callback must release it via `Stream.unwrap` + `Effect.acquireRelease` or `Stream.ensuring` so client disconnect or stream cancellation unregisters the subscriber deterministically:
+- **Acquire -> replay -> ready -> bind:** Complete storage init and startup replay inside the dependency layer's `Layer.effect` acquisition before `HttpRouter.serve` binds the socket (never fork replay fire-and-forget).
+- **Sanitized typed boundary errors:** Never `Effect.orDie` recoverable storage/backend failures in RPC handlers; declare a sanitized, client-safe error variant in the RPC union (preserving domain errors and interruption) so clients/UI reset busy state and allow retries.
+- **Scoped stream subscriber cleanup:** Register stream queues/callbacks via `Stream.unwrap` + `Effect.acquireRelease` (or `Stream.ensuring`) so client disconnect/cancellation unregisters and shuts down the queue deterministically:
 
 ```ts
 import { Effect, Queue, Ref, Stream } from "effect";
@@ -131,9 +119,9 @@ export const subscribeRevisions = (
 
 ## Ephemeral-port proof
 
-1. In a Bun integration test, build `server` in the test scope. Retaining the server service via `Layer.provideMerge` lets the fixture read `HttpServer.HttpServer` and its `address` after binding. Use the actual TCP port; preserve `0` in config defaults with `??`. Never probe a free port and release it before binding. Gate startup replay at the server layer and assert listener acquisition does not start while replay is held (and never starts on replay failure).
-2. Run `sample({ id: "a" })` over each protocol with that port. Expect `Atlas` and ordered revisions `1, 2`. Check an unknown ID yields the declared `Missing` failure, not a generic transport error.
-3. For a long-lived stream, signal handler acquisition, cancel an _earlier_ subscriber while a second subscriber remains live, assert the live subscriber still receives subsequent broadcasts, then cancel it down to zero subscribers. Close clients before the server. Under Node Vitest, spawn the Bun app with a private data directory and decode a readiness record instead of importing Bun-only server code.
+1. Bind on `port: 0` (preserve `0` with `??`) and read the actual `HttpServer.HttpServer` address after binding. Gate startup replay at the server layer and assert listener acquisition does not start while replay is held (and never starts on replay failure).
+2. Exercise both HTTP and WebSocket clients on that port, asserting unary results, stream order, and declared typed errors (`Missing`).
+3. With two live stream subscribers, cancel the _earlier_ (non-LIFO) subscriber while the second stays open, publish a new event, assert the second receives it, then cancel it down to zero subscribers. Close clients before the server.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -143,9 +131,7 @@ import { expect } from "vitest";
 
 class Missing extends Schema.TaggedError<
   Missing,
-  {
-    readonly brand: unique symbol;
-  }
+  { readonly brand: unique symbol }
 >()("Missing", { id: Schema.String }) {}
 
 const Catalog = RpcGroup.make(

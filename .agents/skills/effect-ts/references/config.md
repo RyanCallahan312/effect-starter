@@ -12,7 +12,7 @@ Read credentials with `Config.Redacted` and keep them wrapped in `Schema.Redacte
 
 ## Define Typed Recipes
 
-Treat configuration as an ingress boundary: parse it near startup, then provide a domain configuration service to business code when that improves the seam.
+Parse configuration at startup using Effect 4's typed constructors—prefer `Config.String`, `Config.Int`, `Config.Finite`, `Config.Boolean`, `Config.Duration`, and `Config.Redacted` over `Config.schema` for standard settings, then refine into domain schemas if needed. Use `Config.option` when absence has domain meaning and `Config.withDefault` for fallbacks (relevant but invalid values like `"bad"` still fail).
 
 ```ts
 import { Config, ConfigProvider, Effect } from "effect";
@@ -32,48 +32,28 @@ export const loadSettings = Effect.fn("Configuration.loadSettings")(
       invalidSetting("API_KEY")
     );
 
+    const endpoint = yield* Config.String("ENDPOINT").pipe(
+      Config.withDefault("https://api.internal"),
+      invalidSetting("ENDPOINT")
+    );
+
     const enabled = yield* Config.Boolean("FEATURE_ENABLED").pipe(
       Config.withDefault(false),
       invalidSetting("FEATURE_ENABLED")
     );
 
-    return { apiKey, enabled };
+    return { apiKey, endpoint, enabled };
   }
 );
 ```
 
-Use `Config.schema` for refined values and `Config.mapEffect` for effectful validation returning `ConfigError`. Use `Config.Redacted` for credentials and `Config.option` when absence has domain meaning. `Config.orElse` in the example turns parse failures into sanitized failures.
-
-`Config.withDefault` supplies a fallback when the recipe fails because the provider has no relevant representation. For `Config.Boolean`, this can include empty strings normalized to absence by default, or `{}` and `[]` from `ConfigProvider.fromUnknown`. A relevant but invalid value such as `"bad"` still fails. If incompatible shapes must fail, validate the structured input separately with Schema.
-
 ## Install Providers at the Boundary
 
-The default provider reads the environment. Install or compose providers at an application or test boundary:
+Install or compose providers at an application or test boundary:
 
-- Use `ConfigProvider.fromEnv` for environment variables.
-- Use `ConfigProvider.fromUnknown` for deterministic tests or parsed data.
-- Pipe a provider through `ConfigProvider.constantCase` to map camelCase keys to `SCREAMING_SNAKE_CASE` variables.
-- Use `ConfigProvider.nested` to scope a provider under a prefix.
-- Use `ConfigProvider.layer` to replace the active provider.
-- Use `ConfigProvider.layerAdd` for fallbacks; pass `{ asPrimary: true }` only when the added provider must override the current source.
-
-```ts
-import { ConfigProvider } from "effect";
-
-const testProvider = ConfigProvider.fromUnknown({ PORT: "4000" });
-export const TestConfig = ConfigProvider.layer(testProvider);
-
-const defaults = ConfigProvider.fromUnknown({ PORT: "3000" });
-export const ConfigDefaults = ConfigProvider.layerAdd(defaults);
-
-const overrides = ConfigProvider.fromUnknown({ PORT: "5000" });
-
-export const ConfigOverrides = ConfigProvider.layerAdd(overrides, {
-  asPrimary: true,
-});
-```
-
-Test provider precedence explicitly rather than inferring it from Layer composition order.
+- `ConfigProvider.fromEnv` (env vars), `ConfigProvider.fromUnknown` (tests/parsed data), `ConfigProvider.constantCase` (camelCase -> `SCREAMING_SNAKE_CASE`), `ConfigProvider.nested` (prefix).
+- `ConfigProvider.layer(p)` replaces the active provider; `ConfigProvider.layerAdd(p)` adds a fallback (`{ asPrimary: true }` overrides the current source).
+- Test provider precedence explicitly; prefer a domain config service or concrete layer over `Config.Wrap<T>`/`Config.unwrap` unless writing a library helper.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -107,5 +87,3 @@ it.effect("resolves primary overrides ahead of fallback defaults", () =>
   })
 );
 ```
-
-Use `Config.Wrap<T>` with `Config.unwrap` for a library-style `layerConfig` helper. Otherwise prefer a concrete layer or a domain configuration service so tests can provide known values without exercising parsing.

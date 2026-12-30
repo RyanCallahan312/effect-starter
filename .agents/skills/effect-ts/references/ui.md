@@ -4,116 +4,20 @@ Contents: [Component and host](#component-and-host) · [Kit chooser](#kit-choose
 
 ## Component and host
 
-These 4.2.2 APIs are experimental. Generated web apps permit them via `"allowedExperimentalApis": ["effect/ui"]` in the app's `tsconfig.json` (while `tsconfig.base.json` keeps `"allowedExperimentalApis": []` so backend libraries cannot accidentally import `effect/ui`). The unstable API setting alone does not cover them.
+Experimental in 4.2.2: web apps enable `"allowedExperimentalApis": ["effect/ui"]` in their own `tsconfig.json` (`tsconfig.base.json` keeps `[]`). Use `effect/ui` for logic, `effect/ui/html` for renderer/host, and `effect/ui/kit` for controls. Keep `init`, `update`, and `view` pure; return commands as data; provide handler layers near the component; launch `BrowserHost.mount` via `Layer.launch`.
 
-Use `effect/ui` for logic, `effect/ui/html` for the renderer and browser, and `effect/ui/kit` for controls. Model state and messages with schemas. Keep `init`, `update` and `view` pure. Return commands as data; the handler layer owns I/O, and the host attaches and releases subscriptions.
-
-```ts
-import { Clock, Effect, Schema } from "effect";
-import { Command, Component, UiSchema } from "effect/ui";
-import { BrowserHost, Html, HtmlSubscription } from "effect/ui/html";
-import { Button } from "effect/ui/kit";
-
-const connectivity = (online: boolean | null) => {
-  if (online === null) {
-    return "Connecting";
-  }
-
-  return online ? "Online" : "Offline";
-};
-
-const Message = UiSchema.TaggedEnum({
-  RequestedTime: {},
-  Tick: { millis: Schema.Finite },
-  Online: { online: Schema.Boolean },
-  DockChanged: { docked: Schema.Boolean },
-});
-
-class ReadTime extends Command.Service<ReadTime>()("shell/ReadTime", {
-  success: Message,
-}) {
-  static readonly layer = this.toLayer(() =>
-    Clock.currentTimeMillis.pipe(
-      Effect.map((millis) => Message.Tick({ millis }))
-    )
-  );
-}
-
-export const Shell = Html.component({
-  name: "Shell",
-  model: Schema.Struct({
-    online: Schema.NullOr(Schema.Boolean),
-    docked: Schema.Boolean,
-    millis: Schema.NullOr(Schema.Finite),
-  }),
-  message: Message,
-})
-  .make({
-    init: () => ({ online: null, docked: false, millis: null }),
-    update: {
-      RequestedTime: ($) => $.run(ReadTime.make({})),
-      Tick: ($, { millis }) => $.evolve({ millis }),
-      Online: ($, { online }) => $.evolve({ online }),
-      DockChanged: ($, { docked }) => $.evolve({ docked }),
-    },
-    subscriptions: () => [
-      HtmlSubscription.onConnectivity((online) => Message.Online({ online })),
-      HtmlSubscription.onMediaQuery("(min-width: 75rem)", (docked) =>
-        Message.DockChanged({ docked })
-      ),
-    ],
-    view: (h, model) =>
-      h.main(
-        h.p(model.docked ? "Docked" : "Compact"),
-        h.p(connectivity(model.online)),
-        Button(h, { onPress: Message.RequestedTime() }).children("Read clock"),
-        h.output(String(model.millis ?? "—"))
-      ),
-  })
-  .pipe(Component.provide(ReadTime.layer));
-
-export const mount = (root: Parameters<typeof BrowserHost.mount>[2]) =>
-  BrowserHost.mount(Shell, {}, root);
-```
-
-Resolve a real container in the DOM-enabled browser entry. Launch the mount layer with `Layer.launch` in the app runtime; interrupt that fiber on teardown or hot replacement. `BrowserHost.mountEffect` exposes the root for scoped interaction. Provide platform layers there and feature clients once near the component. Map typed command failures into explicit messages. Use a keyed `Subscription.make` for service streams; let the host retire obsolete listeners.
-
-**One writer per external fact.** Only `HtmlSubscription.onConnectivity` drives `online`. Handle the offline-to-online edge in `Online` and issue one pending-sync command there. `Tick` updates time only; sampling connectivity there can consume the edge. Feed a mounted test `offline → edit → Tick → Online(true) → Online(true)` and count exactly one sync through a fake layer.
-
-**Stale refreshes, command status & loopback offline.** When an async refresh can race with local editing, track a `generation` counter incremented on each local edit and discard refresh responses whose captured generation no longer matches (including replies arriving while a confirmation dialog is open). Drive persistence success notices from the command's completion message rather than optimistically before the write finishes—or clear them on failure—so a failed write never displays contradictory success and error banners, and ensure every recoverable RPC/storage failure resolves to a typed UI failure message that resets busy/disabled controls. When `HtmlSubscription.onConnectivity` emits `online: false`, check whether the configured endpoint is loopback (`localhost` / `127.0.0.1`) before locking out local editing — remote sync respects offline, while loopback stays usable.
-
-**Mounted testing quick reference (`effect/ui/html/testing` + `effect/ui/testing`).**
-
-- `const play = yield* HtmlPlay.make(MyComponent, props)` with `Effect.provide(TestHost.layer())`
-- Locators: `HtmlLocator.role("button", { name })`, `HtmlLocator.label(text)`, `HtmlLocator.text(text)`
-- Actions & assertions: `play.click(loc)`, `play.fill(loc, value)`, `play.press(key)`, `play.expect(loc).toHaveAttribute(name, val)`, `play.expect(loc).toHaveValue(val)`, `play.expect(loc).toBeVisible()`, `play.expect(loc).toBeFocused()`, `play.expect(loc).toBeEnabled()`, `play.expect(loc).toBeDisabled()`
-- Global browser/window events (e.g. `online`/`offline`, `keydown`): merge `TestGlobalEvents.layer` next to `TestHost.layer()`, fire with `yield* TestGlobalEvents.fire("window", "offline")`, then `yield* TestHost.settle`.
-- Verify persistence by remounting with the same storage or decoding the full persisted payload (not substring checks), and exercise the production transport/command wiring on reload and error paths rather than only bypassing it with stub commands.
+- **One writer per fact:** only `HtmlSubscription.onConnectivity` drives `online`; handle offline->online sync edge there (not in `Tick`).
+- **Stale refreshes, command status & loopback offline:** increment a `generation` counter on local edits and discard stale refresh responses (including while a dialog is open). Drive persistence success banners from command completion (never optimistically before write completes) and map every recoverable RPC/storage failure to a typed UI failure message that resets busy controls. Check whether the endpoint is loopback (`localhost`/`127.0.0.1`) before locking local edits on `online: false`.
+- **Mounted testing (`effect/ui/html/testing` + `effect/ui/testing`):** `HtmlPlay.make(Comp, props)` + `TestHost.layer()`; locators `HtmlLocator.role`/`label`/`text`; actions `play.click`/`fill`/`press`; assertions `play.expect(loc).toHaveAttribute`/`toHaveValue`/`toBeVisible`/`toBeFocused`/`toBeEnabled`/`toBeDisabled`; window events via `TestGlobalEvents.layer` + `TestGlobalEvents.fire("window", "offline")` + `TestHost.settle`. Verify persistence by remounting or decoding full stored payloads (not substrings), and exercise production transport/command wiring on reload and error paths.
 
 ## Kit chooser
 
-Use the controls and snippets below before building a custom control; only run `bun run lookup-api --module effect/ui/kit <Control>` (or inspect `node_modules/effect/src/ui/kit/`) when you need an unlisted control or prop signature (task names are not always component names).
-
-| Task | 4.2.2 primitive and decision |
-| --- | --- |
-| Invoke an action | `Button` with a message in `onPress` |
-| Edit in a modal / confirm a destructive action | `Dialog` / `AlertDialog` |
-| Temporary side panel | `Drawer`; use an ordinary region when permanently docked |
-| Label, description and validation | `Field` with `Input`; group related fields with `Fieldset` |
-| Form membership | `Checkbox` or `CheckboxGroup` |
-| Persistent on/off setting / pressed action | `Switch` / `Toggle` |
-| Segmented choice | `ToggleGroup`; use `RadioGroup` for radio semantics |
-| One visible panel among peers | `Tabs` |
-| Disclosure | `Collapsible` for one section, `Accordion` for related sections |
-| Anchored contextual content | `Popover`; use `Menu` for menu actions |
-| Work completion | `Progress`; `Meter` measures a value instead |
-| Roving focus among actions | `Toolbar` |
-| Navigation | `NavigationLinks` for links, `NavigationMenu` for richer panels |
+Use these 4.2.2 controls before building custom ones; run `bun run lookup-api --module effect/ui/kit <Control>` for unlisted props: `Button` (`onPress`), `Dialog` / `AlertDialog`, `Drawer` (temporary side panel), `Field` + `Input` / `Fieldset`, `Checkbox` / `CheckboxGroup`, `Switch` / `Toggle`, `ToggleGroup` / `RadioGroup`, `Tabs`, `Collapsible` / `Accordion`, `Popover` / `Menu`, `Progress` / `Meter`, `Toolbar`, `NavigationLinks` / `NavigationMenu`.
 
 Two 4.2.2 traps:
 
-- `Button` throws at render if the projected element has a raw `onClick` (including a chained click handler) alongside `onPress`. Use one press message; test pointer, Enter and Space. `focusableWhenDisabled` also owns click.
-- Single-select `ToggleGroup` emits `Toggled` with `value: []` when the pressed item is clicked again. For a required choice keep the current value. For a clearable choice store `[]` and render no pressed item. Test both re-clicks.
+- `Button` throws at render if the element also has a raw `onClick` alongside `onPress`.
+- Single-select `ToggleGroup` emits `value: []` when the active item is re-clicked; keep `$.model.mode` for required choices, or store `[]` for clearable ones.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -166,69 +70,13 @@ it.effect("keeps the required mode pressed when selected twice", () =>
 );
 ```
 
-Use `HtmlPlay` here because the child must handle the press and emit a change back to its parent. A parent-only scene does not run the child's update.
-
 ## Overlays and docking
 
-Kit parts project behavior onto elements you supply. The popup need not be a native dialog. Compose trigger, portal, popup, title and description; handle open/close requests in the parent. Project initial focus onto the editable field or, for an irreversible action, **Cancel**.
-
-```ts
-import { Function as Fn, Schema } from "effect";
-import { UiSchema } from "effect/ui";
-import { Html } from "effect/ui/html";
-import { AlertDialog, Button } from "effect/ui/kit";
-
-const Message = UiSchema.TaggedEnum({ Open: {}, Cancel: {}, Discard: {} });
-
-export const Draft = Html.component({
-  name: "Draft",
-  model: Schema.Struct({ open: Schema.Boolean, text: Schema.String }),
-  message: Message,
-}).make({
-  init: () => ({ open: false, text: "Unsaved draft" }),
-  update: {
-    Open: ($) => $.evolve({ open: true }),
-    Cancel: ($) => $.evolve({ open: false }),
-    Discard: ($) => $.evolve({ open: false, text: "" }),
-  },
-  view: (h, model) =>
-    AlertDialog(h, {
-      props: { open: model.open },
-      onEmit: {
-        RequestedOpen: () => Message.Open(),
-        RequestedClose: () => Message.Cancel(),
-        Settled: Fn.constUndefined,
-      },
-      view: (parts) =>
-        h.div(
-          h.p(model.text),
-          parts.trigger(h.button).children("Discard draft"),
-          parts
-            .portal(h.div)
-            ?.children(
-              parts
-                .popup(h.div)
-                .children(
-                  parts.title(h.h2).children("Discard draft?"),
-                  parts
-                    .description(h.p)
-                    .children("Unsaved changes will be lost."),
-                  parts.initialFocus(parts.close(h.button)).children("Cancel"),
-                  Button(h, { onPress: Message.Discard() }).children("Discard")
-                )
-            )
-        ),
-    }),
-});
-```
-
-Suspend global Escape shortcuts while a local popover, drawer or dialog owns dismissal. Do not close two layers on one key. In Playwright, use `getByRole("alertdialog", { name: "Discard draft?" })`, check Cancel focus, Tab containment, Escape, restored trigger focus and unchanged text. Query the page for portalled content, not only descendants of the trigger.
-
-Use CSS for visual reflow. Use `HtmlSubscription.onMediaQuery` when behavior changes: switch between a modal drawer and an always-visible sidebar. On docking retire the overlay, its focus trap and dismissal listener. Resize with the drawer open, then narrow again: assert one navigation landmark, predictable focus and no spontaneous reopening.
+Project `AlertDialog`/`Dialog` parts (`props: { open }`, `onEmit: { RequestedOpen, RequestedClose, Settled: Fn.constUndefined }`, `view: (parts) => ... parts.trigger / parts.portal?.children(parts.popup(... parts.title, parts.description, parts.initialFocus(parts.close(h.button)) on Cancel, Button onPress))`). Suspend global Escape shortcuts while a local overlay owns dismissal; retire modal drawers via `HtmlSubscription.onMediaQuery` when docking.
 
 ## Isolate browser storage
 
-Read `localStorage` pending edits separately from `sessionStorage` selection. Wrap access **including the storage getter** in `Effect.try` in the browser adapter. A missing key supplies its empty default; a thrown read or broken JSON is not absence. Here the two effects supply raw strings after that step.
+Read `localStorage` edits separately from `sessionStorage` selection, wrapping storage getters and reads in `Effect.try`. Missing key = empty default; thrown read or corrupt JSON = `writable: false` recovery state with a non-writing persistence layer that preserves raw bytes until explicit reset.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -237,9 +85,7 @@ import { expect } from "vitest";
 
 class RecoveryRequired extends Schema.TaggedError<
   RecoveryRequired,
-  {
-    readonly brand: unique symbol;
-  }
+  { readonly brand: unique symbol }
 >()("RecoveryRequired", {}) {}
 
 const Edits = Schema.Array(Schema.String);
@@ -256,9 +102,6 @@ class Persistence extends Context.Service<
 const locked = Layer.succeed(Persistence, {
   save: Effect.fn("Persistence.locked")(() => RecoveryRequired.make({})),
 });
-
-const selectPersistence = (writable: boolean, live: Layer.Layer<Persistence>) =>
-  writable ? live : locked;
 
 const pending = Schema.decodeUnknownEffect(Schema.fromJsonString(Edits));
 
@@ -286,146 +129,39 @@ const restore = Effect.fn("Browser.restore")(function* restore(
   return { edits, selected };
 });
 
-it.effect(
-  "isolates stale selection from pending edits and locks corrupt storage",
-  () =>
-    Effect.gen(function* checkStorage() {
-      const valid = yield* restore(
-        Effect.succeed('["edit"]'),
-        Effect.succeed("{")
-      );
+it.effect("isolates stale selection and locks corrupt storage", () =>
+  Effect.gen(function* checkStorage() {
+    const broken = yield* restore(Effect.succeed("{"), Effect.succeed('"a"'));
+    expect(broken.edits.writable).toBe(false);
+    expect(broken.selected).toBe("a");
 
-      expect(valid).toEqual({
-        edits: { values: ["edit"], writable: true },
-        selected: null,
-      });
+    const writes = yield* Ref.make(0);
 
-      const broken = yield* restore(Effect.succeed("{"), Effect.succeed('"a"'));
-      expect(broken.edits.writable).toBe(false);
-      expect(broken.selected).toBe("a");
+    const live = Layer.succeed(Persistence, {
+      save: Effect.fn("Persistence.save")(() =>
+        Ref.update(writes, Num.increment)
+      ),
+    });
 
-      const writes = yield* Ref.make(0);
+    const failure = yield* Persistence.use((store) => store.save([])).pipe(
+      Effect.provide(broken.edits.writable ? live : locked),
+      Effect.flip
+    );
 
-      const live = Layer.succeed(Persistence, {
-        save: Effect.fn("Persistence.save")(() =>
-          Ref.update(writes, Num.increment)
-        ),
-      });
-
-      const failure = yield* Persistence.use((store) => store.save([])).pipe(
-        Effect.provide(selectPersistence(broken.edits.writable, live)),
-        Effect.flip
-      );
-
-      expect(failure).toBeInstanceOf(RecoveryRequired);
-      expect(yield* Ref.get(writes)).toBe(0);
-    })
+    expect(failure).toBeInstanceOf(RecoveryRequired);
+    expect(yield* Ref.get(writes)).toBe(0);
+  })
 );
 ```
-
-Select the persistence layer **before** mounting autosave. On `writable: false` show a recovery error and provide a non-writing service whose save fails explicitly. Preserve the raw bytes until recovery or explicit reset. Verify with a write spy that startup, edits, reconnect and unmount never overwrite corrupt data, including when the browser denies access.
 
 ## Session and time
 
-Bootstrap via authenticated, non-cacheable `GET /api/identity` on the app origin. Require the server to verify `Sec-Fetch-Site: same-origin`, the exact allowed Host and any Origin, plus the session itself. Browser code cannot set fetch metadata. Fail closed on missing metadata for this browser-only route; a static client marker alone proves nothing. Keep credentials out of HTML, storage, URLs and static bundles; prefer an HttpOnly session cookie. Apply the same [origin and authorization policy](./http.md) before WS upgrades.
-
-Stamp `completedAt` from `DateTime.now` when the response completes, not from page load, request start or a periodic tick. For `[approvedAt, expiresAt)` accept equality at approval and reject equality at expiry. Test both edges and a response crossing expiry; the server rechecks at the actual mutation.
-
-```ts test
-import { it } from "@effect/vitest";
-import { DateTime, Effect, Schema } from "effect";
-import { TestClock } from "effect/testing";
-import { expect } from "vitest";
-
-const Approval = Schema.Struct({
-  approvedAt: Schema.DateTimeUtc,
-  expiresAt: Schema.DateTimeUtc,
-});
-
-const checkResponse = Effect.fn("Session.checkResponse")(
-  function* checkResponse(response: Effect.Effect<typeof Approval.Type>) {
-    const { approvedAt, expiresAt } = yield* response;
-    const completedAt = yield* DateTime.now;
-
-    return (
-      DateTime.isGreaterThanOrEqualTo(completedAt, approvedAt) &&
-      DateTime.isLessThan(completedAt, expiresAt)
-    );
-  }
-);
-
-it.effect(
-  "uses the response clock, including approval and excluding expiry",
-  () =>
-    Effect.gen(function* checkWindow() {
-      const approval = Approval.make({
-        approvedAt: DateTime.makeUnsafe(1000),
-        expiresAt: DateTime.makeUnsafe(2000),
-      });
-
-      yield* TestClock.setTime(999);
-      expect(
-        yield* checkResponse(TestClock.setTime(1000).pipe(Effect.as(approval)))
-      ).toBe(true);
-      expect(
-        yield* checkResponse(TestClock.setTime(2000).pipe(Effect.as(approval)))
-      ).toBe(false);
-    })
-);
-```
+Bootstrap via non-cacheable `GET /api/identity` verifying `Sec-Fetch-Site: same-origin`, exact Host/Origin, and HttpOnly session cookie (same [HTTP policy](./http.md) before WS upgrade). Stamp `completedAt` from `DateTime.now` on response completion; for `[approvedAt, expiresAt)` include `approvedAt` and exclude `expiresAt`.
 
 ## Bundle boundary
 
-Use a separate DOM-enabled app config. Call `Bun.build` with `target: "browser"`, `env: "disable"`, `metafile: true` and no public output directory. Fail on unsuccessful builds or a missing metafile before writing files. Inspect every key in `result.metafile.inputs`: resolve relative to the build root, canonicalize symlinks, and require path-segment containment in explicit client, contract and approved dependency roots. Reject unknown virtual inputs and unexpected externals. Publish only validated outputs and local assets. A fixture importing a server-only package through a barrel must fail the build. Keep [E2E fixtures app-owned](./architecture.md#workspaces-and-dependency-direction).
+Build via `Bun.build` with `target: "browser"`, `env: "disable"`, `metafile: true`; canonicalize and verify every key in `result.metafile.inputs` stays within approved client/contract/dependency roots before publishing. Keep [E2E fixtures app-owned](./architecture.md#workspaces-and-dependency-direction).
 
 ## Responsive layout and charts
 
-Use semantic spacing, surface, text and focus tokens. Lay out a flat 12-column Bento mosaic; keep source order meaningful when panels stack. Use bounded `auto-fill` tracks to keep a sparse last row from stretching across the screen.
-
-```css
-:root {
-  --gap: 1rem;
-  --surface: #fff;
-  --ink: #172135;
-  --focus: #184ecc;
-}
-.mosaic,
-.cards {
-  display: grid;
-  gap: var(--gap);
-  align-items: stretch;
-}
-.mosaic {
-  grid-template-columns: repeat(12, minmax(0, 1fr));
-}
-.mosaic > * {
-  grid-column: span 12;
-  min-width: 0;
-}
-@media (min-width: 60rem) {
-  .mosaic > .summary {
-    grid-column: span 8;
-  }
-  .mosaic > .aside {
-    grid-column: span 4;
-  }
-}
-.cards {
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 18rem), 22rem));
-}
-.card {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  background: var(--surface);
-  color: var(--ink);
-}
-.card > footer {
-  margin-top: auto;
-}
-:focus-visible {
-  outline: 2px solid var(--focus);
-}
-```
-
-A scaled SVG `viewBox` can shrink nominal 12px labels below readability. Use container queries to swap to a compact chart with fewer ticks, HTML labels or an accessible data table. In Playwright at **375 / 1440 / 2560px** wait for fonts and layout. For each visible SVG text node require a non-null `getScreenCTM()` matrix `m`; multiply `parseFloat(getComputedStyle(node).fontSize)` by `Math.hypot(m.c, m.d)` (scale along the local vertical axis). Require **≥12px rendered text** and **0px document overflow** (`scrollWidth - clientWidth` on the document element). Check long labels and sparse and dense grids; clipping or hiding horizontal overflow is not a fix.
+Use CSS Grid (`minmax(0, 1fr)` / bounded `auto-fill`) and container queries for compact charts. In Playwright at **375 / 1440 / 2560px**, require **0px document overflow** (`scrollWidth - clientWidth`) and **≥12px rendered SVG text** (`parseFloat(getComputedStyle(node).fontSize) * Math.hypot(m.c, m.d)` from `getScreenCTM()`).

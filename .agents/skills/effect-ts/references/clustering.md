@@ -2,14 +2,20 @@
 
 Read this only for distributed entities, sharding, or cluster-backed workflows. Import from `effect/cluster` (unstable APIs are permitted by config).
 
+## 4.2.2 Quick Signatures
+
+- `Entity.make(type, rpcs)` -> `.toLayer(build)`, `.of(handlers)`, `.client` (yields `(entityId: string) => Client`), `Entity.makeTestClient(entity, layer)` (requires `ShardingConfig.layer()`).
+- `TestRunner.layer`: self-contained in-memory cluster layer (`Sharding | Runners | MessageStorage | MemoryDriver`). Provide it directly with `ClusterWorkflowEngine.layer` and entity/workflow `.toLayer(...)` under `it.live` (so `Sharding`'s shard-assignment loop advances without freezing `TestClock`).
+- `ShardingConfig.layer(overrides?)`, `ClusterWorkflowEngine.layer` (requires `Sharding | MessageStorage`).
+
 ## Minimal 4.2.2 Entity & Deterministic Test Proof
 
-Define `Rpc.make` methods, group them with `Entity.make`, register state and handlers with `.toLayer` + the entity's `.of(...)`, and exercise addressed entity IDs deterministically under `it.effect` with `Entity.makeTestClient` (plus `ShardingConfig.layer()`). When using full `TestRunner.layer` under `it.effect`'s frozen `TestClock`, note that `Sharding`'s shard-assignment loop waits on `Clock` — use `Entity.makeTestClient` for fast unit tests, or provide `TestRunner.layer` with `TestClock.adjust` / live clock in integration tests.
+Define `Rpc.make` methods, group them with `Entity.make`, register state and handlers with `.toLayer` + the entity's `.of(...)`. Use `TestRunner.layer` (under `it.live`) for full in-memory cluster/sharding/workflow integration tests, or `Entity.makeTestClient` (with `ShardingConfig.layer()`) for isolated entity unit tests under `it.effect`.
 
 ```ts test
 import { it } from "@effect/vitest";
-import { Effect, Ref, Schema } from "effect";
-import { Entity, ShardingConfig } from "effect/cluster";
+import { Effect, Layer, Ref, Schema } from "effect";
+import { Entity, TestRunner } from "effect/cluster";
 import { Rpc } from "effect/rpc";
 import { expect } from "vitest";
 
@@ -38,23 +44,25 @@ export const OrderEntityLayer = OrderEntity.toLayer(
   })
 );
 
-it.effect("addresses distinct entity IDs and deduplicates repeated steps", () =>
-  Effect.gen(function* testOrderEntity() {
-    const makeClient = yield* Entity.makeTestClient(
-      OrderEntity,
-      OrderEntityLayer
-    );
+it.live(
+  "addresses distinct entity IDs and deduplicates repeated steps via TestRunner.layer",
+  () =>
+    Effect.gen(function* testOrderEntity() {
+      const makeClient = yield* OrderEntity.client;
+      const orderA = makeClient("ord-a");
+      const orderB = makeClient("ord-b");
 
-    const orderA = yield* makeClient("ord-a");
-    const orderB = yield* makeClient("ord-b");
+      yield* orderA.RecordStep({ step: "reserved" });
+      yield* orderA.RecordStep({ step: "reserved" });
+      yield* orderB.RecordStep({ step: "picked" });
 
-    yield* orderA.RecordStep({ step: "reserved" });
-    yield* orderA.RecordStep({ step: "reserved" });
-    yield* orderB.RecordStep({ step: "picked" });
-
-    expect(yield* orderA.GetSteps()).toEqual(["reserved"]);
-    expect(yield* orderB.GetSteps()).toEqual(["picked"]);
-  }).pipe(Effect.provide(ShardingConfig.layer()))
+      expect(yield* orderA.GetSteps()).toEqual(["reserved"]);
+      expect(yield* orderB.GetSteps()).toEqual(["picked"]);
+    }).pipe(
+      Effect.provide(
+        OrderEntityLayer.pipe(Layer.provideMerge(TestRunner.layer))
+      )
+    )
 );
 ```
 

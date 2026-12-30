@@ -75,10 +75,3 @@ it.effect("encodes JSON request text and decodes stored JSON rows", () =>
 ```
 
 The test stubs `execute` so it runs without a driver while still sending the request through `SqlSchema` encoding and the returned row through result decoding; a real query binds the encoded JSON text and returns SQLite `TEXT` columns.
-
-Pinned starting points:
-
-- `node_modules/effect/src/sql/SqlClient.ts`
-- `node_modules/effect/src/sql/SqlSchema.ts`
-- `node_modules/effect/src/sql/SqlError.ts`
-- The installed driver package's `src/` and `package.json`, when added.

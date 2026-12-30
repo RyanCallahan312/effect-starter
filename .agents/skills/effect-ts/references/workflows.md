@@ -2,6 +2,15 @@
 
 Read this only for work that must survive suspension or process restart. Import from `effect/workflow` (unstable APIs are permitted by config).
 
+## 4.2.2 Quick Signatures
+
+- `Workflow.make(name, { payload, success, error, idempotencyKey })` -> `.toLayer(fn)`, `.execute(payload, { discard? })` (`discard: true` returns `executionId`), `.poll(executionId)`, `.resume(executionId)`, `.interrupt(executionId)`.
+- `Workflow.withCompensation(effect, (value, cause) => Effect.Effect<void, never, R>)`: dual data-first or pipeable; top-level workflow steps only (not nested activities); runs LIFO on non-interrupted workflow failure—wrap compensating side effects in `Activity.make` so compensation is durable and replay-safe.
+- `Activity.make({ name, success, error, execute })`, `Activity.retry({ times?, schedule?, while? })`, `Activity.CurrentAttempt` (1-based `Context.Reference<number>`), `Activity.idempotencyKey(name, { includeAttempt? })`.
+- `DurableClock.sleep({ name, duration, inMemoryThreshold? })`: defaults to `60s` in-memory threshold (short sleeps run as in-memory activities advancing under `TestClock.adjust`; pass `inMemoryThreshold: Duration.zero` to force durable clock scheduling).
+- `DurableDeferred.make(name, { success?, error? })`, `DurableDeferred.await(d)`, `DurableDeferred.token(d)`, `DurableDeferred.succeed(d, { token, value })`, `DurableDeferred.fail(d, { token, error })`.
+- Engines: `WorkflowEngine.layerMemory` (self-contained unit tests); `ClusterWorkflowEngine.layer` from `effect/cluster` (requires `Sharding | MessageStorage`, pairs with `TestRunner.layer`).
+
 ## Minimal 4.2.2 Pattern & In-Memory Proof
 
 Define `Workflow.make` with a stable tag, schemas, and a deterministic business `idempotencyKey`. Wrap replayable external steps in `Activity.make` and test replay, idempotency, and transient retry with `WorkflowEngine.layerMemory`.
@@ -89,27 +98,8 @@ it.effect("replays idempotently and retries transient activity failures", () =>
 );
 ```
 
-## Choose
-
-- Define `Workflow.make` with a stable tag plus payload, success, and typed error schemas. Derive its idempotency key from stable business identity.
-- Register an implementation with the returned workflow's `.toLayer` method.
-- Put replayable durable steps in `Activity.make`; retry only classified transient typed failures via `Activity.retry` (read `Activity.CurrentAttempt` if you need the current attempt number).
-- `WorkflowEngine.layerMemory` is self-contained for unit tests — you do not need `ClusterWorkflowEngine` unless testing cluster-backed execution.
-- Use `DurableClock` and `DurableDeferred` for durable waiting and signaling.
-- Use `Workflow.withCompensation` only at the supported top-level workflow scope, not in arbitrary nested activities.
-
 ## Rules
 
-- Treat interruption as a normal lifecycle: callers can interrupt, poll, and resume executions. Make cleanup, compensation, and operator recovery paths deliberate.
-- An activity can rerun after an external effect or database commit. Make every external write idempotent or reconcilable by business key; activity replay is not exactly-once delivery.
-- Change the workflow tag/revision when a durable activity graph, schema, or persisted policy is incompatible with existing executions. Recover stopped or interrupted work through an explicit restart path.
-- Compose revision-sensitive policy before defining the workflow or activity; do not expose it as per-execution mutation.
-- Keep workflow correctness checkpoints in durable workflow/activity state; operational projections are observability, not the recovery authority.
-
-## Do not
-
-- Do not use `WorkflowEngine.layerMemory` as production durability.
-- Do not use random request IDs as an idempotency key or claim external effects are exactly once.
-- Do not put deployment-specific sharding or message storage in workflow domain logic; read [clustering.md](./clustering.md) when cluster wiring is required.
-
-For advanced options (compensation, durable clocks, cluster workflow engine), run: `bun run lookup-api --module effect/workflow <Symbol>`.
+- **Idempotent external effects:** activities can rerun after an external call or DB commit—key every external write by business/activity idempotency key; never claim exactly-once delivery or use random request IDs as `idempotencyKey`.
+- **Versioning & recovery:** bump workflow tag/revision for incompatible activity graphs, schemas, or policies; compose revision-sensitive policy before defining the workflow/activity; keep recovery checkpoints in durable workflow/activity state (projections are observability only).
+- **Interruption & deployment:** callers can interrupt, poll, and resume executions—never use `WorkflowEngine.layerMemory` as production durability, and keep sharding/storage wiring in deployment layers ([clustering.md](./clustering.md)).

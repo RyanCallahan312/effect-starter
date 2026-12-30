@@ -120,10 +120,3 @@ it.effect("rejects HEAD printed by an unborn repository", () =>
 
 - Do not call `node:fs`, `node:child_process`, or `Bun.spawn` directly inside Effect services. Use `FileSystem` or `ChildProcessSpawner`.
 - Do not assume `@effect/platform-bun` is installed without checking the target workspace's `package.json`.
-
-Pinned starting points:
-
-- `node_modules/effect/src/FileSystem.ts`
-- `node_modules/effect/src/Path.ts`
-- `node_modules/effect/src/process/ChildProcess.ts`
-- `node_modules/effect/ai-docs/src/60_child-process/10_working-with-child-processes.ts`

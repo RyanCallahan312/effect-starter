@@ -4,48 +4,77 @@ Run effects at process or framework boundaries, not in domain logic or services.
 
 ## Choose
 
-- Use `BunRuntime.runMain(program)` from `@effect/platform-bun` for process entrypoints, including the skill validators.
-- Use `BunRuntime.runMain(Layer.launch(AppLive))` for a long-running Layer application whose scope should live for the process.
-- Use one `ManagedRuntime.make(AppLive)` for repeated framework callbacks; execute requests through it and dispose it during framework shutdown.
-- In workspace package tests, return the effect to `it.effect` or `it.live`. See the [testing skill](../../testing/SKILL.md) for runner boundaries.
+- `ManagedRuntime.make(AppLive)` for workers, batch processors, framework callbacks, or any runtime that executes work across multiple calls and must flush scoped finalizers cleanly on shutdown (`runtime.runPromise` + `runtime.dispose()` at the boundary; in tests, use `runtime.contextEffect` + `runtime.disposeEffect` to satisfy `strict/no-manual-runner`).
+- `BunRuntime.runMain(program)` / `BunRuntime.runMain(Layer.launch(AppLive))` from `@effect/platform-bun` for thin `src/main.ts` CLI/server process entrypoints.
+- Return the effect to `it.effect` / `it.live` in tests; see the [testing skill](../../testing/SKILL.md).
 
 ## Rules
 
 - [Compose layers](./services-layers.md#build-and-compose-layers) once and follow the [repository rules](../SKILL.md#repository-rules) for platform services and randomness.
-- Pair named `Effect.fn` operations with `Stream.withSpan("Domain.stream")` on lazy pipelines at tracing boundaries.
-- Annotate spans and logs with stable, bounded domain identifiers. Redact credentials, tokens, personal data, and unbounded request or response bodies.
-
-## Do not
-
+- Pair named `Effect.fn` operations with `Stream.withSpan("Domain.stream")` on lazy pipelines at tracing boundaries; annotate spans/logs with bounded identifiers and redact secrets/unbounded payloads.
 - Do not impose application tracing or runtime ownership on library consumers.
+- Use `effect/observability` for built-in Otlp modules (`@effect/opentelemetry` is not installed).
 
 ```ts test
 import { it } from "@effect/vitest";
-import { Effect, Stream } from "effect";
+import { Context, Effect, Layer, ManagedRuntime, Stream } from "effect";
 import { expect } from "vitest";
+
+class Flusher extends Context.Service<
+  Flusher,
+  { readonly record: (item: string) => Effect.Effect<void> }
+>()("app/runtime/Flusher") {}
 
 const checkBatch = Effect.fn("Inventory.checkBatch")(function* checkBatch(
   ids: readonly string[]
 ) {
   yield* Effect.annotateCurrentSpan({ "batch.size": ids.length });
+  const flusher = yield* Flusher;
 
   return yield* Stream.fromIterable(ids).pipe(
     Stream.map((id) => id.toUpperCase()),
+    Stream.tap((id) => flusher.record(id)),
     Stream.withSpan("Inventory.normalize"),
     Stream.runCollect
   );
 });
 
-it.effect("traces named operations and lazy stream boundaries cleanly", () =>
-  Effect.gen(function* verifyObservability() {
-    expect(yield* checkBatch(["a1", "b2"])).toEqual(["A1", "B2"]);
-  })
+it.live(
+  "runs traced batches and flushes scoped finalizers on ManagedRuntime dispose",
+  () =>
+    Effect.gen(function* verifyManagedRuntime() {
+      const flushed: string[] = [];
+      const pending: string[] = [];
+
+      const layer = Layer.effect(
+        Flusher,
+        Effect.gen(function* makeFlusher() {
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              flushed.push(...pending.splice(0));
+            })
+          );
+
+          return {
+            record: (item) =>
+              Effect.sync(() => {
+                pending.push(item);
+              }),
+          };
+        })
+      );
+
+      const runtime = ManagedRuntime.make(layer);
+      const context = yield* runtime.contextEffect;
+
+      const out = yield* checkBatch(["a1", "b2"]).pipe(
+        Effect.provideContext(context)
+      );
+
+      yield* runtime.disposeEffect;
+
+      expect(out).toEqual(["A1", "B2"]);
+      expect(flushed).toEqual(["A1", "B2"]);
+    })
 );
 ```
-
-Use `effect/observability` for built-in Otlp modules. `@effect/opentelemetry` is not installed here; do not assume its exporter Layers are available. Verify existing application setup before introducing a second telemetry pipeline.
-
-Pinned starting points:
-
-- `node_modules/effect/src/ManagedRuntime.ts`
-- `node_modules/effect/src/observability/`

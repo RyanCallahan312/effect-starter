@@ -1,12 +1,14 @@
 # Subprocess protocols
 
-Use this when a long-lived child process exchanges request and reply messages over pipes. Keep one stdout consumer, one stdin writer, and one place that settles pending requests.
+Use for long-lived child processes exchanging multiplexed NDJSON over pipes. Keep one stdout reader, one stdin writer, and one dispatcher settling pending `Deferred` waiters.
 
-Contents: [Protocol example](#protocol-example) · [Rules](#rules)
+## 4.2.2 Subprocess Quick Signatures
+
+- `ChildProcess.make(cmd, args, { stdin: "pipe", stdout: "pipe", stderr: "inherit" | "pipe" })`, `ChildProcessSpawner.ChildProcessSpawner` (`spawner.spawn(cmd)` returns scoped handle with `stdin: Sink`, `stdout: Stream`, `stderr: Stream`, `exitCode`, `kill`).
+- Test doubles: `ChildProcessSpawner.make(() => Effect.succeed(ChildProcessSpawner.makeHandle({ pid: ChildProcessSpawner.ProcessId(1), exitCode, exitStatus, isRunning, kill, stdin: Sink.drain, stdout, stderr, all: Stream.empty, getInputFd: () => Sink.drain, getOutputFd: () => Stream.empty, unref: Effect.succeed(Effect.void) })))`, `ChildProcessSpawner.ExitCode(n)`, `Data.taggedEnum<ChildProcessSpawner.ExitStatus>()`.
+- Framing & queues: `Queue.bounded<T, E | Cause.Done>(cap)`, `Queue.end(q)` (drain), `Queue.shutdown(q)` (close), `Stream.fromQueue(q)`, `Stream.runIntoQueue(q)`, `Semaphore.make(n)`.
 
 ## Protocol example
-
-The example speaks newline-delimited JSON to a worker process. The pending `Ref` map stores a one-shot `Deferred` per request id. The stdout reader is the only consumer of `handle.stdout`; it offers decoded replies to a bounded inbound queue. A single dispatcher drains that queue with `Stream.fromQueue` and completes each pending `Deferred`. A `Semaphore` bounds in-flight requests, but reply dispatch never acquires or releases a permit, so duplicate or unknown replies cannot block or over-release it.
 
 ```ts
 import {
@@ -30,12 +32,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 const Id = Schema.Int.pipe(Schema.brand("RequestId"));
 
 const encode = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Struct({
-      id: Id,
-      query: Schema.String,
-    })
-  )
+  Schema.fromJsonString(Schema.Struct({ id: Id, query: Schema.String }))
 );
 
 const Reply = Schema.Struct({ id: Id, value: Schema.String });
@@ -43,9 +40,7 @@ const decode = Schema.decodeEffect(Schema.fromJsonString(Reply));
 
 class ProtocolError extends Schema.TaggedError<
   ProtocolError,
-  {
-    readonly brand: unique symbol;
-  }
+  { readonly brand: unique symbol }
 >()("ProtocolError", { cause: Schema.Redacted(Schema.Unknown) }) {}
 
 const failed = (cause: unknown) =>
@@ -86,10 +81,7 @@ const make = Effect.gen(function* makeClient() {
     yield* Effect.forEach(
       HashMap.values(waiters),
       (waiter) => Deferred.fail(waiter, reason),
-      {
-        concurrency: 1,
-        discard: true,
-      }
+      { concurrency: 1, discard: true }
     );
   });
 
@@ -170,9 +162,13 @@ export class ProtocolClient extends Context.Service<
 }
 ```
 
-`Stream.runIntoQueue` ends `inbound` at stdout EOF. The dispatcher drains already queued replies before it closes outbound admission and fails any remaining requests. A late caller gets a rejected offer rather than waiting forever. Shut down **outbound** to discard unsendable work; never discard buffered **inbound** replies on normal EOF. Surface a broken writer to the same dispatcher. Give the protocol a deadline for a live but silent worker.
+## Rules
 
-`Deferred.succeed` returns false for an already-settled waiter. No lock or check-then-set is needed. When a terminal notification separately completes an active turn, use `Deferred.poll` after the drain to ask whether that turn already settled. Do not maintain a parallel `TurnState` boolean:
+- Consume `handle.stdout` once; inherit/ignore/drain `handle.stderr` so pipes never stall.
+- **Strict UTF-8 & newline framing:** decode stdout bytes with `new TextDecoder("utf-8", { fatal: true })` (including final flush; `Stream.decodeText()` defaults to non-fatal replacement) and frame strictly on `\n` (allowing `\r\n`), failing any nonempty unterminated trailing buffer at EOF as malformed/truncated rather than delivering a partial reply.
+- Register the one-shot `Deferred` before writing and remove it via `Effect.acquireUseRelease`. Guard in-flight capacity with `Semaphore.withPermit` around `send`, never inside reply dispatch; ignore unknown/duplicate IDs without releasing permits (verify under cap `1`).
+- End/fail `inbound` after producer exit and drain buffered replies via `Stream.fromQueue` before failing remaining waiters; shut down `outbound` on close so late callers fail cleanly. Own handle/queues/fibers in the `Layer.effect` scope (no inner `Effect.scoped`).
+- Use `Deferred.poll` after drain to check settlement without parallel boolean flags:
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -201,15 +197,3 @@ it.effect("preserves a settled turn and fails an unsettled turn on EOF", () =>
   })
 );
 ```
-
-Test a repeated ID followed by a valid second reply, a terminal notification buffered just before EOF, cancellation while waiting, and a request after EOF.
-
-## Rules
-
-- Consume `handle.stdout` once. A second reader steals chunks or lines and breaks request correlation. Drain `handle.stderr` concurrently or configure it as inherited/ignored so a full pipe cannot stall the child.
-- Decode wire bytes with strict UTF-8 (`TextDecoder("utf-8", { fatal: true })`, including the final flush) rather than non-fatal replacement decoding (`Stream.decodeText()` defaults to non-fatal), and frame strictly on `\n` (allowing `\r\n`): treat any nonempty unterminated trailing buffer at EOF as a malformed/truncated reply rather than completing a pending caller. Test invalid UTF-8 bytes, a split multibyte character, an unterminated EOF frame, and a failed stdout read.
-- Register the one-shot `Deferred` before writing the request, and remove it on every exit path with `Effect.acquireUseRelease`. Bound in-flight work with a `Semaphore` around the request, never inside reply dispatch.
-- Treat unknown and duplicate reply ids as terminal protocol noise: ignore them or report them, but never await, acquire, or release a permit for them (verify under cap `1` that noise replies never release a permit early).
-- End inbound queues with `Queue.end` (or fail them with `Queue.fail`) after the producer stops, and drain with `Stream.fromQueue` before failing pending callers or closing the supervisor.
-- Producer completion does not imply consumer completion. A closed pipe, child exit, or ended stream only closes the source; buffered values and consumer fibers still need to finish or be interrupted by their owning Scope.
-- Own the handle, queues, reader, writer, and dispatcher with the service's Layer/Scope. `Layer.effect` supplies the Scope for `forkScoped`; do not create a nested `Effect.scoped` that closes the child while the service is still live.
