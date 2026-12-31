@@ -60,7 +60,7 @@ it.effect(
   "coordinates fiber startup with Deferred and releases scoped resources",
   () =>
     Effect.gen(function* checkConcurrency() {
-      const started = yield* Deferred.make<string>();
+      const started = yield* Deferred.make<undefined>();
       const released = yield* Ref.make(0);
 
       yield* Effect.scoped(
@@ -70,7 +70,7 @@ it.effect(
           );
 
           yield* Effect.forkScoped(
-            Deferred.succeed(started, "ready").pipe(
+            Deferred.succeed(started, undefined).pipe(
               Effect.andThen(Effect.never)
             )
           );

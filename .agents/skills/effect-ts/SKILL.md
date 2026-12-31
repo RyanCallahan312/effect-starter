@@ -10,10 +10,10 @@ Target `effect@4.2.2` and the nearest `AGENTS.md`. Protect observable behavior, 
 
 ## Source rule
 
-1. Batch discovery. Read the owning implementation, closest tests and the relevant section below together. Use the package's imports and fixtures as examples. Keep large files in memory; return just signatures, changed regions and failing diagnostics. Skip repeat reads, full manifests and success logs.
+1. Aim to reach an edit after one discovery batch and at most one API batch. Read the owning implementation, closest tests and the relevant section below together. Use the package's imports and fixtures as examples. Keep large files in memory; return just signatures, changed regions and failing diagnostics. Choose sections by heading; avoid reprinting whole files or successful logs.
 2. Missing signatures: batch `bun run lookup-api Effect.forEach Stream.map --limit 1` (limit per name, includes interface members). Use `--module effect/sql/SqlClient afterCommit` for a specific interface method. Avoid whole dependency files.
-3. Trace the writer, Scope and failure windows. Reproduce bugs first. Write the feature and its tests in one coherent pass; include the failure after each side effect. Exercise real wiring in tests, avoiding duplicate smoke scripts.
-4. `bun run fix <paths>`, then collect package typecheck and test results together. Fix the root diagnostics together. Finish with `bun run build && bun run check` and applicable E2E; `ignoreEffectSuggestionsInTscExitCode: false` makes suggestions fail. Aim for 8–12 turns on a focused change; keep every verification gate.
+3. Trace the writer, Scope and failure windows. Reproduce bugs first. Group related edits and tests; include the failure after each side effect. Exercise real wiring in tests, avoiding duplicate smoke scripts.
+4. `bun run fix <paths>` then collect package typecheck and test results concurrently, even on lint failure. Fix all root diagnostics together. Check saved outputs for every failure; return status and distinct diagnostics with locations, omitting successful logs. Finish with `bun run build && bun run check` and applicable E2E; `ignoreEffectSuggestionsInTscExitCode: false` makes suggestions fail. Aim for 8–12 turns on a focused change; keep every verification gate.
 
 ## References
 
@@ -27,9 +27,9 @@ Target `effect@4.2.2` and the nearest `AGENTS.md`. Protect observable behavior, 
 ## Repository rules
 
 - Named barrel imports; `#` in src, relative `../src/` in tests, public exports across packages. Keep features vertical. Service keys follow `@scope/pkg/slice/service/MyService` (omit `src/`, `index` and duplicate final name).
-- Model with `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`, similarly branded `TaggedClass` and `TaggedError`. Derive `typeof X.Type`; construct via `.make`. Use `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))` with `.match`, `Schema.is`, `Match.tag` or `Effect.catchTag`. Avoid runtime `_tag`/`.name`, status string comparisons, class spreads and open patch/save methods.
+- Model with `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`, similarly branded `TaggedClass` and `TaggedError`. Derive `typeof X.Type` without redeclaring a schema's name; construct via `.make`. Use `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))` with `.match`, `Schema.is`, `Match.tag` or `Effect.catchTag`. Avoid runtime `_tag`/`.name`, status string comparisons, class spreads and open patch/save methods.
 - For state or I/O use `Context.Service` with `make: Effect.gen(...)` and `static readonly layer = Layer.effect(this, this.make)`. Capture dependencies once in `make`; expose `R = never` methods via `Effect.fn("Service.method")`. Provide layers once. No inner `Effect.scoped` that releases the service early.
-- Name generators, `return yield*` failures, specify `{ concurrency }` on `Effect.all`/`Effect.forEach`, omit absent optional keys, use `obj["key"]` for index signatures and `SqlSchema` for rows. No unchecked casts, suppressions or ambient `fetch`/time/env.
+- Name generators. For yieldable errors use `return yield* MyError.make(...)` directly (TS377019); for plain errors `return yield* Effect.fail(value)`. Prefer `task.pipe(Effect.map(f))`; specify `{ concurrency }` on `Effect.all`/`Effect.forEach`, omit absent optional keys, use `obj["key"]` for index signatures and `SqlSchema` for rows. No unchecked casts, suppressions or ambient `fetch`/time/env.
 
 ## Boundary rules
 

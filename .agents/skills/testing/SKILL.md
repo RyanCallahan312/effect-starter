@@ -9,7 +9,9 @@ Prove caller-visible behavior at the smallest layer capable of rejecting a plaus
 
 - **Independent expectations:** Derive expected outcomes from domain rules or an independent reference model, never production helpers or mirrored branches.
 - **Reproduce before fixing:** Confirm a failing assertion on unchanged production first (a deterministic barrier or targeted boundary check).
-- **Regression value:** Keep tests that guard realistic regressions missed by types, Schemas, and Oxlint. Test **≥2 distinct values** for configurable limits (capacity, concurrency, TTL, retries), test mixed `Cause.combine(Fail, Interrupt)` on cancellation-sensitive recovery paths, and pipe `checkpoints.gate.enter` through `Effect.asVoid` for `void` callbacks.
+- **Regression value:** Keep tests that guard realistic regressions missed by types, Schemas, and Oxlint. Test **two different settings** for each configurable bound and adjacent excluded values, test mixed `Cause.combine(Fail, Interrupt)` on cancellation-sensitive recovery paths, and pipe `checkpoints.gate.enter` through `Effect.asVoid` for `void` callbacks.
+- **4.2.2 fast path:** `it.effect` provides `Scope`, `TestClock` and `TestConsole`; use `it.live` for real sockets/files. For a barrier use `const sync = yield* checkpoints; const gate = yield* sync.gate("step")` from `@starter/testing/sync`. A one-shot signal is `yield* Deferred.make<undefined>()` and `yield* Deferred.succeed(signal, undefined)` (Oxlint rejects `void` here). `yield* Effect.flip(op)` for typed errors; inspect `Effect.exit` for defects/interruption.
+- **Observe the vulnerable interval:** block the real operation inside its critical section, observe what cannot happen yet, interrupt or fail it, then prove cleanup and subsequent progress. For timers use `const sleeps = yield* sleepWitness()`, fork `op.pipe(sleeps.provide)` then `yield* sleeps.awaitArmed(duration)` before `TestClock.adjust`.
 
 ## Proof-Layer Router
 
