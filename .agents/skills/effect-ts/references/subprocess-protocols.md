@@ -15,6 +15,7 @@ import {
   Context,
   Deferred,
   Effect,
+  Fiber,
   HashMap,
   Layer,
   Number as Num,
@@ -120,16 +121,32 @@ const make = Effect.gen(function* makeClient() {
     })
   );
 
+  const writerFiber = yield* Effect.forkDetach(writer);
+  const readerFiber = yield* Effect.forkDetach(reader);
+  const dispatcherFiber = yield* Effect.forkDetach(dispatcher);
+
   yield* Effect.addFinalizer(() =>
-    Queue.shutdown(outbound).pipe(
-      Effect.andThen(Queue.end(inbound)),
-      Effect.andThen(Effect.yieldNow),
-      Effect.andThen(close(failed("Scope closed")))
-    )
+    Effect.gen(function* shutdown() {
+      yield* Queue.shutdown(outbound);
+      // Why: bounded drain lets reader/dispatcher flush buffered complete frames before teardown.
+      yield* Fiber.await(readerFiber).pipe(Effect.timeoutOption("50 millis"));
+      yield* Queue.end(inbound);
+      yield* Fiber.await(dispatcherFiber).pipe(
+        Effect.timeoutOption("50 millis")
+      );
+      // Why: run child termination concurrently with writer interruption so backpressured Bun stdin cannot deadlock close.
+      yield* Effect.all(
+        [
+          handle.kill().pipe(Effect.ignore),
+          Fiber.interrupt(writerFiber),
+          Fiber.interrupt(readerFiber),
+          Fiber.interrupt(dispatcherFiber),
+        ],
+        { concurrency: "unbounded", discard: true }
+      );
+      yield* close(failed("Scope closed"));
+    })
   );
-  yield* Effect.forkScoped(writer);
-  yield* Effect.forkScoped(reader);
-  yield* Effect.forkScoped(dispatcher);
 
   const send = Effect.fn("Protocol.send")(function* send(query: string) {
     const id = Id.make(yield* Ref.updateAndGet(next, Num.increment));
@@ -173,7 +190,8 @@ export class ProtocolClient extends Context.Service<
 - Consume `handle.stdout` once; inherit/ignore/drain `handle.stderr` so pipes never stall.
 - **Strict UTF-8 & newline framing:** split raw `Uint8Array` stdout bytes on `0x0a` (`\n`, stripping optional `\r`) **before** decoding each complete frame with `new TextDecoder("utf-8", { fatal: true })` (retaining incomplete trailing bytes across chunks; never decode a whole multi-line chunk first, or invalid UTF-8 in line 2 will erase a complete valid line 1 in the same read). Fail any nonempty unterminated trailing buffer at EOF as malformed/truncated, and test valid line + invalid UTF-8 inside one combined chunk.
 - Register the one-shot `Deferred` before writing and remove it via `Effect.acquireUseRelease`. Guard in-flight capacity with `Semaphore.withPermit` around `send`, never inside reply dispatch; ignore unknown/duplicate IDs without releasing permits (verify under cap `1`).
-- End/fail `inbound` after producer exit and drain buffered replies via `Stream.fromQueue` before failing remaining waiters; on scope close, stop outbound admission and coordinate a bounded reader/inbound drain _before_ failing remaining unsettled waiters (test a buffered complete reply alongside an unanswered request at immediate close without an explicit flush). Own handle/queues/fibers in the `Layer.effect` scope (no inner `Effect.scoped`).
+- End/fail `inbound` after producer exit and drain buffered replies via `Stream.fromQueue` before failing remaining waiters. On scope close or early exit, stop outbound admission first, then give the reader/dispatcher a **bounded drain** (never a single `Effect.yieldNow`!) so multiple buffered stdout pulls finish settling before failing remaining unsettled waiters—test separate stdout pulls where the last pull is buffered before close/exit alongside an unanswered sibling even if stdout stays open.
+- **Bun backpressured stdin teardown:** interrupting a blocked `Stream.run(handle.stdin)` waits for the child to exit, which deadlocks a sequential `Layer.effect` scope if `writer` tears down before `spawner.spawn`'s finalizer kills the child. After the bounded reply drain, run `handle.kill()` **concurrently** with interrupting the stdin writer (e.g., `Effect.all([handle.kill().pipe(Effect.ignore), Fiber.interrupt(writerFiber), ...], { concurrency: "unbounded" })`) before joining, and test with a fake stdin sink whose interruption finalizer awaits child termination. Own handle/queues/fibers in the `Layer.effect` scope (no inner `Effect.scoped`).
 - Use `Deferred.poll` after drain to check settlement without parallel boolean flags:
 
 ```ts test
