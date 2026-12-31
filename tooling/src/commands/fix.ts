@@ -2,6 +2,7 @@ import {
   Console,
   Effect,
   FileSystem,
+  Option,
   Path,
   Redacted,
   Runtime,
@@ -44,11 +45,47 @@ const emitOutput = Effect.fn("Tooling.fix.emitOutput")(function* emitOutput(
   }
 });
 
+const hints = Effect.fn("Tooling.fix.hints")(function* hints(
+  output: string,
+  diagnose: boolean
+) {
+  if (diagnose && output.includes("anti-slop(require-readable-spacing)")) {
+    yield* Console.error(
+      "Spacing: run bun run fix <paths> to insert structural blank lines."
+    );
+  }
+
+  if (output.includes("strict(no-name-comparison)")) {
+    yield* Console.error(
+      "Names: use the owner predicate or model the closed set with Schema.Literals and an exhaustive Match."
+    );
+  }
+
+  if (/\bTS377030\b/u.test(output)) {
+    yield* Console.error(
+      "Effect: Trace the first unknown or any channel. Map boundary failures to a tagged error and keep requirements specific to service identifiers."
+    );
+  }
+});
+
+const typecheckManifest = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      scripts: Schema.Struct({
+        typecheck: Schema.String.check(Schema.isPattern(/\S/u)),
+      }),
+    })
+  )
+);
+
 const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
-  function* verificationOwners(targets: readonly string[]) {
+  function* verificationOwners(targets: readonly string[], diagnose: boolean) {
+    const command = diagnose ? "fix --diagnose" : "fix --verify";
+    const scripts = diagnose ? "typecheck" : "typecheck and test";
+
     if (targets.length === 0) {
       return yield* FixFailed.make({
-        message: "fix --verify needs at least one workspace directory or file.",
+        message: `${command} needs at least one workspace directory or file.`,
       });
     }
 
@@ -56,11 +93,12 @@ const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
     const fs = yield* FileSystem.FileSystem;
 
     const workspaces = yield* Effect.try({
-      try: () => discoverWorkspaces(),
+      try: () =>
+        discoverWorkspaces().toSorted((a, b) => b.dir.length - a.dir.length),
       catch: (cause) =>
         FixFailed.make({
           cause: Redacted.make(cause),
-          message: "fix --verify could not read workspace manifests.",
+          message: `${command} could not read workspace manifests.`,
         }),
     });
 
@@ -72,7 +110,7 @@ const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
         Effect.mapError((cause) =>
           FixFailed.make({
             cause: Redacted.make(cause),
-            message: `fix --verify cannot resolve ${target}.`,
+            message: `${command} cannot resolve ${target}.`,
           })
         )
       );
@@ -84,13 +122,25 @@ const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
       );
 
       if (
-        owner?.canVerify !== true ||
+        !owner ||
         target.startsWith("-") ||
         path.relative(".", target).replaceAll("\\", "/") !== relative
       ) {
         return yield* FixFailed.make({
-          message: `fix --verify needs literal paths in a workspace with typecheck and test scripts: ${target}.`,
+          message: `${command} needs literal paths inside a workspace: ${target}.`,
         });
+      }
+
+      if (!owner.canVerify && !dirs.has(owner.dir)) {
+        const manifest = yield* fs.readFileString(
+          path.join(owner.dir, "package.json")
+        );
+
+        if (!diagnose || Option.isNone(typecheckManifest(manifest))) {
+          return yield* FixFailed.make({
+            message: `${command} requires package scripts (${scripts}) in ${owner.dir}.`,
+          });
+        }
       }
 
       dirs.add(owner.dir);
@@ -101,9 +151,11 @@ const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
 );
 
 const verifyPackages = Effect.fn("Tooling.fix.verifyPackages")(
-  function* verifyPackages(dirs: readonly string[]) {
+  function* verifyPackages(dirs: readonly string[], diagnose: boolean) {
+    const scripts = diagnose ? ["typecheck"] : ["typecheck", "test"];
+
     const tasks = dirs.flatMap((dir) =>
-      ["typecheck", "test"].map((script) => ({ dir, script }))
+      scripts.map((script) => ({ dir, script }))
     );
 
     const results = yield* Effect.forEach(
@@ -123,6 +175,7 @@ const verifyPackages = Effect.fn("Tooling.fix.verifyPackages")(
         yield* Console.log(`${name}: passed`);
       } else {
         failed.push(name);
+        yield* hints(stdout + stderr, diagnose);
         yield* Console.error(
           `${name} exited with code ${code}.\n${stdout}${stderr}`.trimEnd()
         );
@@ -133,50 +186,100 @@ const verifyPackages = Effect.fn("Tooling.fix.verifyPackages")(
   }
 );
 
-// Why: run oxfmt before oxlint --fix so long declarations wrap before spacing
-// rules insert fixes, then run oxfmt once more to settle the final layout.
+const format = Effect.fn("Tooling.fix.format")(function* format(
+  targets: readonly string[]
+) {
+  const result = yield* runTool(["oxfmt", "--write", ...targets]);
+
+  if (result.code !== 0) {
+    yield* emitOutput(result.stdout, result.stderr);
+
+    return yield* FixFailed.make({
+      message: `oxfmt --write exited with code ${result.code}.`,
+    });
+  }
+});
+
+const lintTargets = Effect.fn("Tooling.fix.lintTargets")(function* lintTargets(
+  targets: readonly string[],
+  verify: boolean,
+  diagnose: boolean
+) {
+  const flags = verify || diagnose ? ["--max-warnings", "0"] : [];
+  const failures = new Set<string>();
+
+  // Why: a native fix can lengthen a binding so Oxfmt wraps it and creates a
+  // new spacing violation. Allow two safe passes, then only report leftovers.
+  for (const pass of [1, 2, 3]) {
+    const readOnly = diagnose || pass === 3;
+    const action = readOnly ? ["oxlint"] : ["oxlint", "--fix"];
+    const lint = yield* runTool([...action, ...flags, ...targets]);
+
+    if (lint.code !== 0) {
+      failures.add(`${action.join(" ")} exited with code ${lint.code}`);
+      yield* hints(lint.stdout + lint.stderr, diagnose);
+      yield* emitOutput(lint.stdout, lint.stderr);
+    }
+
+    if (readOnly) {
+      break;
+    }
+
+    const layout = yield* runTool(["oxfmt", "--check", ...targets]);
+
+    if (layout.code === 0) {
+      if (!verify && failures.size === 0) {
+        yield* emitOutput(layout.stdout, layout.stderr);
+      }
+
+      break;
+    }
+
+    // Invariant: Oxfmt exits 1 for a formatting difference, 2 for tool errors.
+    if (layout.code !== 1) {
+      yield* emitOutput(layout.stdout, layout.stderr);
+
+      return yield* FixFailed.make({
+        message: `oxfmt --check exited with code ${layout.code}.`,
+      });
+    }
+
+    yield* format(targets);
+  }
+
+  return [...failures];
+});
+
+// Why: wrap long declarations before Oxlint computes structural spacing.
 export const fixTargets = Effect.fn("Tooling.fix")(
-  function* fixTargets(targets: readonly string[], verify: boolean) {
-    const dirs = verify ? yield* verificationOwners(targets) : [];
-    const firstFormat = yield* runTool(["oxfmt", "--write", ...targets]);
+  function* fixTargets(
+    targets: readonly string[],
+    verify: boolean,
+    diagnoseOnly?: boolean
+  ) {
+    const diagnose = diagnoseOnly === true;
 
-    if (firstFormat.code !== 0) {
-      yield* emitOutput(firstFormat.stdout, firstFormat.stderr);
-
+    if (verify && diagnose) {
       return yield* FixFailed.make({
-        message: `oxfmt --write exited with code ${firstFormat.code}.`,
+        message: "fix --verify and --diagnose cannot be combined.",
       });
     }
 
-    const flags = verify ? ["--max-warnings", "0"] : [];
-    const lintFix = yield* runTool(["oxlint", "--fix", ...flags, ...targets]);
+    const checking = verify || diagnose;
+    const dirs = checking ? yield* verificationOwners(targets, diagnose) : [];
 
-    const finalFormat = yield* runTool(["oxfmt", "--write", ...targets]);
-
-    if (lintFix.code !== 0) {
-      yield* emitOutput(lintFix.stdout, lintFix.stderr);
+    if (!diagnose) {
+      yield* format(targets);
     }
 
-    if (finalFormat.code !== 0) {
-      yield* emitOutput(finalFormat.stdout, finalFormat.stderr);
+    const failures = yield* lintTargets(targets, verify, diagnose);
 
-      return yield* FixFailed.make({
-        message: `oxfmt --write exited with code ${finalFormat.code}.`,
-      });
-    }
-
-    const failures = verify ? yield* verifyPackages(dirs) : [];
-
-    if (lintFix.code !== 0) {
-      failures.unshift(`oxlint --fix exited with code ${lintFix.code}`);
+    if (checking) {
+      failures.push(...(yield* verifyPackages(dirs, diagnose)));
     }
 
     if (failures.length > 0) {
       return yield* FixFailed.make({ message: `${failures.join("; ")}.` });
-    }
-
-    if (!verify) {
-      yield* emitOutput(finalFormat.stdout, finalFormat.stderr);
     }
   },
   Effect.tapErrorTag("FixFailed", (failure) => Console.error(failure.message))
