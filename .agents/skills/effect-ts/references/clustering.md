@@ -76,6 +76,7 @@ it.live(
 ## Rules
 
 - Treat entity type, entity id, and RPC schemas as durable routing contracts. Enforce bounded ID lengths at ingress and case-exact/binary key equality (or canonical encoding) when persisting entity state in SQL so case-insensitive SQL collations never merge distinct entity IDs (`ord-A` vs `ord-a`) or exceed column limits.
+- Exercise the entity through a runner or `Entity.makeTestClient`, in addition to workflow recovery tests. Check isolation across IDs and concurrent commands to one address.
 - Keep entity-domain handlers independent of transport and storage. Compose socket/HTTP transport, Sharding, and message storage in deployment Layers.
 - Choose persistence, deduplication, retry, and external-effect idempotency as separate policies. Persisted messaging does not make an external side effect exactly once.
 - Choose local, SQL, or caller-provided storage from deployment needs; SQL is not an inherent cluster requirement. When shipping a SQL-backed entity or workflow layer, test recovery by reopening the layer in a disjoint scope against the same database, and test overlapping writes to verify mailbox serialization preserves every step.

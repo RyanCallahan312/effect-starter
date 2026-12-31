@@ -1,5 +1,7 @@
 # Foreign API Adapters
 
+Contents: [Adapter choice](#choose-the-boundary-adapter) · [Lifecycle and tests](#callbacks-events-and-streams)
+
 Keep the adapter small: translate failure, cancellation, and lifetime once, then keep the feature Effect-native.
 
 ## Choose the Boundary Adapter
@@ -14,32 +16,7 @@ Keep the adapter small: translate failure, cancellation, and lifetime once, then
 
 Normalize unknown failures immediately using the [boundary error rules](../SKILL.md#boundary-rules).
 
-```ts
-import { Effect, Redacted, Schema } from "effect";
-
-class RequestError extends Schema.TaggedError<
-  RequestError,
-  { readonly brand: unique symbol }
->()("RequestError", {
-  url: Schema.String,
-  cause: Schema.Redacted(Schema.Unknown),
-}) {}
-
-type RequestSignal = Parameters<Parameters<typeof Effect.promise>[0]>[0];
-
-declare const request: (url: string, signal: RequestSignal) => Promise<string>;
-
-export const response = Effect.tryPromise({
-  try: request.bind(null, "https://example.test"),
-  catch: (cause) =>
-    RequestError.make({
-      url: "https://example.test",
-      cause: Redacted.make(cause),
-    }),
-});
-```
-
-Use `tryPromise` even if an API claims it cannot reject. Pass its supplied `AbortSignal` to cancellation-aware APIs. Do not wrap an Effect-native API or yieldable query builder.
+Pass a unary function such as `try: async (signal) => await client.get(url, signal)` to `Effect.tryPromise`. In 4.2.2, a zero-arity function gets no signal. Binding a method with a default or rest parameter can silently reduce its arity to zero. Interrupt a pending request and check that the provider's signal aborted as well as the fiber. Leave Effect-native APIs and yieldable queries unwrapped.
 
 ## Callbacks, Events, and Streams
 
@@ -50,8 +27,10 @@ Classify structured `status`/`code` first. Accept text only under an unambiguous
 Use `Stream.fromAsyncIterable` for async iterables. For Node, Bun, and Web native streams, use an installed, compatible platform adapter. Translate foreign errors at this edge instead of exposing `unknown` downstream.
 
 ```ts test
+import { once } from "node:events";
+
 import { it } from "@effect/vitest";
-import { Effect, Redacted, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Redacted, Schema } from "effect";
 import { expect } from "vitest";
 
 class RequestError extends Schema.TaggedError<
@@ -61,6 +40,34 @@ class RequestError extends Schema.TaggedError<
   url: Schema.String,
   cause: Schema.Redacted(Schema.Unknown),
 }) {}
+
+it.effect("aborts pending I/O even with a defaulted signal parameter", () =>
+  Effect.gen(function* checkAbort() {
+    const started = yield* Deferred.make<AbortSignal>();
+
+    const client = {
+      async get(_url: string, signal = new AbortController().signal) {
+        Deferred.doneUnsafe(started, Effect.succeed(signal));
+        await once(signal, "abort");
+
+        return "late reply";
+      },
+    };
+
+    const url = "https://example.test";
+
+    const load = Effect.tryPromise({
+      try: async (signal) => await client.get(url, signal),
+      catch: (cause) => RequestError.make({ url, cause: Redacted.make(cause) }),
+    });
+
+    const fiber = yield* Effect.forkChild(load);
+    const signal = yield* Deferred.await(started);
+    yield* Fiber.interrupt(fiber);
+    expect(signal.aborted).toBe(true);
+    expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true);
+  })
+);
 
 const fetchLabel = (url: string, response: Response) =>
   Effect.tryPromise({

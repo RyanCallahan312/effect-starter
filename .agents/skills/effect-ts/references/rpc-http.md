@@ -89,7 +89,7 @@ export const websocket = (url: string) =>
 ## Readiness and disconnect cleanup
 
 - **Acquire -> replay -> ready -> bind:** Complete storage init and startup replay inside the dependency layer's `Layer.effect` acquisition before `HttpRouter.serve` binds the socket (never fork replay fire-and-forget).
-- **Sanitized typed boundary errors:** Never `Effect.orDie` recoverable storage/backend failures in RPC handlers; declare a sanitized, client-safe error variant in the RPC union (preserving domain errors and interruption) so clients/UI reset busy state and allow retries.
+- **Sanitized typed boundary errors:** Never `Effect.orDie` recoverable storage/backend failures in RPC handlers; declare a sanitized, client-safe error variant in the RPC union (preserving domain errors and interruption) so clients/UI reset busy state and allow retries. Force storage failure through the RPC call; assert the wire error, unchanged UI state and successful retry. `Effect.catchTag(..., Effect.die)` has the same failure mode as `orDie`.
 - **Scoped stream subscriber cleanup:** Register stream queues/callbacks via `Stream.unwrap` + `Effect.acquireRelease` (or `Stream.ensuring`) so client disconnect/cancellation unregisters and shuts down the queue deterministically:
 
 ```ts

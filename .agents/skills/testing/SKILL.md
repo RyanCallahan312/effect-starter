@@ -5,11 +5,11 @@ description: Design, write, debug or review Effect tests in this workspace. Use 
 
 # Testing Methodology
 
-Prove caller-visible behavior. First reproduce a bug on unchanged code. Derive expectations independently. Name a plausible wrong implementation and exercise the input or interleaving that would expose it.
+Prove caller-visible behavior. Reproduce bugs on unchanged code. Derive expectations independently. Force the interleaving that breaks a plausible alternative. Return observations from helpers; keep `expect` inside the test.
 
-- `it.effect` supplies Scope, TestClock and TestConsole. Use `it.live` for real I/O. `yield* Effect.flip(op)` exposes typed errors; check tags and fields. Use `Effect.exit` for defects, interruption and mixed `Cause.combine(Fail, Interrupt)`.
+- `it.effect` supplies Scope, TestClock and TestConsole. Use `it.live` for real I/O. Reuse the test Scope; use `Effect.scoped` only to observe an earlier close. `yield* Effect.flip(op)` exposes typed errors; check tags and fields. Use `Effect.exit` for defects, interruption and mixed `Cause.combine(Fail, Interrupt)`.
 - Signal once with `yield* Deferred.make<undefined>()` and `yield* Deferred.succeed(signal, undefined)` (`void` fails lint). For a barrier, `const sync = yield* checkpoints; const gate = yield* sync.gate("step")` from `@starter/testing/sync`. Block **inside** the operation via `gate.enter.pipe(Effect.asVoid)`, await `gate.entered`, assert the competing state, then `yield* gate.release` or interrupt and prove progress.
-- `const sleeps = yield* sleepWitness()`; fork `op.pipe(sleeps.provide)` and await `sleeps.awaitArmed(duration)` before `TestClock.adjust`. Exercise two settings for configurable bounds plus just-outside values. For multiple resources test each one independently.
+- `const sleeps = yield* sleepWitness()`; fork `op.pipe(sleeps.provide)` and await `sleeps.awaitArmed(duration)` before `TestClock.adjust`. Check two settings and just-outside values for configurable bounds. For multiple resources test each one independently.
 
 ## Proof-Layer Router
 

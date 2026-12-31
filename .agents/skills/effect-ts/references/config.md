@@ -12,6 +12,8 @@ Read credentials with `Config.Redacted` and keep them wrapped in `Schema.Redacte
 
 ## Define Typed Recipes
 
+During migration trace which exports actually read configuration. An unused validator or a name like `configuredLayer` does not establish a startup dependency. Preserve independent constructors, defaults and error channels. Test absent, empty, malformed and failing providers. Pass `{ preserveEmptyStrings: true }` to `ConfigProvider.fromUnknown` to exercise an actual empty value.
+
 Parse configuration at startup using Effect 4's typed constructors—prefer `Config.String`, `Config.Int`, `Config.Finite`, `Config.Boolean`, `Config.Duration`, and `Config.Redacted` over `Config.schema` for standard settings, then refine into domain schemas if needed. Use `Config.option` when absence has domain meaning and `Config.withDefault` for fallbacks (relevant but invalid values like `"bad"` still fail).
 
 ```ts
@@ -61,6 +63,21 @@ import { Config, ConfigProvider, Effect, Layer } from "effect";
 import { expect } from "vitest";
 
 const port = Config.Int("PORT");
+
+it.effect("distinguishes empty text from an absent setting", () =>
+  Effect.gen(function* checkEmpty() {
+    const name = Config.String("TEAM").pipe(Config.withDefault("local"));
+
+    const empty = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({ TEAM: "" }, { preserveEmptyStrings: true })
+    );
+
+    const missing = ConfigProvider.layer(ConfigProvider.fromUnknown({}));
+
+    expect(yield* name.pipe(Effect.provide(empty))).toBe("");
+    expect(yield* name.pipe(Effect.provide(missing))).toBe("local");
+  })
+);
 
 it.effect("resolves primary overrides ahead of fallback defaults", () =>
   Effect.gen(function* checkPrecedence() {

@@ -6,13 +6,14 @@ license: MIT
 
 # Effect v4
 
-Target `effect@4.2.2`. Preserve public callers, defaults and resource lifetimes.
+Target `effect@4.2.2`. Preserve public behavior, including when configuration is read and resources close.
 
 ## Source rule
 
-- Batch the change site, closest tests and relevant reference section. Keep large reads in memory. Return only changed regions, needed signatures and distinct diagnostics. Batch unknown signatures with `bun run lookup-api Effect.forEach Stream.map --limit 1`. Also accepts interface/namespace members and installed Bun platform names. Check the matched name for fuzzy results.
-- Reproduce bugs. Write related code and behavioral tests together. Run `bun run fix --verify <changed-files>` for literal paths in workspaces with typecheck and test scripts. This runs both even on lint failure. Otherwise run applicable checks separately; for Markdown use `bun run oxfmt --write <files>`.
-- Resolve missing imports before cascading unsafe types. Fix all root diagnostics in a batch. Finish with `bun run build && bun run check` and relevant E2E. Suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`).
+1. Read the change site and closest test together. Use the matching reference section directly. If blocked on a signature, batch missing names in one `bun run lookup-api Effect.forEach Stream.map --limit 1`. Check fuzzy matches; skip speculative searches.
+2. Reproduce bugs first. Edit related code and tests together. Keep reads and logs in memory; show only relevant excerpts and distinct failures.
+3. `bun run fix --verify <changed-files>` formats, lints, typechecks and tests even on lint failure (literal workspace paths with both scripts). Fix missing imports first; batch related fixes. Suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`).
+4. Finish with `bun run check` and applicable E2E. Turbo's `typecheck` includes workspace builds. Build separately when requested, needed earlier for declarations or outside this graph.
 
 ## References
 
@@ -26,11 +27,12 @@ Target `effect@4.2.2`. Preserve public callers, defaults and resource lifetimes.
 ## Repository rules
 
 - Barrel imports; `#` in src, relative `../src/` in tests, package exports across boundaries. Deterministic keys: `@scope/pkg/slice/service/MyService` (omit `src/`, `index` and duplicate final name).
-- `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`; brand `TaggedClass` and `TaggedError` likewise. Use `.make`, distinct schema/type names and `typeof X.Type`. Narrow via `Schema.is`, `Match.tag`, `Effect.catchTag` or `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))`. No runtime tag/name comparisons, casts, class spreads or generic patch methods.
+- `const IdSchema = Schema.String.pipe(Schema.brand("Id")); type Id = typeof IdSchema.Type`. Keep schema and type names distinct. Domain records: `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`; brand `TaggedClass` and `TaggedError` likewise. Construct with `.make`.
+- `Schema.decodeUnknownEffect` for unknown input, `Schema.decodeEffect` for the encoded type. Narrow with `Schema.is`, `Match.tag`, `Effect.catchTag` or `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))`. No casts, runtime tag/name comparisons, class spreads or generic patches.
 - `Context.Service` captures dependencies once in `make: Effect.gen(...)`; `static readonly layer = Layer.effect(this, this.make)`. Return `R = never` methods via `Effect.fn("Service.method")`. Provide once at the owning scope.
 - Name generators; `return yield* MyError.make(...)` for yieldable errors, `return yield* Effect.fail(value)` otherwise. Prefer `task.pipe(Effect.map(f))`. Specify `concurrency` on `Effect.all` and `Effect.forEach`. Omit absent optional keys; use `obj["key"]` for index signatures.
 
 ## Boundary rules
 
-- Decode unknowns once (`SqlSchema` for rows). Validate finite bounds on inputs and totals before mutation. Map expected failures to typed errors with `cause: Schema.Redacted(Schema.Unknown)` via `Redacted.make(cause)`. Translate to safe wire errors. Test cause identity and absence of leaks.
-- Use capabilities for I/O and time. Preserve defects and interruption, including mixed causes. Retry only transient idempotent operations. Keep remote work outside transactions. Prove shutdown while blocked, commit failure, restart and policy near-misses.
+- Decode at ingress (`SqlSchema` for rows). Validate finite bounds on inputs and totals before mutation. Map expected failures to typed errors with `cause: Schema.Redacted(Schema.Unknown)` via `Redacted.make(cause)`. Translate to safe wire errors. Test cause identity and absence of leaks.
+- Inject I/O and time. Preserve defects and interruption, including mixed causes. Retry only transient idempotent operations. Keep remote work outside transactions. Prove shutdown while blocked, commit failure, restart and policy near-misses.
