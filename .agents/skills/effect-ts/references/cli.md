@@ -1,12 +1,26 @@
 # Thin CLI adapters
 
+Contents: [Command and parser](#command-and-parser) · [Real CLI proof](#real-cli-proof)
+
+## Command and parser
+
+For machine output, keep stdout empty on errors, including parser failures. In 4.2.2 route `InvalidInvocation` via `CliOutput.Presenter` for both entry points; leave explicit help/version intact.
+
 Import the group and literal schema from [shared contracts](./rpc-http.md). The first declarations stand in for those imports. Only the entry point chooses a transport. The command receives a scoped client and formats a single response; it owns no retry, validation or persistence policy.
 
 ```ts test
 import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
-import { Console, Context, Effect, Layer, Schema } from "effect";
-import { Command, Flag } from "effect/cli";
+import {
+  Console,
+  Context,
+  Effect,
+  flow,
+  Layer,
+  Predicate,
+  Schema,
+} from "effect";
+import { CliOutput, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import {
   Rpc,
@@ -59,8 +73,23 @@ const summary = Command.make(
     )
 );
 
-export const runWith = Command.runWith(summary, { version: "1.0.0" });
-export const program = Command.run(summary, { version: "1.0.0" });
+const diagnostics = Effect.provideService(CliOutput.Presenter, {
+  present: (event) =>
+    Predicate.isTagged(event, "InvalidInvocation")
+      ? CliOutput.Formatter.use((formatter) =>
+          Console.error(formatter.formatErrors(event.errors))
+        )
+      : CliOutput.defaultPresenter.present(event),
+});
+
+export const runWith = flow(
+  Command.runWith(summary, { version: "1.0.0" }),
+  diagnostics
+);
+
+export const program = Command.run(summary, { version: "1.0.0" }).pipe(
+  diagnostics
+);
 
 const fixture = Api.toLayer({
   Summary: ({ region }) =>
@@ -78,6 +107,21 @@ it.effect(
       expect(yield* TestConsole.logLines).toEqual(['{"count":8}']);
       expect(yield* TestConsole.errorLines).toEqual([]);
     }).pipe(Effect.provide([fixture, TestConsole.layer, BunServices.layer]))
+);
+
+it.effect("rejects invalid flags without writing usage to stdout", () =>
+  Effect.gen(function* invalidRegion() {
+    const client = yield* RpcTest.makeClient(Api);
+
+    const failure = yield* runWith(["--region", "unknown"]).pipe(
+      Effect.provideService(Client, client),
+      Effect.flip
+    );
+
+    expect(failure).toBeDefined();
+    expect(yield* TestConsole.logLines).toEqual([]);
+    expect((yield* TestConsole.errorLines).length).toBeGreaterThan(0);
+  }).pipe(Effect.provide([fixture, TestConsole.layer, BunServices.layer]))
 );
 ```
 

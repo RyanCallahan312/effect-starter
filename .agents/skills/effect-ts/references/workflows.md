@@ -1,5 +1,7 @@
 # Durable Workflows
 
+Contents: [Signatures](#422-quick-signatures) · [In-memory proof](#minimal-422-pattern--in-memory-proof) · [Rules](#rules)
+
 Read this only for work that must survive suspension or process restart. Import from `effect/workflow` (unstable APIs are permitted by config).
 
 ## 4.2.2 Quick Signatures
@@ -99,6 +101,9 @@ it.effect("replays idempotently and retries transient activity failures", () =>
 ```
 
 ## Rules
+
+- **Reverse compensation:** call methods through their service (`() => port.release(id)`) to preserve `this`. If strict rollback order matters, await durable completion of each undo before the next; queuing a failed undo alone cannot establish that order. Block the first undo, inject a retry, and assert the next has yet to start.
+- **External signals:** expose a typed decision helper or deferred from the package entry, keyed by execution ID. Exercise both decisions through that public API from a separate caller.
 
 - **Idempotent external effects & ambiguous outcomes:** activities can rerun after an external call or DB commit—key every external write by business/activity idempotency key; never claim exactly-once delivery or use random request IDs as `idempotencyKey`. Distinguish uncertain/lost-reply failures on side-effecting calls (e.g., payment charges) from confirmed no-write rejections: after bounded retries, reconcile the uncertain outcome durably by key (or surface an indeterminate/reconciliation state rather than compensating a possibly committed charge) before releasing upstream reservations.
 - **Durable deadline arbitration:** Effect 4.2.2 caches a `DurableDeferred` vs `DurableClock` race only when a branch wins on a run, not when the clock completes while suspended—so a late signal arriving before replay can overtake an already-fired deadline. Persist the deadline and decision timestamp (or arbitrate completion through a single durable state/activity) and test delayed replay after both clock expiry and late arrival.

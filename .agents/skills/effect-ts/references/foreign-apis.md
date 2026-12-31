@@ -45,7 +45,7 @@ Use `tryPromise` even if an API claims it cannot reject. Pass its supplied `Abor
 
 Use `Effect.callback` for a single completion and return the foreign cancellation finalizer when one exists. Guard synchronous registration work inside `Effect.callback` so an exception thrown before registration completes translates to a redacted typed error rather than escaping as an unredacted defect, and test that path directly. Use `Stream.callback` for repeated values; acquire the listener in stream scope and remove it when that scope closes. Do not let a listener, timer, or subscription outlive its Effect scope.
 
-When classifying foreign failures into transient vs. permanent typed errors for retry policy, inspect structured fields (`status`, `code`) first; if falling back to message text, match only explicit HTTP/status syntax—never bare numeric substrings that can collide with business IDs (for example an account number preceding `HTTP 401`)—and default ambiguous errors to non-retryable.
+Classify structured `status`/`code` first. Accept text only under an unambiguous provider format. Conflicting, historical or unknown statuses fail closed: test a permanent denial mentioning an earlier transient response and assert a single call.
 
 Use `Stream.fromAsyncIterable` for async iterables. For Node, Bun, and Web native streams, use an installed, compatible platform adapter. Translate foreign errors at this edge instead of exposing `unknown` downstream.
 

@@ -4,6 +4,8 @@ Use `Schedule` instead of hand-written sleep loops for retries, repeats, polling
 
 ## Core rules
 
+- Retry only an explicit allowlist of transient failures. Prove exact attempts for neighboring excluded codes, unknowns and permanent failures, even if diagnostic text mentions a retryable code.
+
 - `Effect.retry` retries typed failures only (never defects/interruption); `Effect.repeat` repeats successes. The effect runs once before the first schedule step (`Schedule.recurs(3)` = 1 initial run + 3 retries).
 - Backoff & bounds: `Schedule.exponential("100 millis").pipe(Schedule.jittered, Schedule.upTo({ times: 4 }))`; `Schedule.spaced` delays after completion, `Schedule.fixed` aligns to cadence; combine via `Schedule.max([...])` (all continue, slowest delay) or `Schedule.min([...])` (any continues, fastest delay).
 - Retry **only** classified transient idempotent errors via `Effect.retry({ while: (e) => ..., schedule })`. To honor provider `Retry-After`, pipe into `Schedule.setInputType<Err>()`, `Schedule.modifyDelay(({ input, duration }) => Effect.succeed(Duration.max(duration, retryAfter)))`.

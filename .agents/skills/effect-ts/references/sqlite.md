@@ -20,7 +20,7 @@ Select the driver once in the owning package's `package.json` via conditional `#
 - Acquire one `SqlClient.SqlClient` per `Layer.effect` scope and reuse it across all queries (Effect SQLite drivers serialize one connection via a semaphore—never acquire per query). Keep short-lived clients only for backup verification and restore rehearsals.
 - Run PRAGMAs **before** `Migrator.make` (foreign keys and journal mode cannot change inside a transaction):
   - `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 5000`, `PRAGMA synchronous = NORMAL` (or `FULL` for power-loss durability) are **per connection**.
-  - `PRAGMA journal_mode = WAL` is persistent for file DBs (not `:memory:`); check the returned mode reports `wal`.
+  - `PRAGMA journal_mode = WAL` is persistent for file DBs; verify `wal` only for file-backed databases. Preserve supported memory modes, including `:memory:` and SQLite memory URIs.
 - `Migrator.make` records migrations in `effect_sql_migrations`. Treat applied migrations as immutable; test schema upgrades against a DB with prior migrations already recorded, and assert startup/migration errors preserve the underlying driver diagnostic inside their redacted cause.
 
 ```ts
@@ -105,6 +105,7 @@ it.effect("encodes and decodes JSON TEXT columns through SqlSchema", () =>
 ## Transactions and units of work
 
 - Wrap dependent mutations in `sql.withTransaction(...)`; keep remote fetches outside the transaction. For concurrent WAL snapshot reads, use a separate read-only client layer.
+- For staged files, reject nesting when only the outer commit can transfer ownership. Set a committed flag in `sql.afterCommit` inside `sql.withTransaction`; scoped cleanup removes only uncommitted files. Leave connection acquisition and transaction work interruptible. Test cancellation while a sibling holds the sole connection; cleanup must finish before releasing it.
 - **Transaction-escape guard:** When exposing write handles inside a `UnitOfWork.transaction` callback, capture `const owner = yield* Effect.serviceOption(sql.transactionService)` on entry and verify `current.value === owner.value` + `SqlClient.activeTransactionConnection(current.value)` before every write so escaped closures cannot run under autocommit or another transaction.
 - Test rollback on both failure and interruption (neither write survives), plus transaction-level (`COMMIT`) SQL failure mapping into your redacted store error.
 
@@ -112,7 +113,7 @@ it.effect("encodes and decodes JSON TEXT columns through SqlSchema", () =>
 
 WAL databases hold uncommitted-to-main pages in `-wal`/`-shm` sidecars; never copy only the main file. Run `VACUUM INTO ${backupPath}` (outside any transaction) into a fresh private temp directory, then verify on a **fresh** `SqlClient` connection (open with `disableWAL: true` or normal read-write mode—opening a fresh non-WAL snapshot with `readonly: true` when no `-wal`/`-shm` exists can fail under SQLite drivers):
 
-1. `PRAGMA integrity_check` returns exactly `"ok"` and `PRAGMA foreign_key_check` returns `0` rows.
+1. `PRAGMA integrity_check` returns exactly `"ok"` and `PRAGMA foreign_key_check` returns `0` rows. Test each failure separately: a readable DB with a CHECK violation (insert with `PRAGMA ignore_check_constraints = ON`, then verify on a fresh connection) and an orphan row. Opening a broken file alone cannot prove either result was checked.
 2. Verify latest migration history and a representative read query.
 3. Reclaim incomplete staging directories on failure. In tests, prove verification inspects the **backup file** (not the live DB) by diverging/corrupting only one of the two files after `VACUUM INTO`.
 
