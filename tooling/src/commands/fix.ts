@@ -238,8 +238,10 @@ export const fixTargets = Effect.fn("Tooling.fix")(
   function* fixTargets(
     targets: readonly string[],
     verify: boolean,
-    diagnose: boolean
+    diagnoseOnly?: boolean
   ) {
+    const diagnose = diagnoseOnly === true;
+
     if (verify && diagnose) {
       return yield* FixFailed.make({
         message: "fix --verify and --diagnose cannot be combined.",

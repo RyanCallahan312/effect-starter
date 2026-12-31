@@ -6,14 +6,14 @@ license: MIT
 
 # Effect v4
 
-Use `effect@4.2.2`. Preserve configuration timing, cancellation and restart behavior.
+Use `effect@4.2.2`. Preserve the public contract, including configuration timing, cancellation and restart behavior.
 
 ## Behavioral contract
 
 [Test](../testing/SKILL.md) plausible regressions at the public entry. Assert exact results, effects and unchanged state.
 
 - Use distinguishable data. Two unequal contributions to one total expose an overwrite. Two eligible items expose reversed ordering.
-- For contention, hold one writer and observe the competing attempt. A simultaneous launch still allows serial execution.
+- For contention, hold one writer and observe the competing attempt. Concurrent launches can run serially.
 - Check a fault against live state, retry and reopened state. Count writes and deliveries on replay. Interrupt between starting and acknowledging an operation.
 
 ## Repository rules
@@ -31,7 +31,7 @@ Use `effect@4.2.2`. Preserve configuration timing, cancellation and restart beha
 
 ## Source rule
 
-`bun run lookup-api Effect.forEach --limit 1` prints declarations; `--list FileSystem.File` lists members. Check fuzzy matches. `bun run lookup-ref --list sqlite` lists sections. Set `concurrency` on `Effect.forEach` and `Effect.all`. `Effect.partition` returns `[passes, fails]`.
+`bun run lookup-api Effect.forEach --limit 1` prints declarations; `--list FileSystem.File` lists members. Check fuzzy matches. `bun run lookup-ref sqlite#file-ownership` reads a section; `--list sqlite` lists IDs. Set `concurrency` on `Effect.forEach` and `Effect.all`. `Effect.partition` returns `[passes, fails]`.
 
 ## Verification
 

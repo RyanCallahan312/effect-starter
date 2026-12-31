@@ -2,6 +2,8 @@
 
 Use `bun run lookup-api Effect.forEach FileSystem.File.Info.mode --limit 1` for installed declarations. `--list FileSystem.File` lists members. `--module @effect/platform-bun/BunServices layer` selects an installed adapter. `ui/Command.make` picks the UI module. `--module effect/ui/html/testing HtmlPlay.make HtmlLocator.role` searches a directory, including direct child exports. Check the exact symbol: prefix and substring matches are allowed. Limits apply per name. Missing names fail the command and leave successful declarations on stdout. Treat scoped `Related to` names as suggestions; query them for declarations. See [source rule](../SKILL.md#source-rule).
 
+For directly installed adapters, `bun run lookup-api SqliteClient.make --limit 2` shows up to two matching drivers. Select one with `@effect/sqlite-bun/SqliteClient.make`. Packages with conflicting physical installs are omitted.
+
 ## Effect 4.2.2 Export-Path Map
 
 | Need | Public import |
