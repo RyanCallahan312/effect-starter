@@ -1,16 +1,13 @@
-# Clustering and Entities
+# Clustering and entities
 
-Read this only for distributed entities, sharding, or cluster-backed workflows. Import from `effect/cluster` (unstable APIs are permitted by config).
+Import from `effect/cluster`. The entity type, ID, and RPC schemas are durable routing keys. Validate ID lengths and preserve exact equality in SQL.
 
-## 4.2.2 Quick Signatures
+## 4.2.2 quick signatures
 
-- `Entity.make(type, rpcs)` -> `.toLayer(build)`, `.of(handlers)`, `.client` (yields `(entityId: string) => Client`), `Entity.makeTestClient(entity, layer)` (requires `ShardingConfig.layer()`).
-- `TestRunner.layer`: self-contained in-memory cluster layer (`Sharding | Runners | MessageStorage | MemoryDriver`). Provide it directly with `ClusterWorkflowEngine.layer` and entity/workflow `.toLayer(...)` under `it.live` (so `Sharding`'s shard-assignment loop advances without freezing `TestClock`).
-- `ShardingConfig.layer(overrides?)`, `ClusterWorkflowEngine.layer` (requires `Sharding | MessageStorage`).
+- `Entity.make(type, rpcs)` provides `.toLayer(build)`, `.of(handlers)` and `.client`. Default per-address handling is sequential. Use `Rpc.fork` only for independent work.
+- `Entity.makeTestClient(entity, layer)` with `ShardingConfig.layer()` isolates handlers under `it.effect`. `TestRunner.layer` supplies live in-memory sharding and message storage for integration tests. Use `it.live` so shard assignment can advance.
 
-## Minimal 4.2.2 Entity & Deterministic Test Proof
-
-Define `Rpc.make` methods, group them with `Entity.make`, register state and handlers with `.toLayer` + the entity's `.of(...)`. Use `TestRunner.layer` (under `it.live`) for full in-memory cluster/sharding/workflow integration tests, or `Entity.makeTestClient` (with `ShardingConfig.layer()`) for isolated entity unit tests under `it.effect`.
+## Minimal 4.2.2 entity & deterministic test proof
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -66,25 +63,8 @@ it.live(
 );
 ```
 
-## Choose
+## Durable storage
 
-- Define Schema-backed RPC payload, success, and typed-error contracts first.
-- Define an addressable entity with `Entity.make`, then register handlers with the returned entity's `.toLayer` and `.of(...)` methods.
-- Access entity clients via `yield* MyEntity.client` and address by entity id. Handlers run sequentially per entity by default; opt into concurrent reads with `Rpc.fork` only when state and ordering make it safe.
-- Use `TestRunner.layer` for in-memory cluster tests.
+`SingleRunner.layer({ runnerStorage: "sql" })` needs `SqlClient.SqlClient` and `Digest.Digest` (`Digest.layerWebCrypto` from `effect/crypto`). Share one runner with `ClusterWorkflowEngine.layer` and the entity layer. Persist domain transitions independently of message delivery. Deduplicate external writes by a stable provider key.
 
-## Rules
-
-- Treat entity type, entity id, and RPC schemas as durable routing contracts. Enforce bounded ID lengths at ingress and case-exact/binary key equality (or canonical encoding) when persisting entity state in SQL so case-insensitive SQL collations never merge distinct entity IDs (`ord-A` vs `ord-a`) or exceed column limits.
-- Exercise the entity through a runner or `Entity.makeTestClient`, in addition to workflow recovery tests. Check isolation across IDs and concurrent commands to one address.
-- Keep entity-domain handlers independent of transport and storage. Compose socket/HTTP transport, Sharding, and message storage in deployment Layers.
-- Choose persistence, deduplication, retry, and external-effect idempotency as separate policies. Persisted messaging does not make an external side effect exactly once.
-- Choose local, SQL, or caller-provided storage from deployment needs; SQL is not an inherent cluster requirement. When shipping a SQL-backed entity or workflow layer, test recovery by reopening the layer in a disjoint scope against the same database, and test overlapping writes to verify mailbox serialization preserves every step.
-
-## Do not
-
-- Do not put transport sockets, storage clients, or deployment credentials in entity behavior.
-- Do not assume volatile messages survive failure, or that persisted messages eliminate duplicate delivery and recovery work.
-- Do not fork entity handlers merely to improve throughput without defining ordering, mailbox, and concurrent-state safety.
-
-For advanced options (sharding, message storage, `ClusterWorkflowEngine`), run: `bun run lookup-api --module effect/cluster <Symbol>`.
+Prove routing through `yield* MyEntity.client`. Send overlapping commands to one ID and a distinct command to another. Close the whole graph; reopen on the same file in a disjoint scope. Check every step through the client and resume the [workflow](./workflows.md) after a lost provider reply. Count actual dispatches.

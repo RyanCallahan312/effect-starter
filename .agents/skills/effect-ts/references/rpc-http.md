@@ -158,6 +158,6 @@ export const subscribeRevisions = (
 
 `RpcTest` exercises handlers in memory. For the transport:
 
-1. Hold replay; assert listener acquisition waits and never starts on replay failure. Bind `127.0.0.1` with `port: 0` (preserve `0` with `??`). Read `(yield* HttpServer.HttpServer).address` after binding.
+1. Hold replay with a known stored item. Assert binding waits and never starts on failure. Release that gate and read the item through each real transport on the same running server. Bind `127.0.0.1` with `port: 0` (preserve `0` with `??`). Read `(yield* HttpServer.HttpServer).address` after binding.
 2. Use `yield* RpcClient.make(Catalog)` with each protocol layer. Keep client scopes open for stream consumption. Check unary calls, stream order and typed failures. Fail a real write; verify the UI restores controls, preserves data and can retry.
 3. Disconnect the earlier of two subscribers. Publish again; prove the survivor receives it. Close clients before the server and check zero subscribers.

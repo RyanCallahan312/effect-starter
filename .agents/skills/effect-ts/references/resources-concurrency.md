@@ -15,13 +15,13 @@ Contents: [Ownership](#ownership) · [Fibers](#fibers-and-synchronization) · [C
 ## Coordination primitives
 
 - One result: `Deferred.succeed(d, value)` wins once. `Deferred.await(d)` waits. `Deferred.poll(d)` returns an optional completion Effect.
-- Atomic update: `Ref.modify` returns `[result, next]`. Use `Effect.tx` for multiple transactional collections. Persist durable checkpoints and leases.
+- One state: `Ref.modify(ref, s => [out, next])`. Multiple cells: `yield* TxRef.make(initial)`, then `TxRef.get(cell)` / `TxRef.set(cell, next)` inside `Effect.tx(operation)`. Put the checks, reads and writes in one transaction and each snapshot in its own. Keep external effects out: the body can rerun. Race opposing writes across shared sources and sample totals during contention.
 - Bounded `Queue.offer` waits for space. `Queue.end` drains; `Queue.shutdown` discards. [Reply dispatch](./subprocess-protocols.md) must never need the caller's permit.
-- Share `yield* Semaphore.make(limit)` across batches. Wrap each provider call in `sem.withPermit(task)`. At capacity, start another batch; check entries as each permit returns.
 
 ## Bounded parallelism
 
-`Effect.all` and `Effect.forEach` take `{ concurrency: 4 }` (`1` sequential). `Effect.zip` and `Effect.zipWith` take `{ concurrent: true }`. `Effect.all` fails fast; add `mode: "result"` for independent outcomes. `Effect.validate` accumulates failures. `Effect.partition(items, run, { concurrency })` and `Array.partition(items, toResult)` both return `[passes, fails]`.
+- `Effect.forEach(items, run, { concurrency: n })` limits active jobs in one traversal. A shared `yield* Semaphore.make(n)` with `sem.withPermit(task)` caps work across calls. Distinguish job slots, provider calls and [cache misses](./caching.md). Test each bound where work enters. Hold `n` distinct jobs and count starts before release with one extra queued. A cached or duplicate job may bypass a provider gate.
+- `Effect.zip` and `Effect.zipWith` use `{ concurrent: true }`. `Effect.all` fails fast; add `mode: "result"` for independent outcomes. `Effect.validate` accumulates failures. `Effect.partition(items, run, { concurrency })` and `Array.partition(items, toResult)` return `[passes, fails]`.
 
 ### Supervising failures
 
@@ -29,7 +29,7 @@ Contents: [Ownership](#ownership) · [Fibers](#fibers-and-synchronization) · [C
 
 ## State and time
 
-Use `Clock` for time and sleep, `DateTime` for domain timestamps. Global timers and `Date.now` bypass `TestClock`. See [timers and barriers](../../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers) and [scheduling](./scheduling.md).
+`yield* Clock.currentTimeMillis` for an instant. Use `Clock` for time and sleep, `DateTime` for domain timestamps. Global timers and `Date.now` bypass `TestClock`. See [timers and barriers](../../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers) and [scheduling](./scheduling.md).
 
 ```ts test
 import { it } from "@effect/vitest";

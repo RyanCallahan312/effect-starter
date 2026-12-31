@@ -108,8 +108,7 @@ it.effect("rejects HEAD printed by an unborn repository", () =>
 
 ## File publication and journals
 
-- `yield* fs.open(path, options)` is scoped. Stage on the destination filesystem. Hard-link for create-only; rename for replacement. Apply the required permission bits before publication, with an explicit policy for special bits.
-- At the final `link`/`rename`, publish a competing winner or inspect the old destination. Catch a second check-then-rename or early unlink. Assert bytes, mode and cleanup. See [SQLite file ownership](./sqlite.md#file-ownership).
-- Strict UTF-8: decode bytes with `new TextDecoder("utf-8", { fatal: true })` inside `Effect.try`; encode with `new TextEncoder().encode(text)`. `Stream.decodeText` permits replacement. Keep platform codecs in the adapter when a library lacks web globals.
-- Serialize appends. Keep the wait interruptible; protect the commit and state handoff. Save the previous byte offset, `yield* file.writeAll(bytes)`, `yield* file.sync`, then publish. On failure, truncate to the saved offset and sync the rollback. If that also fails, stop admitting writes. Recovery needs durable evidence of the committed prefix; a complete line alone cannot prove success.
-- Start with committed data. Inject a partial write, failed sync and failed rollback. Interrupt both during the write and while queued. Reopen after each; check the original prefix, subsequent appends and acknowledgements.
+- `yield* fs.open(path, options)` is scoped. Stage on the destination filesystem. Own the temp directory via `fs.makeTempDirectoryScoped` **before** opening a file inside it. Close the staged handle before publication. Hard-link for create-only; rename for replacement. Apply required permission bits first and define a policy for special bits.
+- At `link`/`rename`, create a competing winner or inspect the old destination. Assert bytes, mode and cleanup even if staging fails. See [SQLite ownership](./sqlite.md#file-ownership).
+- Strict UTF-8: `new TextDecoder("utf-8", { fatal: true }).decode(bytes)` in `Effect.try`. `Stream.decodeText` permits replacement. Use `new TextEncoder().encode(text)` in the platform adapter; portable libraries lack web globals.
+- [Single-writer journals](./journals.md): atomically replace a staged and synced file, or maintain a durable commit boundary. A rejected append can survive failed truncation. Block persistence and check subscribers before and after release.

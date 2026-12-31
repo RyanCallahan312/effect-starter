@@ -74,7 +74,8 @@ Use `SqlSchema.findOne`, `findOneOption`, `findAll` or `void` with `Schema.fromJ
 - Even one autocommitted INSERT can persist after an `AFTER INSERT` trigger raises `RAISE(FAIL, 'stop')`. Test this fault and interruption with a prior record present. Reopen, check the prior record and absence of the failed write, then retry. With raw `bun:sqlite`, `db.transaction(syncFn).immediate(...)` rolls back on throw; keep the callback synchronous.
 - A callback-scoped write handle captures `yield* Effect.serviceOption(sql.transactionService)`. On every write require the same present owner by identity and `yield* SqlClient.activeTransactionConnection(current.value)`. Reject escape into autocommit, a closed transaction or another owner.
 - Include the expected revision in the UPDATE. Constrain idempotency keys in the database. Retry stale snapshots by restarting the whole safe transaction. Read related totals and rows in a single transaction.
-- Use independent connections to one file. Hold a write open, witness the competing attempt, check a WAL reader sees the prior state, then release. Race identical requests and conflicting edits. Assert both replies and reopen. To test a snapshot, commit a change **between** its two reads. Concurrent launch alone proves no overlap.
+- Use two connections to one file. Hold `BEGIN IMMEDIATE` on A, send a real command to B and witness contention (busy response or retry) before releasing A. A synchronous busy wait can block the event loop; use a separate process or bounded busy timeout. Race duplicates and conflicting edits. For a read snapshot, commit between its reads.
+- Test the public error path too. Install a failing trigger, send a valid write, assert the documented status and unchanged state. Remove the fault, retry the same command and reopen. Verify one effect and one receipt.
 
 ### File ownership
 

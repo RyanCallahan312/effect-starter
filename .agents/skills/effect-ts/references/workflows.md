@@ -7,7 +7,7 @@ Contents: [Activities](#activities-and-replay) · [Rollback](#rollback) · [Sign
 Import from `effect/workflow`. `Workflow.make(name, { payload, success, error, idempotencyKey })` provides `.toLayer(fn)` and `.execute(payload)`. With `{ discard: true }` execution returns the ID for `.interrupt(id)`, `.resume(id)` and `.poll(id)` (an Option of `Workflow.Complete` with `exit`, or `Workflow.Suspended`).
 
 - `Activity.make({ name, success, error, execute })`; `Activity.retry({ times, schedule, while })`. `Activity.CurrentAttempt` starts at 1. Keep `Activity.idempotencyKey(name)` stable across retries. Count actual provider calls, including retries and replay.
-- Use the same schema for provider results, activity success and final output. Preserve opaque IDs. Test an unusual valid ID through replay. A stricter final constructor can fail **after** a charge.
+- Reuse provider schemas in activity and final results. For a new receipt expose the stable IDs as named top-level fields; keep internal records private. Replay with unusual valid IDs and assert the complete public receipt. A stricter final constructor can fail **after** a charge.
 - `WorkflowEngine.layerMemory` for tests. `ClusterWorkflowEngine.layer` from `effect/cluster` needs `Sharding` and `MessageStorage`; pair with `TestRunner.layer` or [durable storage](./clustering.md). Version incompatible graphs, schemas and policy changes.
 
 ```ts test

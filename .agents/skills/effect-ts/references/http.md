@@ -58,13 +58,13 @@ it.effect(
 Validate Host (including port) and exact Origin **before** dispatch or upgrade. Ignore forwarded headers from untrusted peers. Reject violations with `403` and `Cache-Control: no-store`. On same-origin GETs check fetch metadata. CORS does not protect WebSockets. On Bun, `upgradeWith` cannot set custom `101` headers.
 
 - `const socket = yield* request.upgrade` on the server. Client: `yield* Socket.makeWebSocket(url)` with `Socket.layerWebSocketConstructorGlobal` (`effect/socket`). Keep `yield* socket.reader` and `yield* socket.writer` in the same connection scope. `yield* reader.pull` returns a nonempty batch; `yield* writer.write(text)` sends one frame.
-- For credit-based delivery, a batch of acknowledgements can release only frames already outstanding when it arrived. Keep separate cursors per connection; bound each backlog. Test two subscribers, invalid and coalesced acknowledgements, and disconnect during replay. For a finite follower, assert at the server that the final acknowledgement arrives before disconnect.
+- For credit-based delivery, a batch of acknowledgements can release only frames already outstanding when it arrived. Keep separate cursors per connection; bound each backlog. Test two subscribers, invalid and coalesced acknowledgements, and disconnect during replay. Disconnect the earlier subscriber, publish and read again on the survivor. Block the output write; use a protocol barrier to rule out an early acknowledgement. Release and check the final acknowledgement before disconnect.
 
 ## Choose a client
 
 Use `HttpClient.HttpClient` with immutable `HttpClientRequest` values. Allowlist outbound headers; never forward incoming cookies or authorization by default. `HttpClient.filterStatusOk` treats non-2xx as errors. Decode once via `HttpClientResponse.schemaBodyJson`, `schemaJson` or `schemaNoBody`.
 
-- `HttpClient.retryTransient({ retryOn: "errors-and-responses", times: 3, schedule })` only for idempotent requests. Set `times`: unbounded by default. `Retry-After` sets a minimum delay; cap with `Schedule.while(HttpClient.retryAfterAtMost(max))`. For narrower policies specify allowed statuses. Test neighboring non-retryable codes. After `409`/`412` use `Cache.invalidate` or `Cache.refresh` before re-evaluating.
+- `HttpClient.retryTransient({ retryOn: "errors-and-responses", times: 3, schedule })` only for idempotent requests. Set `times`: unbounded by default. `Retry-After` sets a minimum delay; cap with `Schedule.while(HttpClient.retryAfterAtMost(max))`. For narrower policies specify allowed statuses. Test adjacent excluded statuses, a transport failure, and a malformed 200 body. Assert exact calls, delays and the typed error. After `409`/`412` use `Cache.invalidate` or `Cache.refresh` before re-evaluating.
 - `HttpClient.withRateLimiter({ limiter, window, limit, key, times })` uses `RateLimiter` from `effect/persistence`; set a finite retry count.
 
 ## Rules

@@ -1,30 +1,15 @@
-# Foreign API Adapters
+# Foreign API adapters
 
-Contents: [Adapter choice](#choose-the-boundary-adapter) · [Lifecycle and tests](#callbacks-events-and-streams)
+## Choose the boundary adapter
 
-Keep the adapter small: translate failure, cancellation, and lifetime once, then keep the feature Effect-native.
+- Safe synchronous work: `Effect.sync`. May throw: `Effect.try({ try, catch })`.
+- Promise or a throw before returning one: `Effect.tryPromise({ try: signal => client.get(url, signal), catch: classify })`. Only a function with positive arity receives the signal. Default parameters, rest parameters and binding can silently break cancellation. Assert the pending provider actually aborts.
+- Leave native Effects and yieldable queries unwrapped. Map unknown failures to [typed errors with redacted causes](../SKILL.md#boundary-rules). Share one [retry classifier](./scheduling.md#classify-once) across adapters. Preserve a known typed rejection before checking status or text.
 
-## Choose the Boundary Adapter
+## Callbacks, events, and streams
 
-| Foreign API | Use |
-| --- | --- |
-| Cannot throw | `Effect.sync` |
-| May throw synchronously | `Effect.try({ try, catch })` |
-| Returns a Promise or may throw before returning one | `Effect.tryPromise({ try, catch })` |
-| Reports one callback result | `Effect.callback` |
-| Reports many values | `Stream.callback` |
-
-Normalize unknown failures immediately using the [boundary error rules](../SKILL.md#boundary-rules).
-
-Pass a unary function such as `try: async (signal) => await client.get(url, signal)` to `Effect.tryPromise`. In 4.2.2, a zero-arity function gets no signal. Binding a method with a default or rest parameter can silently reduce its arity to zero. Interrupt a pending request and check that the provider's signal aborted as well as the fiber. Leave Effect-native APIs and yieldable queries unwrapped.
-
-## Callbacks, Events, and Streams
-
-Use `Effect.callback` for a single completion and return the foreign cancellation finalizer when one exists. Guard synchronous registration work inside `Effect.callback` so an exception thrown before registration completes translates to a redacted typed error rather than escaping as an unredacted defect, and test that path directly. Use `Stream.callback` for repeated values; acquire the listener in stream scope and remove it when that scope closes. Do not let a listener, timer, or subscription outlive its Effect scope.
-
-Prefer structured `status`/`code`. Match a documented text format in full: even a leading retryable code may describe history. Test conflicts, unknowns and permanent denials with an earlier transient code both first and last. Assert one call.
-
-Use `Stream.fromAsyncIterable` for async iterables. For Node, Bun, and Web native streams, use an installed, compatible platform adapter. Translate foreign errors at this edge instead of exposing `unknown` downstream.
+- One completion: `Effect.callback<A, E>(resume => ...)`. Guard registration itself with `try`/`catch`; translate a synchronous throw with `resume(Effect.fail(classify(error)))`. Return `Effect.sync(cancel)` when the provider supplies a cancellation handle. Test registration failure, late completion and cancellation.
+- Many values: `Stream.callback`; scope listener removal to the stream. Use `Stream.fromAsyncIterable` for async iterables or a compatible platform stream adapter.
 
 ```ts test
 import { once } from "node:events";

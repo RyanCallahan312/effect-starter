@@ -2,19 +2,17 @@
 
 Contents: [Secrets](#secret-injection-and-error-masking) · [Recipes](#define-typed-recipes) · [Providers](#install-providers-at-the-boundary)
 
-Read settings through `Config` and `ConfigProvider`, not `process.env`.
-
 ## Secret injection and error masking
 
-See [secrets and deployment](../../../../README.md#secrets-and-deployment) for the optional Varlock generators (`bun run gen env` and `bun run gen infra`) and script delegation. Incompatible existing commands stop generation before any writes. After `bun install`, validate with `bun run env:check` and inject settings with `bun run env:run <command>`. The base workspace runs offline; `env = false` in `bunfig.toml` disables automatic `.env` loading.
+`bunfig.toml` disables automatic `.env` loading. Optional [Varlock](../../../../README.md#secrets-and-deployment): `bun run gen env`, `bun install`, `bun run env:check`, `bun run env:run <command>`.
 
-Read credentials with `Config.Redacted` and keep them wrapped in `Schema.Redacted(Schema.String)` until the consuming adapter. Parse errors can contain input even when the **success** value is redacted. As in the [generated config](../../../../turbo/generators/templates/env/src/config.ts.hbs), apply a final per-key mask after defaults or optional handling. Fail with the key alone; never interpolate input or the provider error. If a separate typed boundary error must retain a cause, use `Schema.Redacted(Schema.Unknown)` and `Redacted.make(cause)`.
+`yield* Config.Redacted(key)`; keep `Schema.Redacted(Schema.String)` wrapped until use. Errors can include even redacted input. Mask failures **after** defaults or optional handling, reporting just the key ([template](../../../../turbo/generators/templates/env/src/config.ts.hbs)). Wrap retained causes in `Redacted.make`.
 
 ## Define Typed Recipes
 
-During migration trace which exports actually read configuration. An unused validator or a name like `configuredLayer` does not establish a startup dependency. Preserve independent constructors, defaults and error channels. Test absent, empty, malformed and failing providers. Pass `{ preserveEmptyStrings: true }` to `ConfigProvider.fromUnknown` to exercise an actual empty value.
+Preserve which constructors read settings and when. An unused validator does not create a startup dependency. Test missing, empty, invalid and failing providers. Use `ConfigProvider.fromUnknown(data, { preserveEmptyStrings: true })` for empty strings.
 
-Parse configuration at startup using Effect 4's typed constructors—prefer `Config.String`, `Config.Int`, `Config.Finite`, `Config.Boolean`, `Config.Duration`, and `Config.Redacted` over `Config.schema` for standard settings, then refine into domain schemas if needed. Use `Config.option` when absence has domain meaning and `Config.withDefault` for fallbacks (relevant but invalid values like `"bad"` still fail).
+`Config.String`, `Config.Int`, `Config.Finite`, `Config.Boolean` and `Config.Duration` are yieldable when applied to a key. `Config.schema(codec, key)` handles other formats. `Config.option` preserves absence; `Config.withDefault` covers missing values, while malformed values still fail.
 
 ```ts
 import { Config, ConfigProvider, Effect } from "effect";

@@ -6,7 +6,7 @@ Contents: [Component and host](#component-and-host) · [Kit](#kit-chooser) · [O
 
 Enable `"allowedExperimentalApis": ["effect/ui"]` in the web app only. Use `effect/ui` for logic, `effect/ui/html` for the host and `effect/ui/kit` for controls. Keep `init`, `update` and `view` pure. Return commands as data; provide handlers nearby. Launch `BrowserHost.mount` via `Layer.launch`. Assign stable distinct keys to repeated components, including sibling `Field` controls.
 
-- Let `HtmlSubscription.onConnectivity` own `online` and trigger reconnect work. Loopback can still work when offline.
+- Let `HtmlSubscription.onConnectivity` own `online` and trigger reconnect work. Loopback can still work when offline. Keep an unsaved draft open through disconnect and reconnect. Check its text, enabled actions and eventual save through the mounted app.
 - Increment `generation` on edits and clears. Reject stale refreshes and replies during a dialog. Test a fresh refresh after editing, then a pending refresh released **after** confirming a clear.
 - Success follows persistence. Map [RPC](./rpc-http.md) and storage errors to failure messages. Fail an actual command, verify unchanged data and enabled controls, then retry.
 - Assert exact membership, quantities and order **per rendered group**. Record two distinct changes, including an empty result, reject a third and undo the latest. Check the restored inputs and enabled actions.
