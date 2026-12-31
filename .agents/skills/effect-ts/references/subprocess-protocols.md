@@ -120,7 +120,13 @@ const make = Effect.gen(function* makeClient() {
     })
   );
 
-  yield* Effect.addFinalizer(() => close(failed("Scope closed")));
+  yield* Effect.addFinalizer(() =>
+    Queue.shutdown(outbound).pipe(
+      Effect.andThen(Queue.end(inbound)),
+      Effect.andThen(Effect.yieldNow),
+      Effect.andThen(close(failed("Scope closed")))
+    )
+  );
   yield* Effect.forkScoped(writer);
   yield* Effect.forkScoped(reader);
   yield* Effect.forkScoped(dispatcher);
@@ -165,9 +171,9 @@ export class ProtocolClient extends Context.Service<
 ## Rules
 
 - Consume `handle.stdout` once; inherit/ignore/drain `handle.stderr` so pipes never stall.
-- **Strict UTF-8 & newline framing:** decode stdout bytes with `new TextDecoder("utf-8", { fatal: true })` (including final flush; `Stream.decodeText()` defaults to non-fatal replacement) and frame strictly on `\n` (allowing `\r\n`), failing any nonempty unterminated trailing buffer at EOF as malformed/truncated rather than delivering a partial reply.
+- **Strict UTF-8 & newline framing:** split raw `Uint8Array` stdout bytes on `0x0a` (`\n`, stripping optional `\r`) **before** decoding each complete frame with `new TextDecoder("utf-8", { fatal: true })` (retaining incomplete trailing bytes across chunks; never decode a whole multi-line chunk first, or invalid UTF-8 in line 2 will erase a complete valid line 1 in the same read). Fail any nonempty unterminated trailing buffer at EOF as malformed/truncated, and test valid line + invalid UTF-8 inside one combined chunk.
 - Register the one-shot `Deferred` before writing and remove it via `Effect.acquireUseRelease`. Guard in-flight capacity with `Semaphore.withPermit` around `send`, never inside reply dispatch; ignore unknown/duplicate IDs without releasing permits (verify under cap `1`).
-- End/fail `inbound` after producer exit and drain buffered replies via `Stream.fromQueue` before failing remaining waiters; shut down `outbound` on close so late callers fail cleanly. Own handle/queues/fibers in the `Layer.effect` scope (no inner `Effect.scoped`).
+- End/fail `inbound` after producer exit and drain buffered replies via `Stream.fromQueue` before failing remaining waiters; on scope close, stop outbound admission and coordinate a bounded reader/inbound drain _before_ failing remaining unsettled waiters (test a buffered complete reply alongside an unanswered request at immediate close without an explicit flush). Own handle/queues/fibers in the `Layer.effect` scope (no inner `Effect.scoped`).
 - Use `Deferred.poll` after drain to check settlement without parallel boolean flags:
 
 ```ts test

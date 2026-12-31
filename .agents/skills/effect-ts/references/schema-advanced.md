@@ -4,7 +4,7 @@ Contents: [Schema Classes & Aggregates](#model-domain-concepts-as-schema-classes
 
 ## Model Domain Concepts as Schema Classes
 
-Default named domain concepts to branded `Schema.Class` (`Schema.Struct` for anonymous shapes, `Schema.Opaque` for nominal plain objects, `Schema.Literals` for closed name sets). Apply constraints before `Schema.brand(...)`. Always construct with `.make(...)` (never `new`, enforced by `newSchemaClass: "error"`). Because `.make(...)` throws a synchronous defect on constraint violations (such as overflowing `Schema.Finite`), check untrusted inputs and computed numbers first or use `.makeEffect(...)` and map rejections into a typed domain error.
+Default named domain concepts to branded `Schema.Class` (`Schema.Struct` for anonymous shapes, `Schema.Opaque` for nominal plain objects, `Schema.Literals` for closed name sets). Apply constraints before `Schema.brand(...)`. Always construct with `.make(...)` (never `new`, enforced by `newSchemaClass: "error"`). Because `.make(...)` throws a synchronous defect on constraint violations (such as overflowing `Schema.Finite`), guard numeric inputs and computed sums positively (`Schema.is(Schema.Finite)(x) && x > 0`, never `if (x <= 0)` or `if (available < x)` which let `NaN` through) or use `.makeEffect(...)` before state writes and map rejections into a typed domain error; test `NaN`, negative, and overflow inputs.
 
 ```ts
 import { Schema } from "effect";
