@@ -22,7 +22,7 @@ Pass a unary function such as `try: async (signal) => await client.get(url, sign
 
 Use `Effect.callback` for a single completion and return the foreign cancellation finalizer when one exists. Guard synchronous registration work inside `Effect.callback` so an exception thrown before registration completes translates to a redacted typed error rather than escaping as an unredacted defect, and test that path directly. Use `Stream.callback` for repeated values; acquire the listener in stream scope and remove it when that scope closes. Do not let a listener, timer, or subscription outlive its Effect scope.
 
-Classify structured `status`/`code` first. Accept text only under an unambiguous provider format. Conflicting, historical or unknown statuses fail closed: test a permanent denial mentioning an earlier transient response and assert a single call.
+Prefer structured `status`/`code`. Match a documented text format in full: even a leading retryable code may describe history. Test conflicts, unknowns and permanent denials with an earlier transient code both first and last. Assert one call.
 
 Use `Stream.fromAsyncIterable` for async iterables. For Node, Bun, and Web native streams, use an installed, compatible platform adapter. Translate foreign errors at this edge instead of exposing `unknown` downstream.
 

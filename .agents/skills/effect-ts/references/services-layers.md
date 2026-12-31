@@ -1,12 +1,10 @@
-# Services, Layers, and Modules
+# Services, layers and modules
 
-Contents: [Colocate a Capability](#colocate-a-capability) · [Pure Models and Ports](#pure-models-and-ports) · [Build and Compose Layers](#build-and-compose-layers)
+Contents: [Service](#colocate-a-capability) · [Ports](#pure-models-and-ports) · [Layers](#build-and-compose-layers)
 
-## Colocate a Capability
+## Colocate a capability
 
-Use `bun run gen slice` for new slices (`src/<slice>/model.ts`, `service.ts`, `<slice>.ts`). Import via `#<slice>/model` inside `src/` and `../src/<slice>/<slice>.ts` from `test/`.
-
-Expose `make` and `layer` as static members on `Context.Service` and derive the contract with `Effect.Success<typeof make>` (no duplicate handwritten interface). Yield dependency services inside `make` so methods have `R = never`:
+[Generate a slice](./architecture.md#generated-slice) for a new capability. Keep pure models outside services. Use `Context.Service` for owned I/O, mutable state and swappable dependencies. Expose `make` and `layer` as static members. Infer operations via `Effect.Success<typeof make>`; yield dependencies during construction so methods have `R = never`.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -58,25 +56,17 @@ it.effect(
 );
 ```
 
-## Pure Models and Ports
+## Pure models and ports
 
-- Use `Context.Service` only for owned I/O, state, or swappable runtime seams—keep pure domain models and functions outside services (in a sibling primitive module if light clients need them without layers).
-- For multi-implementation ports, check alternate implementations with `Self.of(...)` and provide with `Layer.succeed`.
-- Give services deterministic package+path keys (`@scope/pkg/slice/service/DraftSlot`; omit `src/` and `index`, deduplicate matching filename/class). Wrap every Effect-returning service operation and exported generator in `Effect.fn("Namespace.method")`.
+- Check alternate implementations with `Self.of(...)`. Use `Effect.fn("Namespace.method")` for exported generators and effectful operations.
+- Keys follow package and source path: `@scope/pkg/slice/service/DraftSlot`. Omit `src/`, `index` and duplicate final name.
 
-## Build and Compose Layers
+## Build and compose layers
 
-| Need                                              | Layer API             |
-| ------------------------------------------------- | --------------------- |
-| `make` factory, effectful, or scoped construction | `Layer.effect`        |
-| Existing implementation or test double            | `Layer.succeed`       |
-| Lazy synchronous construction                     | `Layer.sync`          |
-| Lifecycle work with no service                    | `Layer.effectDiscard` |
-| Config/discovery selects a layer                  | `Layer.unwrap`        |
-
-- Use `Layer.provide` to satisfy and hide dependencies, `Layer.provideMerge` only when callers also need them, and `Layer.mergeAll` for independent peers. Provide one merged runtime layer near the entrypoint; reuse the same layer value to share scoped resources.
-- **Acquisition errors & `.d.ts` hygiene:** Effect 4.2.2 has no layer-level mapError/fail helper—translate failures inside `make` / `Layer.effect` with `Effect.mapError` + `Redacted.make(cause)`. Export every error class and branded schema referenced by an exported layer/service signature to prevent `TS2883`/`TS2527`/`TS4023` on `bun run build`.
-- **Lifetime & background fibers:** Acquire shared clients (DB, HTTP pools) once per `Layer.effect` scope via `Effect.acquireRelease`—never per call, and never wrap acquisition in an inner `Effect.scoped`. Fork long-lived workers/streams with `Effect.forkScoped` so layer acquisition completes ([resource ownership](./resources-concurrency.md#ownership)).
+- Construction: `Layer.effect` (including scoped), `Layer.succeed` (existing value), `Layer.sync` (lazy), `Layer.effectDiscard` (lifecycle only), `Layer.unwrap` (select via config).
+- Compose: `Layer.provide` hides dependencies; `Layer.provideMerge` also exposes them. `Layer.mergeAll` combines peers. Reuse the same layer value in one graph for sharing.
+- Acquisition: `Effect.acquireRelease` once per layer. An inner `Effect.scoped` would close the client early. Start [background work](./resources-concurrency.md#ownership) with `Effect.forkScoped`.
+- Errors: map with `Effect.mapError` and `Redacted.make` inside `make`. Export every error class and branded schema in public signatures to avoid declaration failures (`TS2883`, `TS2527`, `TS4023`).
 
 ```ts
 import { Context, Effect, Layer, Redacted, Schema } from "effect";

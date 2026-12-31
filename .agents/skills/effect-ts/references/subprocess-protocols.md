@@ -1,201 +1,125 @@
 # Subprocess protocols
 
-Contents: [Signatures](#422-subprocess-quick-signatures) · [Protocol example](#protocol-example) · [Rules](#rules)
+Contents: [Process](#process-and-admission) · [Frames](#strict-frames) · [Shutdown](#shutdown-and-tests)
 
-Use for long-lived child processes exchanging multiplexed NDJSON over pipes. Keep one stdout reader, one stdin writer, and one dispatcher settling pending `Deferred` waiters.
+## Process and admission
 
-## 4.2.2 Subprocess Quick Signatures
+- `ChildProcess.make(cmd, args, { stdin: "pipe", stdout: "pipe", stderr: "inherit", forceKillAfter: "1 second" })` from `effect/process`. `yield* spawner.spawn(cmd)` returns a scoped handle. Consume stdout once; drain stderr when piped.
+- One stdin writer: `Stream.fromQueue(outbound).pipe(Stream.encodeText, Stream.run(handle.stdin))`. Create `outbound` with `Queue.bounded<string, Cause.Done>(capacity)`. Include `\n` on each encoded request. Treat `false` from `Queue.offer` as closed.
+- Share `yield* Semaphore.make(limit)`. `sem.withPermit(send(request))` covers admission through reply. With `Effect.acquireUseRelease`, register a fresh ID and `Deferred` in a pending map before enqueueing, await the reply, then remove the entry even on cancellation.
+- Dispatch replies independently of permits. Settle the matching waiter with `Deferred.succeed`. Unknown and repeated IDs change no counts. Test these with capacity one and assert the next real request still progresses.
 
-- `ChildProcess.make(cmd, args, { stdin: "pipe", stdout: "pipe", stderr: "inherit" | "pipe" })`, `ChildProcessSpawner.ChildProcessSpawner` (`spawner.spawn(cmd)` returns scoped handle with `stdin: Sink`, `stdout: Stream`, `stderr: Stream`, `exitCode`, `kill`).
-- Test doubles: `ChildProcessSpawner.make(() => Effect.succeed(ChildProcessSpawner.makeHandle({ pid: ChildProcessSpawner.ProcessId(1), exitCode, exitStatus, isRunning, kill, stdin: Sink.drain, stdout, stderr, all: Stream.empty, getInputFd: () => Sink.drain, getOutputFd: () => Stream.empty, unref: Effect.succeed(Effect.void) })))`, `ChildProcessSpawner.ExitCode(n)`, `Data.taggedEnum<ChildProcessSpawner.ExitStatus>()`.
-- Framing & queues: `Queue.bounded<T, E | Cause.Done>(cap)`, `Queue.end(q)` (drain), `Queue.shutdown(q)` (close), `Stream.fromQueue(q)`, `Stream.runIntoQueue(q)`, `Semaphore.make(n)`.
+## Strict frames
 
-## Protocol example
+`Stream.decodeText` may substitute U+FFFD. For strict newline framing, split bytes before decoding. A complete earlier value must reach the dispatcher even if a later frame in that pull fails. The example handles JSON strings, bounds each frame and accepts CRLF via JSON whitespace. Map decoder, schema and pipe errors at the protocol boundary.
 
-```ts
-import {
-  Context,
-  Deferred,
-  Effect,
-  Fiber,
-  HashMap,
-  Layer,
-  Number as Num,
-  Option,
-  Queue,
-  Redacted,
-  Ref,
-  Schema,
-  Semaphore,
-  Stream,
-} from "effect";
-import type { Cause } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+```ts test
+import { it } from "@effect/vitest";
+import { Effect, Redacted, Schema, Stream } from "effect";
+import { expect } from "vitest";
 
-const Id = Schema.Int.pipe(Schema.brand("RequestId"));
+const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.String));
 
-const encode = Schema.encodeEffect(
-  Schema.fromJsonString(Schema.Struct({ id: Id, query: Schema.String }))
-);
+const capacity = 4096;
 
-const Reply = Schema.Struct({ id: Id, value: Schema.String });
-const decode = Schema.decodeEffect(Schema.fromJsonString(Reply));
-
-class ProtocolError extends Schema.TaggedError<
-  ProtocolError,
+class InvalidFrame extends Schema.TaggedError<
+  InvalidFrame,
   { readonly brand: unique symbol }
->()("ProtocolError", { cause: Schema.Redacted(Schema.Unknown) }) {}
+>()("InvalidFrame", {
+  reason: Schema.Literals(["overflow", "truncated", "utf-8"]),
+  cause: Schema.optional(Schema.Redacted(Schema.Unknown)),
+}) {}
 
-const failed = (cause: unknown) =>
-  ProtocolError.make({ cause: Redacted.make(cause) });
+const readFrames = Effect.fn("Protocol.readFrames")(function* readFrames<E, R>(
+  input: Stream.Stream<Uint8Array, E, R>,
+  deliver: (value: string) => Effect.Effect<void>
+) {
+  const frame = new Uint8Array(capacity);
 
-const make = Effect.gen(function* makeClient() {
-  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const decoder = new TextDecoder("utf-8", { fatal: true });
 
-  const handle = yield* spawner.spawn(
-    ChildProcess.make("worker", [], {
-      forceKillAfter: "1 second",
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "inherit",
+  let size = 0;
+
+  yield* Stream.runForEach(
+    input,
+    Effect.fnUntraced(function* consume(chunk) {
+      for (const byte of chunk) {
+        if (byte === 10) {
+          const bytes = frame.subarray(0, size);
+
+          const line = yield* Effect.try({
+            try: () => decoder.decode(bytes),
+            catch: (cause) =>
+              InvalidFrame.make({
+                reason: "utf-8",
+                cause: Redacted.make(cause),
+              }),
+          });
+
+          yield* deliver(yield* decode(line));
+
+          size = 0;
+        } else if (size === capacity) {
+          return yield* InvalidFrame.make({ reason: "overflow" });
+        } else {
+          frame[size] = byte;
+          size += 1;
+        }
+      }
     })
   );
 
-  const empty = HashMap.empty<
-    typeof Id.Type,
-    Deferred.Deferred<string, ProtocolError>
-  >();
-
-  const pending = yield* Ref.make(empty);
-  const next = yield* Ref.make(0);
-  const permits = yield* Semaphore.make(8);
-
-  const inbound = yield* Queue.bounded<
-    typeof Reply.Type,
-    ProtocolError | Cause.Done
-  >(64);
-
-  const outbound = yield* Queue.bounded<string, Cause.Done>(64);
-
-  const close = Effect.fn("Protocol.close")(function* close(
-    reason: ProtocolError
-  ) {
-    yield* Queue.shutdown(outbound);
-    const waiters = yield* Ref.getAndSet(pending, empty);
-    yield* Effect.forEach(
-      HashMap.values(waiters),
-      (waiter) => Deferred.fail(waiter, reason),
-      { concurrency: 1, discard: true }
-    );
-  });
-
-  const reader = handle.stdout.pipe(
-    Stream.decodeText(),
-    Stream.splitLines,
-    Stream.mapEffect((line) => decode(line), { concurrency: 1 }),
-    Stream.mapError(failed),
-    Stream.runIntoQueue(inbound)
-  );
-
-  const writer = Stream.fromQueue(outbound).pipe(
-    Stream.encodeText,
-    Stream.run(handle.stdin),
-    Effect.matchEffect({
-      onFailure: (cause) => Queue.fail(inbound, failed(cause)),
-      onSuccess: () => Effect.void,
-    })
-  );
-
-  const dispatch = Effect.fn("Protocol.dispatch")(function* dispatch(
-    reply: typeof Reply.Type
-  ) {
-    const waiter = HashMap.get(yield* Ref.get(pending), reply.id);
-
-    if (Option.isSome(waiter)) {
-      yield* Deferred.succeed(waiter.value, reply.value);
-    }
-  });
-
-  const dispatcher = Stream.fromQueue(inbound).pipe(
-    Stream.runForEach(dispatch),
-    Effect.matchEffect({
-      onFailure: close,
-      onSuccess: () => close(failed("Premature EOF")),
-    })
-  );
-
-  const writerFiber = yield* Effect.forkDetach(writer);
-  const readerFiber = yield* Effect.forkDetach(reader);
-  const dispatcherFiber = yield* Effect.forkDetach(dispatcher);
-
-  yield* Effect.addFinalizer(() =>
-    Effect.gen(function* shutdown() {
-      yield* Queue.shutdown(outbound);
-      // Why: bounded drain lets reader/dispatcher flush buffered complete frames before teardown.
-      yield* Fiber.await(readerFiber).pipe(Effect.timeoutOption("50 millis"));
-      yield* Queue.end(inbound);
-      yield* Fiber.await(dispatcherFiber).pipe(
-        Effect.timeoutOption("50 millis")
-      );
-      // Why: run child termination concurrently with writer interruption so backpressured Bun stdin cannot deadlock close.
-      yield* Effect.all(
-        [
-          handle.kill({ forceKillAfter: "1 second" }).pipe(Effect.ignore),
-          Fiber.interrupt(writerFiber),
-          Fiber.interrupt(readerFiber),
-          Fiber.interrupt(dispatcherFiber),
-        ],
-        { concurrency: "unbounded", discard: true }
-      );
-      yield* close(failed("Scope closed"));
-    })
-  );
-
-  const send = Effect.fn("Protocol.send")(function* send(query: string) {
-    const id = Id.make(yield* Ref.updateAndGet(next, Num.increment));
-    const line = yield* encode({ id, query });
-    const reply = yield* Deferred.make<string, ProtocolError>();
-
-    return yield* Effect.acquireUseRelease(
-      Ref.update(pending, (map) => HashMap.set(map, id, reply)),
-      () =>
-        Effect.gen(function* wait() {
-          const accepted = yield* Queue.offer(outbound, `${line}\n`);
-
-          if (!accepted) {
-            return yield* failed("Worker closed");
-          }
-
-          return yield* Deferred.await(reply);
-        }),
-      () => Ref.update(pending, (map) => HashMap.remove(map, id))
-    );
-  });
-
-  return {
-    request: Effect.fn("Protocol.request")((query: string) =>
-      permits.withPermit(send(query))
-    ),
-  };
+  if (size > 0) {
+    return yield* InvalidFrame.make({ reason: "truncated" });
+  }
 });
 
-export class ProtocolClient extends Context.Service<
-  ProtocolClient,
-  Effect.Success<typeof make>
->()("app/ProtocolClient") {
-  static readonly make = make;
-  static readonly layer = Layer.effect(this, this.make);
-}
+it.effect(
+  "delivers split UTF-8 before a malformed frame in the same pull",
+  () =>
+    Effect.gen(function* checkFrames() {
+      const received: string[] = [];
+
+      const input = Stream.make(
+        new Uint8Array([34, 195]),
+        new Uint8Array([169, 34, 13, 10, 34, 128, 34, 10])
+      );
+
+      const error = yield* Effect.flip(
+        readFrames(input, (s) =>
+          Effect.sync(() => {
+            received.push(s);
+          })
+        )
+      );
+
+      expect(error).toMatchObject({ reason: "utf-8" });
+      expect(received).toEqual(["é"]);
+    })
+);
+
+const read = (n: number) =>
+  readFrames(Stream.make(new Uint8Array(n)), () => Effect.void);
+
+it.effect("rejects oversize and unterminated frames", () =>
+  Effect.gen(function* checkLimits() {
+    expect(yield* Effect.flip(read(capacity))).toMatchObject({
+      reason: "truncated",
+    });
+    expect(yield* Effect.flip(read(capacity + 1))).toMatchObject({
+      reason: "overflow",
+    });
+  })
+);
 ```
 
-## Rules
+## Shutdown and tests
 
-- Consume `handle.stdout` once; inherit/ignore/drain `handle.stderr` so pipes never stall.
-- **Strict UTF-8 & newline framing:** split raw `Uint8Array` stdout bytes on `0x0a` (`\n`, stripping optional `\r`) **before** decoding each complete frame with `new TextDecoder("utf-8", { fatal: true })` (retaining incomplete trailing bytes across chunks; never decode a whole multi-line chunk first, or invalid UTF-8 in line 2 will erase a complete valid line 1 in the same read). Fail any nonempty unterminated trailing buffer at EOF as malformed/truncated, and test valid line + invalid UTF-8 inside one combined chunk.
-- Register the one-shot `Deferred` before writing and remove it via `Effect.acquireUseRelease`. Guard in-flight capacity with `Semaphore.withPermit` around `send`, never inside reply dispatch; ignore unknown/duplicate IDs without releasing permits (verify under cap `1`).
-- End/fail `inbound` after producer exit and drain buffered replies via `Stream.fromQueue` before failing remaining waiters. On scope close or early exit, stop outbound admission first, then give the reader/dispatcher a **bounded drain** (never a single `Effect.yieldNow`!) so multiple buffered stdout pulls finish settling before failing remaining unsettled waiters—test separate stdout pulls where the last pull is buffered before close/exit alongside an unanswered sibling even if stdout stays open.
-- **Bound termination:** set a finite `forceKillAfter` on both spawn and `handle.kill` for children ignoring SIGTERM. After draining, kill concurrently with writer interruption: Bun stdin teardown can await child exit. Test a blocked sink and a worker ignoring graceful termination. Keep handle, queues and fibers in the same layer scope.
-- Use `Deferred.poll` after drain to check settlement without parallel boolean flags:
+Observe reader, writer and `handle.exitStatus` even if stdout stays open. A supervisor can own all three via `Effect.forkChild`. Register shutdown before admitting work; keep cleanup within the same layer lifetime.
+
+1. On failure, exit or scope close, stop admission (`Queue.shutdown(outbound)`). Allow a bounded drain via `Fiber.await(reader).pipe(Effect.timeoutOption(deadline))`. For queued replies, `Queue.end(inbound)` drains; `Queue.shutdown` discards. Wait for dispatch before failing unresolved callers.
+2. Terminate the child **concurrently** with interrupting the writer: Bun stdin teardown can require child exit. Set `forceKillAfter` on spawn and `handle.kill`. Await all owned fibers.
+3. Fake with `ChildProcessSpawner.make`, `makeHandle`, `ProcessId`, `ExitCode` and `Data.taggedEnum<ChildProcessSpawner.ExitStatus>()` ([complete handle](./platform.md#rules)). Test a blocked sink and a child ignoring graceful termination. Queue separate stdout pulls before close or exit, including an unanswered sibling. Assert all complete replies, failure of the sibling and no late writes.
 
 ```ts test
 import { it } from "@effect/vitest";

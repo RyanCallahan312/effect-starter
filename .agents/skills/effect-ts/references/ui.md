@@ -1,25 +1,26 @@
 # Effect UI in the browser
 
-Contents: [Component and host](#component-and-host) · [Kit chooser](#kit-chooser) · [Overlays](#overlays-and-docking) · [Storage](#isolate-browser-storage) · [Session](#session-and-time) · [Bundle](#bundle-boundary) · [Layout](#responsive-layout-and-charts)
+Contents: [Component and host](#component-and-host) · [Kit](#kit-chooser) · [Overlays](#overlays-and-docking) · [Storage](#isolate-browser-storage) · [Session](#session-and-time) · [Bundle](#bundle-boundary) · [Layout](#responsive-layout-and-charts)
 
 ## Component and host
 
-Give repeated child components stable, distinct `key` values (including sibling `Field` controls). Duplicate unkeyed children can fail only when mounted.
+Enable `"allowedExperimentalApis": ["effect/ui"]` in the web app only. Use `effect/ui` for logic, `effect/ui/html` for the host and `effect/ui/kit` for controls. Keep `init`, `update` and `view` pure. Return commands as data; provide handlers nearby. Launch `BrowserHost.mount` via `Layer.launch`. Assign stable distinct keys to repeated components, including sibling `Field` controls.
 
-Experimental in 4.2.2: web apps enable `"allowedExperimentalApis": ["effect/ui"]` in their own `tsconfig.json` (`tsconfig.base.json` keeps `[]`). Use `effect/ui` for logic, `effect/ui/html` for renderer/host, and `effect/ui/kit` for controls. Keep `init`, `update`, and `view` pure; return commands as data; provide handler layers near the component; launch `BrowserHost.mount` via `Layer.launch`.
+- Let `HtmlSubscription.onConnectivity` own `online` and trigger reconnect work. Loopback can still work when offline.
+- Increment `generation` on edits and clears. Reject stale refreshes and replies during a dialog. Test a fresh refresh after editing, then a pending refresh released **after** confirming a clear.
+- Success follows persistence. Map [RPC](./rpc-http.md) and storage errors to failure messages. Fail an actual command, verify unchanged data and enabled controls, then retry.
+- Assert exact membership, quantities and order **per rendered group**. Record two distinct changes, including an empty result, reject a third and undo the latest. Check the restored inputs and enabled actions.
 
-- **One writer per fact:** only `HtmlSubscription.onConnectivity` drives `online`; handle offline->online sync edge there (not in `Tick`).
-- **Stale refreshes, command status & loopback offline:** increment a `generation` counter on local edits/clears and discard stale refresh responses (including while a dialog is open). Drive persistence success banners from command completion (never optimistically before write completes) and map every recoverable RPC/storage failure to a typed UI failure message that resets busy controls. Check whether the endpoint is loopback (`localhost`/`127.0.0.1`) before locking local edits on `online: false`.
-- **Mounted testing (`effect/ui/html/testing` + `effect/ui/testing`):** `HtmlPlay.make(Comp, props)` + `TestHost.layer()`; locators `HtmlLocator.role`/`label`/`text`; actions `play.click`/`type`/`change`/`press`; assertions `play.expect(loc).toHaveAttribute`/`toHaveValue`/`toBeVisible`/`toBeFocused`/`toBeEnabled`/`toBeDisabled`; window events via `TestGlobalEvents.layer` + `TestGlobalEvents.fire("window", "offline")` + `TestHost.settle`. Verify persistence by remounting or decoding full stored payloads (not substrings), exercise production transport/command wiring on reload/error paths, and test generation guards from both sides: (a) edit first so `generation > 0` before running a fresh production refresh (a constant `0` must fail), and (b) confirm a destructive clear _before_ releasing a pending refresh so the post-dialog generation check—not the dialog-open guard—discards the stale reply.
+### Mounted tests
+
+`HtmlPlay.make(Comp, props)` + `TestHost.layer()`; `HtmlLocator.role`/`label`/`text`; `play.click`/`type`/`change`/`press`. Use `play.expect(loc).toHaveAttribute`/`toHaveValue`/`toBeVisible`/`toBeFocused`/`toBeEnabled`/`toBeDisabled`. For window events use `TestGlobalEvents.layer`, `TestGlobalEvents.fire("window", "offline")` and `TestHost.settle`. Check persistence by remounting or decoding the whole stored value.
 
 ## Kit chooser
 
-Use these 4.2.2 controls before building custom ones; run `bun run lookup-api --module effect/ui/kit <Control>` for unlisted props: `Button` (`onPress`), `Dialog` / `AlertDialog`, `Drawer` (temporary side panel), `Field` + `Input` / `Fieldset`, `Checkbox` / `CheckboxGroup`, `Switch` / `Toggle`, `ToggleGroup` / `RadioGroup`, `Tabs`, `Collapsible` / `Accordion`, `Popover` / `Menu`, `Progress` / `Meter`, `Toolbar`, `NavigationLinks` / `NavigationMenu`.
+Use `Button`, `Field` + `Input`, `Fieldset`, `Checkbox`/`CheckboxGroup`, `Switch`, `Toggle`, `ToggleGroup`/`RadioGroup`, `Tabs`, `Collapsible`/`Accordion`, `Popover`/`Menu`, `Dialog`/`AlertDialog`, `Drawer`, `Progress`/`Meter`, `Toolbar`, `NavigationLinks`/`NavigationMenu`. Check props with `bun run lookup-api --module effect/ui/kit <Control>`.
 
-Two 4.2.2 traps:
-
-- `Button` throws at render if the element also has a raw `onClick` alongside `onPress`.
-- Single-select `ToggleGroup` emits `value: []` when the active item is re-clicked; keep `$.model.mode` for required choices, or store `[]` for clearable ones.
+- On `Button`, use `onPress` alone. A simultaneous raw `onClick` throws at render.
+- Re-clicking a single-select `ToggleGroup` emits `value: []`. Preserve the current mode for required choices; store `[]` for clearable ones.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -78,7 +79,7 @@ Project `AlertDialog`/`Dialog` parts (`props: { open }`, `onEmit: { RequestedOpe
 
 ## Isolate browser storage
 
-Read `localStorage` edits separately from `sessionStorage` selection, wrapping storage getters and reads in `Effect.try`. Missing key = empty default; thrown read or corrupt JSON = `writable: false` recovery state with a non-writing persistence layer that preserves raw bytes until explicit reset. Also revalidate before writes after mount: distinguish unreadable/corrupt storage from ordinary write errors, preserve the in-memory draft on rejected saves, and transition immediately into read-only recovery (`writable: false`) with actions disabled and raw bytes intact.
+Read `localStorage` edits separately from `sessionStorage` selection. Wrap getters and reads in `Effect.try`. A missing key permits defaults. An unreadable or corrupt edit store requires `writable: false`, disabled writes and intact bytes until explicit reset. Revalidate before later writes. Keep drafts on a rejected save and distinguish a write error from corruption.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -166,4 +167,4 @@ Build via `Bun.build` with `target: "browser"`, `env: "disable"`, `metafile: tru
 
 ## Responsive layout and charts
 
-Use CSS Grid (`minmax(0, 1fr)` / bounded `auto-fill`) and container queries for compact charts. In Playwright at **375 / 1440 / 2560px**, require **0px document overflow** (`scrollWidth - clientWidth`) and **≥12px rendered SVG text** (`parseFloat(getComputedStyle(node).fontSize) * Math.hypot(m.c, m.d)` from `getScreenCTM()`).
+Use CSS Grid (`minmax(0, 1fr)` / bounded `auto-fill`) and container queries for compact charts. In Playwright at **375 / 1440 / 2560 / 3440px**, require **0px document overflow** (`scrollWidth - clientWidth`) and **≥12px rendered SVG text** (`parseFloat(getComputedStyle(node).fontSize) * Math.hypot(m.c, m.d)` from `getScreenCTM()`).

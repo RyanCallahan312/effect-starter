@@ -1,21 +1,14 @@
-# Durable Workflows
+# Durable workflows
 
-Contents: [Signatures](#422-quick-signatures) · [In-memory proof](#minimal-422-pattern--in-memory-proof) · [Deadlines](#signal-deadlines) · [Rules](#rules)
+Contents: [Activities](#activities-and-replay) · [Rollback](#rollback) · [Signals](#signal-deadlines)
 
-Read this only for work that must survive suspension or process restart. Import from `effect/workflow` (unstable APIs are permitted by config).
+## Activities and replay
 
-## 4.2.2 Quick Signatures
+Import from `effect/workflow`. `Workflow.make(name, { payload, success, error, idempotencyKey })` provides `.toLayer(fn)` and `.execute(payload)`. With `{ discard: true }` execution returns the ID for `.interrupt(id)`, `.resume(id)` and `.poll(id)` (an Option of `Workflow.Complete` with `exit`, or `Workflow.Suspended`).
 
-- `Workflow.make(name, { payload, success, error, idempotencyKey })` -> `.toLayer(fn)`, `.execute(payload, { discard? })` (`discard: true` returns `executionId`), `.poll(executionId)`, `.resume(executionId)`, `.interrupt(executionId)`.
-- `Workflow.withCompensation(effect, (value, cause) => Effect.Effect<void, never, R>)`: dual data-first or pipeable; top-level workflow steps only (not nested activities); runs LIFO on non-interrupted workflow failure—wrap compensating side effects in `Activity.make` so compensation is durable and replay-safe.
-- `Activity.make({ name, success, error, execute })`, `Activity.retry({ times?, schedule?, while? })`, `Activity.CurrentAttempt` (1-based `Context.Reference<number>`), `Activity.idempotencyKey(name, { includeAttempt? })`.
-- `DurableClock.sleep({ name, duration, inMemoryThreshold? })`: defaults to `60s` in-memory threshold (short sleeps run as in-memory activities advancing under `TestClock.adjust`; pass `inMemoryThreshold: Duration.zero` to force durable clock scheduling).
-- `DurableDeferred.make(name, { success?, error? })`, `DurableDeferred.await(d)`, `DurableDeferred.token(d)`, `DurableDeferred.succeed(d, { token, value })`, `DurableDeferred.fail(d, { token, error })`.
-- Engines: `WorkflowEngine.layerMemory` (self-contained unit tests); `ClusterWorkflowEngine.layer` from `effect/cluster` (requires `Sharding | MessageStorage`, pairs with `TestRunner.layer`).
-
-## Minimal 4.2.2 Pattern & In-Memory Proof
-
-Use a stable tag and business key. Count attempts outside the activity so a provider fake cannot hide duplicate calls.
+- `Activity.make({ name, success, error, execute })`; `Activity.retry({ times, schedule, while })`. `Activity.CurrentAttempt` starts at 1. Keep `Activity.idempotencyKey(name)` stable across retries. Count actual provider calls, including retries and replay.
+- Use the same schema for provider results, activity success and final output. Preserve opaque IDs. Test an unusual valid ID through replay. A stricter final constructor can fail **after** a charge.
+- `WorkflowEngine.layerMemory` for tests. `ClusterWorkflowEngine.layer` from `effect/cluster` needs `Sharding` and `MessageStorage`; pair with `TestRunner.layer` or [durable storage](./clustering.md). Version incompatible graphs, schemas and policy changes.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -93,11 +86,18 @@ it.effect("returns a typed failure when every attempt fails", () =>
 );
 ```
 
+## Rollback
+
+`Workflow.withCompensation(step, (value, cause) => undo)` registers an `Effect.Effect<void, never, R>` undo at workflow level, outside nested activities. On non-interrupted failure, undo runs in reverse order. Wrap external undo in an `Activity` with its own stable key. Preserve the receiver via `() => port.release(id)`.
+
+- For strict ordering, gate each undo on confirmed success of its predecessor. A dying finalizer alone cannot stop later finalizers. Bound attempts with `times` or `Schedule.upTo({ times: n })`. Capping the delay with `Schedule.min` alone can retry forever.
+- Test a blocked release and exhausted retries. Retain remaining work and resume at the first unconfirmed undo. A lost payment reply can still mean a charge. Reconcile by key or report uncertainty before releasing holds.
+
 ## Signal deadlines
 
-Persist a deadline once. Record the decision's trusted receipt time. Race the signal and the durable clock for a **wake-up**. Either can win on delayed replay. Before deciding timeout, await the engine's non-suspending read of the stored signal. A timestamp sampled before a delayed write is insufficient for a strict commit deadline; arbitrate atomically at the store in that case.
+`DurableDeferred.make(name, { success, error })`: use `DurableDeferred.await(d)` and `DurableDeferred.token(d)` in the workflow. Send `DurableDeferred.succeed(d, { token, value })` or `DurableDeferred.fail(d, { token, error })` from a separate caller. Expose typed outcomes. Test both decisions. `DurableClock.sleep({ name, duration, inMemoryThreshold })` uses an in-memory threshold of 60s by default; `Duration.zero` forces durable scheduling.
 
-This example isolates the decision after wake-up. For a full workflow also pause the read, expire the clock and resume; assert which side effects run.
+Persist one deadline and the trusted receipt time. The race only wakes the workflow. Before a timeout, read the stored signal via `engine.deferredResult(d)`; either wake-up can win on delayed replay. If the deadline concerns commit time, arbitrate atomically in the store. Pause the read, advance past the deadline, resume and assert effects. This test isolates the decision.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -150,10 +150,3 @@ it.effect("checks persisted receipt time against the exclusive deadline", () =>
   }).pipe(Effect.provide(windowLayer))
 );
 ```
-
-## Rules
-
-- **Compensation:** use `() => port.release(id)` to preserve `this`. Scope finalizers can continue after a preceding failure. For strict LIFO, gate each undo on its predecessor's confirmed success. Set `times` even with backoff: `Schedule.min([Schedule.exponential("100 millis"), Schedule.spaced("10 seconds")])` caps the delay but runs forever. Persist remaining work and resume from the first unconfirmed undo. Test both blocked and exhausted retries. A perpetual retry strands the caller.
-- **Signals:** export the typed deferred or a helper accepting the execution ID and explicit literal outcomes. Test both decisions from a separate caller.
-- **External effects:** use stable business/activity keys. A provider may commit before its reply is lost. Reconcile by key or surface uncertainty after bounded retries. Releasing reservations on an unconfirmed payment failure can leave a customer charged.
-- **Recovery:** version incompatible graphs, schemas and policies. Checkpoints belong in durable workflow/activity state. Interrupt, poll and resume through the engine. Use the memory engine for tests; compose durable sharding and storage in [deployment layers](./clustering.md).

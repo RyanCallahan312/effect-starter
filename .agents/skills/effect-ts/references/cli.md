@@ -4,9 +4,9 @@ Contents: [Command and parser](#command-and-parser) · [Real CLI proof](#real-cl
 
 ## Command and parser
 
-For machine output, keep stdout empty on errors, including parser failures. In 4.2.2 route `InvalidInvocation` via `CliOutput.Presenter` for both entry points; leave explicit help/version intact.
+Use `Command.run` for argv and `Command.runWith` for tests. For machine output, route `InvalidInvocation` to stderr via `CliOutput.Presenter` on both paths. Keep explicit help/version intact. Map failures to public codes with `Effect.catchTags` or `Match.tagsExhaustive`. `formatErrors` can echo inputs; use a fixed diagnostic for sensitive arguments.
 
-Import the group and literal schema from [shared contracts](./rpc-http.md). The first declarations stand in for those imports. Only the entry point chooses a transport. The command receives a scoped client and formats a single response; it owns no retry, validation or persistence policy.
+Import the group and literal schema from [shared contracts](./rpc-http.md). Here they are local. Provide `live(url)` and Bun services at the entry point. Keep policy in the service.
 
 ```ts test
 import { BunServices } from "@effect/platform-bun";
@@ -20,7 +20,7 @@ import {
   Predicate,
   Schema,
 } from "effect";
-import { CliOutput, Command, Flag } from "effect/cli";
+import { CliError, CliOutput, Command, Flag } from "effect/cli";
 import { FetchHttpClient } from "effect/http";
 import {
   Rpc,
@@ -91,46 +91,62 @@ export const program = Command.run(summary, { version: "1.0.0" }).pipe(
   diagnostics
 );
 
-const fixture = Api.toLayer({
-  Summary: ({ region }) =>
-    Effect.succeed({ count: { north: 3, south: 8 }[region] }),
-});
+const fixture = (calls: string[]) =>
+  Api.toLayer({
+    Summary: ({ region }) =>
+      Effect.sync(() => {
+        calls.push(region);
+
+        return { count: { north: 3, south: 8 }[region] };
+      }),
+  });
 
 it.effect(
   "routes parsed flags through the RPC and prints only a JSON record",
   () =>
     Effect.gen(function* checkSummary() {
-      const client = yield* RpcTest.makeClient(Api);
+      const calls: string[] = [];
+
+      const client = yield* RpcTest.makeClient(Api).pipe(
+        Effect.provide(fixture(calls))
+      );
+
       yield* runWith(["--region", "south"]).pipe(
         Effect.provideService(Client, client)
       );
+      expect(calls).toEqual(["south"]);
       expect(yield* TestConsole.logLines).toEqual(['{"count":8}']);
       expect(yield* TestConsole.errorLines).toEqual([]);
-    }).pipe(Effect.provide([fixture, TestConsole.layer, BunServices.layer]))
+    }).pipe(Effect.provide([TestConsole.layer, BunServices.layer]))
 );
 
-it.effect("rejects invalid flags without writing usage to stdout", () =>
-  Effect.gen(function* invalidRegion() {
-    const client = yield* RpcTest.makeClient(Api);
+it.effect(
+  "rejects invalid flags without calling the service or writing stdout",
+  () =>
+    Effect.gen(function* invalidRegion() {
+      const calls: string[] = [];
 
-    const failure = yield* runWith(["--region", "unknown"]).pipe(
-      Effect.provideService(Client, client),
-      Effect.flip
-    );
+      const client = yield* RpcTest.makeClient(Api).pipe(
+        Effect.provide(fixture(calls))
+      );
 
-    expect(failure).toBeDefined();
-    expect(yield* TestConsole.logLines).toEqual([]);
-    expect((yield* TestConsole.errorLines).length).toBeGreaterThan(0);
-  }).pipe(Effect.provide([fixture, TestConsole.layer, BunServices.layer]))
+      const failure = yield* runWith(["--region", "unknown"]).pipe(
+        Effect.provideService(Client, client),
+        Effect.flip
+      );
+
+      expect(failure).toBeInstanceOf(CliError.ShowHelp);
+      expect(calls).toEqual([]);
+      expect(yield* TestConsole.logLines).toEqual([]);
+      expect((yield* TestConsole.errorLines).join("")).toContain("--region");
+    }).pipe(Effect.provide([TestConsole.layer, BunServices.layer]))
 );
 ```
 
-Provide `live(url)` and the Bun platform services at `src/main.ts`. Use `Command.run` for process argv; call `runWith(["--region", "north"])` with a test layer for parser/handler tests. Keep failures typed through the command: at the process edge translate usage, `Unavailable` and transport errors to distinct safe diagnostics on stderr and nonzero exit statuses. Don't print a successful JSON envelope on failure. For stdin mode, bound input size, decode once using the contract codec and reject conflicting flags.
-
 ## Real CLI proof
 
-Run the built entry with Bun via a scoped [child process](./platform.md) against an isolated port-0 RPC fixture. Pass its bound URL through the same config path as production. Drain stdout and stderr concurrently, then inspect exit:
+Spawn the documented entry with a scoped [child process](./platform.md). Use a real file or port-0 fixture via production config. Drain both pipes concurrently.
 
-- Valid `--region north`: assert the received request, exit `0`, one schema-decodable JSON record with the fixture count, and empty stderr.
-- Unknown region: nonzero usage exit, no RPC invocation. Also check `--help` lists exactly the contract choices and does not need a live server.
-- Typed service failure and disconnected server: check the distinct exit policies, no success record and no credentials in either output.
+- Assert exit, exact stdout and stderr separately. Decode each JSON line. Check `--help` works offline. Distinguish usage, typed service failure and disconnection; keep credentials out of diagnostics.
+- For stored jobs, run two different IDs, reopen in a new process, replay the first and verify both. Inject a [write failure](./sqlite.md#transactions-and-units-of-work) after partial progress, prove absence and reuse the ID.
+- For a finite [socket](./http.md#websockets) reader, witness the final acknowledgement at the peer before exit. Cover premature close.

@@ -1,23 +1,75 @@
-# HTTP Clients and Servers
+# HTTP clients and servers
 
-Contents: [Server](#choose-a-server) · [Client](#choose-a-client) · [Rules](#rules)
+Contents: [Server](#choose-a-server) · [Sockets](#websockets) · [Client](#choose-a-client) · [Rules](#rules)
 
 ## Choose a server
 
-- **Bun apps (`apps/*`):** use `HttpRouter` (`effect/http`) or `HttpApi` (`effect/http-api`), compose with `HttpRouter.serve`, provide `BunHttpServer.layer({ hostname, port })` from `@effect/platform-bun` (defaults to `idleTimeout: 0`; set explicit `idleTimeout` for public servers).
-- **Cloudflare Workers:** build once via `HttpRouter.toWebHandler(HttpRouter.addAll(routes), { disableLogger: true, routerConfig: FindMyWay.strictConfig, middleware })`, export `handler` as `fetch`, reject unsupported methods with `405` + `Allow` before dispatch (so `HEAD` does not fall back to `GET`), map `RouteNotFound` to `404`, set `Cache-Control: no-store`.
+- Bun: `HttpRouter` (`effect/http`) or `HttpApi` (`effect/http-api`) with `HttpRouter.serve` and `BunHttpServer.layer({ hostname, port })` from `@effect/platform-bun`. Set `idleTimeout` on public servers. For tests, bind `127.0.0.1:0` and read `(yield* HttpServer.HttpServer).address` after acquisition.
+- Workers: build once via `HttpRouter.toWebHandler(HttpRouter.addAll(routes), { disableLogger: true, routerConfig: FindMyWay.strictConfig, middleware })`. Export `fetch`. Reject unsupported methods before dispatch (`405` + `Allow`, including implicit HEAD); map `RouteNotFound` to `404`; set `Cache-Control: no-store`.
+- Malformed path escapes can miss even a wildcard route. If the API promises a validation error, check the raw segment with `decodeURIComponent` in `Effect.try` inside the outer `middleware` option **before** routing. Keep unrelated 404s. Test invalid bytes, valid escapes and the response media type.
+- Validate before mutating. For strict UTF-8, decode the raw bytes: `request.text` can silently insert U+FFFD. Apply the transport's size limit before buffering.
+
+```ts test
+import { it } from "@effect/vitest";
+import { Effect, Redacted, Schema } from "effect";
+import { HttpServerRequest } from "effect/http";
+import { expect } from "vitest";
+
+class InvalidText extends Schema.TaggedError<
+  InvalidText,
+  { readonly brand: unique symbol }
+>()("InvalidText", { cause: Schema.Redacted(Schema.Unknown) }) {}
+
+const decode = Schema.decodeEffect(Schema.fromJsonString(Schema.String));
+
+const read = Effect.fn("Body.read")(function* read(
+  request: HttpServerRequest.HttpServerRequest
+) {
+  const bytes = yield* request.arrayBuffer;
+
+  const text = yield* Effect.try({
+    try: () => new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+    catch: (cause) => InvalidText.make({ cause: Redacted.make(cause) }),
+  });
+
+  return yield* decode(text);
+});
+
+const post = (body: string | Uint8Array<ArrayBuffer>) =>
+  read(
+    HttpServerRequest.fromWeb(
+      new Request("https://api.example.test", { method: "POST", body })
+    )
+  );
+
+it.effect(
+  "distinguishes invalid bytes from a literal replacement character",
+  () =>
+    Effect.gen(function* checkBody() {
+      expect(yield* post('"�"')).toBe("�");
+      const error = yield* Effect.flip(post(new Uint8Array([34, 128, 34])));
+      expect(error).toBeInstanceOf(InvalidText);
+    })
+);
+```
+
+## WebSockets
+
+Validate Host (including port) and exact Origin **before** dispatch or upgrade. Ignore forwarded headers from untrusted peers. Reject violations with `403` and `Cache-Control: no-store`. On same-origin GETs check fetch metadata. CORS does not protect WebSockets. On Bun, `upgradeWith` cannot set custom `101` headers.
+
+- `const socket = yield* request.upgrade` on the server. Client: `yield* Socket.makeWebSocket(url)` with `Socket.layerWebSocketConstructorGlobal` (`effect/socket`). Keep `yield* socket.reader` and `yield* socket.writer` in the same connection scope. `yield* reader.pull` returns a nonempty batch; `yield* writer.write(text)` sends one frame.
+- For credit-based delivery, a batch of acknowledgements can release only frames already outstanding when it arrived. Keep separate cursors per connection; bound each backlog. Test two subscribers, invalid and coalesced acknowledgements, and disconnect during replay. For a finite follower, assert at the server that the final acknowledgement arrives before disconnect.
 
 ## Choose a client
 
-- Use `HttpClient.HttpClient` (never global `fetch`): build immutable `HttpClientRequest` with explicit header allowlist + `HttpClientRequest.accept(...)` (never copy inbound `host`/`cookie`/`authorization`/forwarding headers), execute, filter/classify status (`HttpClient.filterStatusOk` when non-2xx fails), then decode once via `HttpClientResponse.schemaBodyJson` / `schemaJson` / `schemaNoBody`.
-- **Retries & rate limiting:** `HttpClient.retryTransient({ retryOn: "errors-and-responses", times: 3, schedule })` (always bound `times`/schedule—unbounded by default!) only for idempotent requests; `Retry-After` headers on transient responses or status errors automatically set the minimum delay before the next attempt (cap long server delays with `Schedule.while(HttpClient.retryAfterAtMost(max))`). For narrower policies use an explicit status allowlist and prove neighboring 5xx codes get one attempt. For `409`/`412` conflicts, `Cache.invalidate(cache, key)` or `Cache.refresh(cache, key)` uncached before re-evaluating. For client pacing, `HttpClient.withRateLimiter({ limiter, window, limit, key, times })` with `RateLimiter` from `effect/persistence` (`times` finite non-negative integer).
-- **4.2.2 Quick Signatures:** `HttpClient.make((req) => Effect.succeed(HttpClientResponse.fromWeb(req, new Response(body, { status, headers }))))` for stubbed test layers; `HttpClientRequest.get(url).pipe(HttpClientRequest.accept("application/json"), HttpClientRequest.setHeader("x-...", value))`.
+Use `HttpClient.HttpClient` with immutable `HttpClientRequest` values. Allowlist outbound headers; never forward incoming cookies or authorization by default. `HttpClient.filterStatusOk` treats non-2xx as errors. Decode once via `HttpClientResponse.schemaBodyJson`, `schemaJson` or `schemaNoBody`.
+
+- `HttpClient.retryTransient({ retryOn: "errors-and-responses", times: 3, schedule })` only for idempotent requests. Set `times`: unbounded by default. `Retry-After` sets a minimum delay; cap with `Schedule.while(HttpClient.retryAfterAtMost(max))`. For narrower policies specify allowed statuses. Test neighboring non-retryable codes. After `409`/`412` use `Cache.invalidate` or `Cache.refresh` before re-evaluating.
+- `HttpClient.withRateLimiter({ limiter, window, limit, key, times })` uses `RateLimiter` from `effect/persistence`; set a finite retry count.
 
 ## Rules
 
-- Keep request construction, auth, decoding, error mapping, and retries inside named `Effect.fn` adapter operations; never hold a DB transaction across a network call.
-- Wrap all secrets/tokens/credentials in `Redacted.make` / `Schema.Redacted` (`Schema.RedactedFromValue` on decode, `Schema.Redacted(Schema.Unknown)` for error causes); never log or JSON-encode raw secrets.
-- **Host/Origin & WebSockets:** require exact Host (including port) and exact Origin scheme/host/port allowlist before dispatch and **before** WebSocket upgrade (`403` + `Cache-Control: no-store` on violation; check fetch metadata on same-origin GETs; ignore untrusted forwarding headers; CORS does not protect WS). On Bun, custom `101` headers via `upgradeWith` fail—finish handshake checks before upgrading and keep upgraded sockets in the request scope.
+Own auth, decoding and retry policy in named adapter operations. Keep HTTP calls outside database transactions. Use [redacted boundary errors](../SKILL.md#boundary-rules), `Schema.RedactedFromValue` for secrets on decode. Never log or encode raw credentials.
 
 ```ts test
 import { it } from "@effect/vitest";

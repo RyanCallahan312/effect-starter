@@ -1,31 +1,22 @@
 # SQLite
 
-Contents: [Runtime](#runtime-and-imports) · [Lifetime & init](#client-lifetime-and-initialization) · [JSON repository](#schema-backed-json-repository) · [Transactions](#transactions-and-units-of-work) · [Backup & restore](#backup-and-restore-rehearsal)
-
-Use for SQLite under Bun + Node alongside [SQL](./sql.md). Verify optional driver exports (`@effect/sql-sqlite-bun` / `@effect/sql-sqlite-node`) against installed packages.
-
-## 4.2.2 SQL Quick Signatures
-
-- `SqlClient.SqlClient`: tagged template `sql\`...\``, `sql.withTransaction(effect)`, `sql.transactionService`, `SqlClient.activeTransactionConnection(tx)`.
-- `SqlSchema`: `SqlSchema.findOne`, `SqlSchema.findOneOption`, `SqlSchema.findAll`, `SqlSchema.void` (each takes `{ Request, Result?, execute }`).
-- `Migrator`: `Migrator.fromRecord({ "0001_name": effect })`, `Migrator.make({})({ loader })`.
-- `SqlError.SqlError` (from `effect/sql`): wrap startup, query, and `COMMIT` errors inside a branded `Schema.TaggedError` with `cause: Schema.Redacted(Schema.Unknown)` via `Redacted.make(cause)`.
-
 ## Runtime and imports
 
-Select the driver once in the owning package's `package.json` via conditional `#sqlite` (`bun` first, then `node`/`default` pointing to `@effect/sql-sqlite-node/SqliteClient`). Keep domain/repository code dependent only on `SqlClient.SqlClient` from `effect/sql`.
+Select `#sqlite` in the owning package's conditional imports (`bun` first, then `node`/`default`). Verify exports of `@effect/sql-sqlite-bun` and `@effect/sql-sqlite-node`. Repositories depend on `SqlClient.SqlClient` from `effect/sql`. Layer scope owns one serialized connection; reuse it across calls.
 
 ## Client lifetime and initialization
 
-- Acquire one `SqlClient.SqlClient` per `Layer.effect` scope and reuse it across all queries (Effect SQLite drivers serialize one connection via a semaphore—never acquire per query). Keep short-lived clients only for backup verification and restore rehearsals.
-- Run PRAGMAs **before** `Migrator.make` (foreign keys and journal mode cannot change inside a transaction):
-  - `PRAGMA foreign_keys = ON`, `PRAGMA busy_timeout = 5000`, `PRAGMA synchronous = NORMAL` (or `FULL` for power-loss durability) are **per connection**.
-  - `PRAGMA journal_mode = WAL` is persistent for file DBs; verify `wal` only for file-backed databases. Preserve supported memory modes, including `:memory:` and SQLite memory URIs.
-- `Migrator.make` records migrations in `effect_sql_migrations`. Treat applied migrations as immutable; test schema upgrades against a DB with prior migrations already recorded, and assert startup/migration errors preserve the underlying driver diagnostic inside their redacted cause.
+- A durable file must survive closing **all** clients. Reject ephemeral names such as `""`, `:memory:` and enabled memory URIs when persistence is promised. Preserve memory support for callers that request it explicitly.
+- Set per-connection PRAGMAs **before** migration transactions. `synchronous = FULL` for power-loss durability. WAL persists; check the returned mode for files only. Map startup and PRAGMA failures with the original redacted driver cause.
+- `Migrator.make` tracks `effect_sql_migrations`. Leave applied migrations immutable. Test against an existing database as well as a fresh one.
 
-```ts
-import { Effect } from "effect";
+For a **file-only** API, reject SQLite URIs at ingress. Validate URI-enabled modes separately. This example requires WAL on disk.
+
+```ts test
+import { it } from "@effect/vitest";
+import { Effect, Schema } from "effect";
 import { Migrator, SqlClient } from "effect/sql";
+import { expect } from "vitest";
 
 const migrations = Migrator.fromRecord({
   "0001_create_items": Effect.gen(function* createItems() {
@@ -34,160 +25,67 @@ const migrations = Migrator.fromRecord({
   }),
 });
 
-export const initializeSqlite = Effect.fn("Sqlite.initialize")(
-  function* initializeSqlite() {
+const requireWal = Schema.decodeUnknownEffect(
+  Schema.Tuple([Schema.Tuple([Schema.Literal("wal")])])
+);
+
+export const initializeFile = Effect.fn("Sqlite.initializeFile")(
+  function* initializeFile() {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`PRAGMA foreign_keys = ON`;
     yield* sql`PRAGMA busy_timeout = 5000`;
-    yield* sql`PRAGMA journal_mode = WAL`;
-    yield* sql`PRAGMA synchronous = NORMAL`;
+    yield* requireWal(yield* sql`PRAGMA journal_mode = WAL`.values);
+    yield* sql`PRAGMA synchronous = FULL`;
     yield* Migrator.make({})({ loader: migrations });
   }
+);
+
+it.effect("rejects a connection that could not enable WAL on disk", () =>
+  Effect.gen(function* checkMode() {
+    expect(yield* requireWal([["wal"]])).toEqual([["wal"]]);
+    expect(yield* Effect.flip(requireWal([["memory"]]))).toBeInstanceOf(
+      Schema.SchemaError
+    );
+  })
+);
+
+const durable = Schema.is(
+  Schema.NonEmptyString.check(Schema.isPattern(/^(?!:memory:$|file:)/iu))
+);
+
+it.effect("keeps ephemeral databases out of a filename-only store", () =>
+  Effect.sync(() => {
+    expect(durable("catalog.sqlite")).toBe(true);
+    expect(durable("orders/memory.sqlite")).toBe(true);
+    expect(durable("")).toBe(false);
+    expect(durable(":memory:")).toBe(false);
+    expect(durable("file:catalog?mode=memory")).toBe(false);
+  })
 );
 ```
 
 ## Schema-backed JSON repository
 
-Use `SqlSchema` (`findOne`, `findOneOption`, `findAll`, `void`) to encode requests and decode rows at runtime; store JSON columns as `TEXT` with `Schema.fromJsonString(...)`. Map SQL/schema failures to a redacted `Schema.TaggedError` at the boundary.
-
-```ts test
-import { it } from "@effect/vitest";
-import { Effect, Schema } from "effect";
-import { SqlSchema } from "effect/sql";
-import { expect } from "vitest";
-
-const ItemIdSchema = Schema.NonEmptyString.pipe(Schema.brand("ItemId"));
-
-class ItemTags extends Schema.Class<
-  ItemTags,
-  { readonly brand: unique symbol }
->("app/ItemTags")({ labels: Schema.Array(Schema.NonEmptyString) }) {}
-
-class Item extends Schema.Class<Item, { readonly brand: unique symbol }>(
-  "app/Item"
-)({
-  id: ItemIdSchema,
-  title: Schema.NonEmptyString,
-  tags: Schema.fromJsonString(ItemTags),
-}) {}
-
-it.effect("encodes and decodes JSON TEXT columns through SqlSchema", () =>
-  Effect.gen(function* checkSqliteJson() {
-    const stored: {
-      readonly id: string;
-      readonly title: string;
-      readonly tags: string;
-    }[] = [];
-
-    const findOne = SqlSchema.findOne({
-      Request: Item,
-      Result: Item,
-      execute: (row) => {
-        stored.push(row);
-
-        return Effect.succeed([row]);
-      },
-    });
-
-    const input = Item.make({
-      id: ItemIdSchema.make("item-1"),
-      title: "Notes",
-      tags: ItemTags.make({ labels: ["wal", "backup"] }),
-    });
-
-    const decoded = yield* findOne(input);
-    expect(stored[0]?.tags).toBe('{"labels":["wal","backup"]}');
-    expect(decoded).toEqual(input);
-  })
-);
-```
+Use `SqlSchema.findOne`, `findOneOption`, `findAll` or `void` with `Schema.fromJsonString` for JSON columns ([typed bindings and malformed row test](./sql.md#encode-and-decode-json-rows)).
 
 ## Transactions and units of work
 
-- Wrap dependent mutations in `sql.withTransaction(...)`; keep remote fetches outside the transaction. For concurrent WAL snapshot reads, use a separate read-only client layer.
-- **File ownership:** reject nesting before staging. In `Effect.scoped`, register cleanup with `Effect.acquireRelease`. Keep connection waits interruptible. With a fresh `pending = yield* Ref.make(false)` per write, use `sql.withTransaction(lastInsert.pipe(Effect.onExit(exit => Ref.set(pending, Exit.isSuccess(exit)))))`. The finalizer marks a successful body before COMMIT, without masking acquisition. Delete only on known rollback or pre-handoff failure. `sql.afterCommit` cannot rule out a lost acknowledgement; retain uncertain files and reconcile by ID.
-- Hold a connection in a sibling, interrupt a queued writer and **observe cleanup before releasing**. Check duplicate-ID rollback preserves the original bytes. Simulate COMMIT then failure with no callback and read every committed file.
-- **Transaction-escape guard:** When exposing write handles inside a `UnitOfWork.transaction` callback, capture `const owner = yield* Effect.serviceOption(sql.transactionService)` on entry and verify `current.value === owner.value` + `SqlClient.activeTransactionConnection(current.value)` before every write so escaped closures cannot run under autocommit or another transaction.
-- Test rollback on both failure and interruption (neither write survives), plus transaction-level (`COMMIT`) SQL failure mapping into your redacted store error.
+- Use `sql.withTransaction(effect)` for atomic changes. Map failures around the **whole** transaction, including COMMIT. Keep remote work outside. Inspect statements via `Statement.CurrentTransformer` from `effect/sql`.
+- Even one autocommitted INSERT can persist after an `AFTER INSERT` trigger raises `RAISE(FAIL, 'stop')`. Test this fault and interruption with a prior record present. Reopen, check the prior record and absence of the failed write, then retry. With raw `bun:sqlite`, `db.transaction(syncFn).immediate(...)` rolls back on throw; keep the callback synchronous.
+- A callback-scoped write handle captures `yield* Effect.serviceOption(sql.transactionService)`. On every write require the same present owner by identity and `yield* SqlClient.activeTransactionConnection(current.value)`. Reject escape into autocommit, a closed transaction or another owner.
+- Include the expected revision in the UPDATE. Constrain idempotency keys in the database. Retry stale snapshots by restarting the whole safe transaction. Read related totals and rows in a single transaction.
+- Use independent connections to one file. Hold a write open, witness the competing attempt, check a WAL reader sees the prior state, then release. Race identical requests and conflicting edits. Assert both replies and reopen. To test a snapshot, commit a change **between** its two reads. Concurrent launch alone proves no overlap.
+
+### File ownership
+
+Reject nesting before staging. Register cleanup via `Effect.acquireRelease` in `Effect.scoped`. With a fresh `pending = yield* Ref.make(false)` per write:
+
+`sql.withTransaction(lastInsert.pipe(Effect.onExit(exit => Ref.set(pending, Exit.isSuccess(exit)))))`
+
+The finalizer marks a successful transaction body before COMMIT, keeping connection waits interruptible. Delete on known rollback or pre-handoff failure. A missing `sql.afterCommit` callback can mean a lost reply. Retain uncertain bytes and reconcile by ID.
+
+Hold the connection, interrupt a queued writer and observe cleanup **before release**. Check duplicate-ID rollback preserves original bytes. Simulate COMMIT then failure without a callback and read every committed file.
 
 ## Backup and restore rehearsal
 
-WAL databases hold uncommitted-to-main pages in `-wal`/`-shm` sidecars; never copy only the main file. Run `VACUUM INTO ${backupPath}` (outside any transaction) into a fresh private temp directory, then verify on a **fresh** `SqlClient` connection (open with `disableWAL: true` or normal read-write mode—opening a fresh non-WAL snapshot with `readonly: true` when no `-wal`/`-shm` exists can fail under SQLite drivers):
-
-1. `PRAGMA integrity_check` returns exactly `"ok"` and `PRAGMA foreign_key_check` returns `0` rows. Test each failure separately: a readable DB with a CHECK violation (insert with `PRAGMA ignore_check_constraints = ON`, then verify on a fresh connection) and an orphan row. For **each** check, break only the snapshot after copying and leave the live database healthy. An unreadable file cannot prove either check ran.
-2. Verify latest migration history and a representative read query.
-3. Reclaim incomplete staging directories on failure. In tests, prove verification inspects the **backup file** (not the live DB) by diverging/corrupting only one of the two files after `VACUUM INTO`.
-
-```ts
-import { Effect, FileSystem, Path, Redacted, Schema } from "effect";
-import { SqlClient, SqlSchema } from "effect/sql";
-
-export class BackupFailed extends Schema.TaggedError<
-  BackupFailed,
-  { readonly brand: unique symbol }
->()("BackupFailed", {
-  operation: Schema.Literals(["prepare", "vacuum", "verify"]),
-  cause: Schema.Redacted(Schema.Unknown),
-}) {}
-
-export const backupSqlite = Effect.fn("Sqlite.backup")(function* backupSqlite(
-  parent: string
-) {
-  const sql = yield* SqlClient.SqlClient;
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-
-  const dir = yield* fs
-    .makeTempDirectory({ directory: parent })
-    .pipe(
-      Effect.mapError((cause) =>
-        BackupFailed.make({ operation: "prepare", cause: Redacted.make(cause) })
-      )
-    );
-
-  const backupPath = path.join(dir, "snapshot.sqlite");
-  yield* sql`VACUUM INTO ${backupPath}`.pipe(
-    Effect.mapError((cause) =>
-      BackupFailed.make({ operation: "vacuum", cause: Redacted.make(cause) })
-    )
-  );
-
-  return backupPath;
-});
-
-export const verifySqlite = Effect.fn("Sqlite.verify")(
-  function* verifySqlite() {
-    const sql = yield* SqlClient.SqlClient;
-
-    const integrity = SqlSchema.findOne({
-      Request: Schema.Void,
-      Result: Schema.Struct({ integrity_check: Schema.Literal("ok") }),
-      execute: () => sql`PRAGMA integrity_check`,
-    });
-
-    const violations = SqlSchema.findAll({
-      Request: Schema.Void,
-      Result: Schema.Struct({ table: Schema.String }),
-      execute: () => sql`PRAGMA foreign_key_check`,
-    });
-
-    yield* integrity(undefined).pipe(
-      Effect.mapError((cause) =>
-        BackupFailed.make({ operation: "verify", cause: Redacted.make(cause) })
-      )
-    );
-
-    yield* violations(undefined).pipe(
-      Effect.mapError((cause) =>
-        BackupFailed.make({ operation: "verify", cause: Redacted.make(cause) })
-      ),
-      Effect.filterOrFail(
-        (rows) => rows.length === 0,
-        (rows) =>
-          BackupFailed.make({ operation: "verify", cause: Redacted.make(rows) })
-      ),
-      Effect.asVoid
-    );
-  }
-);
-```
+[Stage with VACUUM INTO and verify on a fresh client](./sqlite-backup.md). Test integrity and foreign keys independently.

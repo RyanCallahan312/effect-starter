@@ -1,24 +1,14 @@
-# Platform I/O, Processes, and Encoding
+# Platform I/O, processes and encoding
 
-Contents: [Choose](#choose) · [Rules](#rules) · [Do not](#do-not)
+Contents: [Services](#choose) · [Processes](#rules) · [Files](#file-publication-and-journals)
 
 ## Choose
 
-| Need | API |
-| --- | --- |
-| Files, directories, temp paths | `FileSystem.FileSystem` |
-| OS-aware path manipulation | `Path.Path` |
-| Spawn commands or pipelines | `ChildProcess.make` + `ChildProcessSpawner.ChildProcessSpawner` (`effect/process`) |
-| Structured/binary encoding | `Yaml`, `Zip`, `Hex` (`effect/encoding`) and `Bytes` |
-| Platform failure typing | `PlatformError` (`effect/PlatformError`) |
-| Runtime platform Layers | `@effect/platform-bun` (provide at the boundary) |
+Capture `FileSystem.FileSystem`, `Path.Path` or `ChildProcessSpawner.ChildProcessSpawner` in the [adapter factory](./services-layers.md#colocate-a-capability). Provide `@effect/platform-bun` in the app. Use `effect/encoding` for `Yaml`, `Zip`, `Hex`; `Bytes` for binary data. Map `PlatformError` to a typed error with a [redacted cause](../SKILL.md#boundary-rules).
 
 ## Rules
 
-- Capture these services in the [adapter factory](./services-layers.md#colocate-a-capability) so methods expose `R = never` and I/O stays testable and interruptible.
-- Build commands with `ChildProcess.make(cmd, args, options)`—never concatenate untrusted arguments into a shell string.
-- Map `PlatformError` to a branded `Schema.TaggedError` at the adapter or feature boundary. Follow the [redacted cause rules](../SKILL.md#boundary-rules).
-- A command can print output and still fail. `spawner.string` collects text without checking the exit code. Scope the handle to the call and drain both pipes while waiting for exit so a full buffer cannot stall the child.
+Use `ChildProcess.make(cmd, args, options)` from `effect/process`. Keep arguments separate. Use platform services instead of direct `node:fs`, `node:child_process` or `Bun.spawn`. `spawner.string` collects text without checking exit. Scope the handle and drain both pipes while waiting for exit.
 
 ```ts test
 import { expect, it } from "@effect/vitest";
@@ -116,9 +106,10 @@ it.effect("rejects HEAD printed by an unborn repository", () =>
 );
 ```
 
-For atomic file publication, stage on the destination filesystem. Use a hard link for create-only, rename for replacement. Pause **after** staging, publish a competing winner, then resume and check its bytes and all staging cleanup. See [SQLite](./sqlite.md#transactions-and-units-of-work) for commit ownership.
+## File publication and journals
 
-## Do not
-
-- Do not call `node:fs`, `node:child_process`, or `Bun.spawn` directly inside Effect services. Use `FileSystem` or `ChildProcessSpawner`.
-- Do not assume `@effect/platform-bun` is installed without checking the target workspace's `package.json`.
+- `yield* fs.open(path, options)` is scoped. Stage on the destination filesystem. Hard-link for create-only; rename for replacement. Apply the required permission bits before publication, with an explicit policy for special bits.
+- At the final `link`/`rename`, publish a competing winner or inspect the old destination. Catch a second check-then-rename or early unlink. Assert bytes, mode and cleanup. See [SQLite file ownership](./sqlite.md#file-ownership).
+- Strict UTF-8: decode bytes with `new TextDecoder("utf-8", { fatal: true })` inside `Effect.try`; encode with `new TextEncoder().encode(text)`. `Stream.decodeText` permits replacement. Keep platform codecs in the adapter when a library lacks web globals.
+- Serialize appends. Keep the wait interruptible; protect the commit and state handoff. Save the previous byte offset, `yield* file.writeAll(bytes)`, `yield* file.sync`, then publish. On failure, truncate to the saved offset and sync the rollback. If that also fails, stop admitting writes. Recovery needs durable evidence of the committed prefix; a complete line alone cannot prove success.
+- Start with committed data. Inject a partial write, failed sync and failed rollback. Interrupt both during the write and while queued. Reopen after each; check the original prefix, subsequent appends and acknowledgements.

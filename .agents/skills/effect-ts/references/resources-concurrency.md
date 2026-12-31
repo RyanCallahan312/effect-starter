@@ -1,73 +1,35 @@
-# Resources and Concurrency
+# Resources and concurrency
 
 Contents: [Ownership](#ownership) · [Fibers](#fibers-and-synchronization) · [Coordination](#coordination-primitives) · [Parallelism](#bounded-parallelism) · [Failures](#supervising-failures) · [Time](#state-and-time)
 
-See [scheduling](./scheduling.md) for retry, repeat and time policy.
-
 ## Ownership
 
-- `Effect.acquireRelease` registers in the owning Scope. Use `Effect.acquireUseRelease` for a local bracket, `Effect.scoped` to close early, `Effect.ensuring` for unconditional cleanup. `Layer.effect` owns a service for its Layer lifetime. Use `Layer.effectDiscard` for scoped background work.
-- Cover success, failure, cancellation and early end. Keep permit/connection waits interruptible. Mask only the handoff to the owner; cancellation during a queued write must never publish it later.
+`Effect.acquireRelease` registers cleanup in the owning Scope. `Effect.acquireUseRelease` brackets one use; `Effect.scoped` closes early; `Effect.ensuring` always runs cleanup. Use `Layer.effect` for service lifetime and `Layer.effectDiscard` for scoped background work. Keep permit/connection waits interruptible. Mask only the handoff. Test success, failure, early end and cancellation while waiting.
 
 ## Fibers and synchronization
 
-`yield* Effect.forkChild(task)` links interruption to the parent; `Effect.forkScoped(task)` links it to Scope closure. Neither joins automatically. Use `Effect.forkDetach` only with an explicit supervisor. `yield* Fiber.join(f)` replays the result. `yield* Fiber.interrupt(f)` waits for termination; inspect the exit with `yield* Fiber.await(f)`. Signal startup inside the operation. See [timers and barriers](../../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers).
+- `yield* Effect.forkChild(task)` links to the parent; `yield* Effect.forkScoped(task)` to Scope closure. Neither joins. Reserve `Effect.forkDetach` for supervised work.
+- `yield* Fiber.join(f)` replays the result. `yield* Fiber.interrupt(f)` waits for termination. For a nonblocking request, `f.interruptUnsafe()` signals immediately; `f.pollUnsafe()` gives `Exit | undefined`. Observe termination with `const exit = yield* Fiber.await(f)`.
+- `Exit.hasInterrupts(exit)` includes mixed causes. For pure interruption use `Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)`.
 
 ## Coordination primitives
 
 - One result: `Deferred.succeed(d, value)` wins once. `Deferred.await(d)` waits. `Deferred.poll(d)` returns an optional completion Effect.
-- Atomic process-local updates: `Ref.modify` returns `[result, next]`; never block in the update. For several transactional collections use `Effect.tx`. Persist durable checkpoints and leases.
-- Backpressure: bounded `Queue.offer` waits for capacity. `Queue.end` drains, `Queue.shutdown` discards. A reply dispatcher must never need a permit held by a waiting request. [Drain inbound messages](./subprocess-protocols.md) before failing pending callers.
-- Global limit: share `yield* Semaphore.make(limit)` across batches. Acquire via `sem.withPermit(task)` before any provider call. At capacity, start another batch and check entry counts before releasing each provider in turn.
+- Atomic update: `Ref.modify` returns `[result, next]`. Use `Effect.tx` for multiple transactional collections. Persist durable checkpoints and leases.
+- Bounded `Queue.offer` waits for space. `Queue.end` drains; `Queue.shutdown` discards. [Reply dispatch](./subprocess-protocols.md) must never need the caller's permit.
+- Share `yield* Semaphore.make(limit)` across batches. Wrap each provider call in `sem.withPermit(task)`. At capacity, start another batch; check entries as each permit returns.
 
 ## Bounded parallelism
 
-Always pass `concurrency` to `Effect.forEach` and `Effect.all` (`1` sequential; choose a finite budget). `Effect.zip` and `Effect.zipWith` take `{ concurrent: true }`. `Effect.all(tasks, { concurrency: 4 })` fails fast; add `mode: "result"` for independent outcomes, use `Effect.validate` for accumulated failures.
+`Effect.all` and `Effect.forEach` take `{ concurrency: 4 }` (`1` sequential). `Effect.zip` and `Effect.zipWith` take `{ concurrent: true }`. `Effect.all` fails fast; add `mode: "result"` for independent outcomes. `Effect.validate` accumulates failures. `Effect.partition(items, run, { concurrency })` and `Array.partition(items, toResult)` both return `[passes, fails]`.
 
 ### Supervising failures
 
-Observe every fallible fiber. `Effect.onError` receives a Cause, `Effect.onExit` an Exit.
-
-- When `E` is preserved, forward `Effect.failCause(cause)` unchanged. For a defect-only observer, pass `Cause.fromReasons<never>(cause.reasons.filter(Cause.isDieReason))` only when `Cause.hasDies(cause)`. If recovery succeeds, propagate all unhandled reasons. Suspend hook construction (`Effect.suspend(() => observer(defects))`); if it fails, combine its cause with the original.
-- When a batch consumes `E` as data, partition only pure typed failures. A mixed cause can conceal interruption or turn a rejection into a defect. Keep every non-Fail reason. Test combinations on **one item**, including cleanup failure, then check the reporter and whether later work started.
-
-```ts test
-import { it } from "@effect/vitest";
-import { Cause, Effect } from "effect";
-import { expect } from "vitest";
-
-const protect = <A, E, R>(task: Effect.Effect<A, E, R>) =>
-  Effect.catchCauseIf(
-    task,
-    (cause) => Cause.hasInterrupts(cause) || Cause.hasDies(cause),
-    (cause) =>
-      Effect.failCause(
-        Cause.fromReasons<never>(
-          cause.reasons.filter((r) => !Cause.isFailReason(r))
-        )
-      )
-  );
-
-it.effect("keeps only the fatal reasons when partitioning rejections", () =>
-  Effect.gen(function* classify() {
-    const rejected = Cause.fail("conflict");
-
-    for (const fatal of [Cause.die("cleanup"), Cause.interrupt(1)]) {
-      const mixed = Effect.failCause(Cause.combine(rejected, fatal));
-
-      const exit = yield* Effect.exit(
-        Effect.partition([mixed], protect, { concurrency: 1 })
-      );
-
-      expect(exit).toMatchObject({ cause: { reasons: fatal.reasons } });
-    }
-  })
-);
-```
+`Effect.onError` receives a Cause; `Effect.onExit` an Exit. Guard each item **before** `Effect.partition`: a Fail alongside a Die can surface as another defect. For a batch consuming rejections, rethrow all non-Fail reasons when **either** a defect or interruption is present. A failed reporter must preserve all original reasons. [Mixed cause examples](./supervision.md) cover partitioning and defect-only recovery.
 
 ## State and time
 
-Use `Clock` for time and sleep, `DateTime` for domain timestamps. Avoid global timers and `Date.now` which bypass `TestClock`.
+Use `Clock` for time and sleep, `DateTime` for domain timestamps. Global timers and `Date.now` bypass `TestClock`. See [timers and barriers](../../testing/references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers) and [scheduling](./scheduling.md).
 
 ```ts test
 import { it } from "@effect/vitest";
