@@ -116,6 +116,104 @@ const parseQuery = (raw: string, explicit: Option.Option<string>) => {
   return { moduleFilter: "", symbol: query };
 };
 
+const hintsFor = (names: readonly string[], usage: string) =>
+  names.map((name): [string, string] => [name, usage]);
+
+// Compat: these are migration examples, never substitute declarations for a miss.
+const migrationHints = new Map([
+  ...hintsFor(
+    [
+      "array.partitionMap",
+      "array.partitionFilter",
+      "array.partitionBy",
+      "array.partitionWith",
+      "result.partition",
+    ],
+    "Array.partition(items, toResult) returns [passes, fails]."
+  ),
+  ...hintsFor(
+    ["exit.isInterrupted", "exit.hasInterruptsOnly"],
+    "Exit.hasInterrupts(exit); pure interruption: Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)."
+  ),
+  ...hintsFor(
+    ["fiber.interruptFork", "fiber.interruptAsFork"],
+    "fiber.interruptUnsafe(id) signals without waiting (id optional); yield* Fiber.interrupt(fiber) waits."
+  ),
+  ...hintsFor(
+    [
+      "cause.filterFailures",
+      "cause.filterDefects",
+      "cause.stripFailures",
+      "cause.failures",
+      "cause.partition",
+    ],
+    "Cause.fromReasons(cause.reasons.filter(predicate)); predicates: Cause.isFailReason, Cause.isDieReason, Cause.isInterruptReason."
+  ),
+  ...hintsFor(
+    [
+      "bytes.decodeUtf8",
+      "encoding.decodeText",
+      "encoding.decodeUtf8",
+      "string.fromUint8Array",
+      "schema.StringFromUint8Array",
+    ],
+    'Strict UTF-8: new TextDecoder("utf-8", { fatal: true }).decode(bytes) inside Effect.try.'
+  ),
+  ...hintsFor(
+    ["bytes.fromString", "encoding.encodeUtf8", "schema.Uint8ArrayFromString"],
+    "UTF-8: new TextEncoder().encode(text)."
+  ),
+  ...hintsFor(
+    [
+      "statement.withTransformer",
+      "statement.setTransformer",
+      "sqlstatement.withTransformer",
+      "sql/statement.withTransformer",
+      "sql/statement.setTransformer",
+    ],
+    "Import Statement from effect/sql; Effect.provideService(Statement.CurrentTransformer, transform)."
+  ),
+  ...hintsFor(
+    [
+      "workflow.isSuspended",
+      "workflow.isComplete",
+      "workflow/workflow.isSuspended",
+      "workflow/workflow.isComplete",
+    ],
+    "yield* workflow.poll(id) gives an Option of Workflow.Suspended or Workflow.Complete (has exit)."
+  ),
+  ["schema.PositiveInt", "Schema.Int.check(Schema.isGreaterThan(0))."],
+  [
+    "schema.isLengthBetween",
+    "Schema.String.check(Schema.isMinLength(min), Schema.isMaxLength(max)).",
+  ],
+  [
+    "config.asEffect",
+    "Config values are yieldable, e.g. yield* Config.String(key).",
+  ],
+]);
+
+const missingMessage = (
+  missing: readonly string[],
+  explicit: Option.Option<string>
+) => {
+  const hints = new Set<string>();
+
+  for (const raw of missing) {
+    const { moduleFilter, symbol } = parseQuery(raw, explicit);
+    const hint = migrationHints.get(`${moduleFilter}.${symbol}`);
+
+    if (hint !== undefined) {
+      hints.add(`Try: ${hint}`);
+    }
+  }
+
+  return [
+    `No Effect API declaration matched: ${missing.join(", ")}.`,
+    ...hints,
+  ].join("\n");
+};
+
 const inModule = (file: string, filter: string, directory: boolean) =>
   (filter === "" && !file.startsWith("@")) ||
   file === filter ||
@@ -575,7 +673,7 @@ export const lookupApi = Effect.fn("Tooling.lookupApi")(
 
     if (missing.length > 0) {
       return yield* LookupApiError.make({
-        message: `No Effect API declaration matched: ${missing.join(", ")}.`,
+        message: missingMessage(missing, moduleFilter),
       });
     }
   },

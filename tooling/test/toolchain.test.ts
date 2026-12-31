@@ -714,6 +714,98 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "lookup-api separates migration hints from declarations and keeps misses fatal",
+      () =>
+        Effect.gen(function* lookupRecovery() {
+          const root = yield* repoRoot();
+
+          const result = yield* runCli(root, [
+            "lookup-api",
+            "Array.partitionMap",
+            "Effect.forEach",
+            "Array.partitionFilter",
+            "Exit.isInterrupted",
+            "Exit.hasInterruptsOnly",
+            "Encoding.decodeUtf8",
+            "Fiber.interruptFork",
+            "Schema.isLengthBetween",
+            "Statement.withTransformer",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout.match(/^effect\/\S+ :: \w+ \w+/gmu)).toEqual([
+            "effect/Effect :: const forEach",
+          ]);
+          expect(result.stdout).not.toContain("Try:");
+          expect(result.stderr).toContain(
+            "No Effect API declaration matched: Array.partitionMap, Array.partitionFilter, Exit.isInterrupted, Exit.hasInterruptsOnly, Encoding.decodeUtf8, Fiber.interruptFork, Schema.isLengthBetween, Statement.withTransformer."
+          );
+          expect(result.stderr.match(/Array\.partition\(/gu)).toHaveLength(1);
+          expect(result.stderr).toContain("Exit.hasInterrupts(exit)");
+          expect(result.stderr).toContain(
+            "Cause.hasInterruptsOnly(exit.cause)"
+          );
+          expect(result.stderr).toContain(
+            'TextDecoder("utf-8", { fatal: true })'
+          );
+          expect(result.stderr).toContain("fiber.interruptUnsafe(");
+          expect(result.stderr).toContain("Schema.isMinLength");
+          expect(result.stderr).toContain("Schema.isMaxLength");
+          expect(result.stderr).toContain("Statement.CurrentTransformer");
+        })
+    );
+
+    it.effect("lookup-api scopes migration hints to the queried module", () =>
+      Effect.gen(function* lookupScopedHint() {
+        const root = yield* repoRoot();
+
+        const lookupMiss = (module: string) =>
+          runCli(root, ["lookup-api", "--module", module, "partitionMap"]);
+
+        const related = yield* lookupMiss("effect/Array");
+        expect(related.status).toBe(1);
+        expect(related.stderr).toContain("Array.partition(");
+        expect(related.stdout).toBe("");
+
+        const unrelated = yield* lookupMiss("effect/Fiber");
+        expect(unrelated.status).toBe(1);
+        expect(unrelated.stderr.trim()).toBe(
+          "No Effect API declaration matched: partitionMap."
+        );
+        expect(unrelated.stdout).toBe("");
+      })
+    );
+
+    it.effect(
+      "lookup-api recognizes a fully qualified migration and ignores unrelated module paths",
+      () =>
+        Effect.gen(function* lookupQualifiedHint() {
+          const answer = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "effect/sql/Statement.withTransformer",
+            "effect/workflow/Workflow.isComplete",
+            "Other/Exit.isInterrupted",
+            "Schema.PositiveInt",
+            "Config.asEffect",
+            "Encoding.encodeUtf8",
+            "Cause.stripFailures",
+          ]);
+
+          expect(answer.status).toBe(1);
+          expect(answer.stdout).toBe("");
+          expect(answer.stderr).toContain("Statement.CurrentTransformer");
+          expect(answer.stderr).toContain("Workflow.Complete");
+          expect(answer.stderr).toContain("Schema.Int.check");
+          expect(answer.stderr).toContain("Config.String");
+          expect(answer.stderr).toContain("new TextEncoder()");
+          expect(answer.stderr).toContain("Cause.fromReasons");
+          expect(answer.stderr).not.toContain("Exit.hasInterrupts(");
+        })
+    );
+
+    it.effect(
       "lookup-api batches qualified names, ranks exact modules and prints callable signatures",
       () =>
         Effect.gen(function* lookupBatch() {
