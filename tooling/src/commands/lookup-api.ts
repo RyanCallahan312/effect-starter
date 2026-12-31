@@ -9,6 +9,8 @@ import {
   Runtime,
   Schema,
 } from "effect";
+import { parseSync } from "oxc-parser";
+import type { Program, Span, TSInterfaceDeclaration } from "oxc-parser";
 
 export class LookupApiError extends Schema.TaggedError<
   LookupApiError,
@@ -34,12 +36,6 @@ const matchOrder = Order.combineAll<ApiMatch>([
   Order.mapInput(Order.String, (match) => match.symbol),
   Order.mapInput(Order.Number, (match) => match.line),
 ]);
-
-const declarationPattern =
-  /^export\s+(?:declare\s+)?(?<kind>const|function|class|interface|type|namespace|enum)\s+(?<symbol>[A-Za-z_$][A-Za-z0-9_$]*)/u;
-
-const reexportPattern =
-  /^export\s+\*\s+as\s+(?<symbol>[A-Za-z_$][A-Za-z0-9_$]*)\s+from\s+/u;
 
 const normalizeModule = (relativeFile: string) => {
   const clean = relativeFile
@@ -75,51 +71,212 @@ const scoreMatch = (symbol: string, query: string): number => {
   return -1;
 };
 
-const parseQuery = (
-  rawQuery: string,
-  explicitModule: Option.Option<string>
-) => {
-  if (Option.isSome(explicitModule)) {
+const moduleName = (value: string) =>
+  value
+    .trim()
+    .replace(/^\/?(?:effect\/)?/iu, "")
+    .replace(/\/index$/iu, "")
+    .toLowerCase();
+
+const parseQuery = (raw: string, explicit: Option.Option<string>) => {
+  const query = raw.trim();
+  const dot = query.indexOf(".");
+
+  if (Option.isSome(explicit)) {
+    return { moduleFilter: moduleName(explicit.value), symbol: query };
+  }
+
+  if (dot > 0 && dot < query.length - 1) {
     return {
-      moduleFilter: explicitModule.value
-        .replace(/^effect\//u, "")
-        .toLowerCase(),
-      symbolQuery: rawQuery.trim(),
+      moduleFilter: moduleName(query.slice(0, dot)),
+      symbol: query.slice(dot + 1).trim(),
     };
   }
 
-  const dot = rawQuery.indexOf(".");
-
-  if (dot > 0 && dot < rawQuery.length - 1) {
-    return {
-      moduleFilter: rawQuery.slice(0, dot).trim().toLowerCase(),
-      symbolQuery: rawQuery.slice(dot + 1).trim(),
-    };
-  }
-
-  return {
-    moduleFilter: undefined,
-    symbolQuery: rawQuery.trim(),
-  };
+  return { moduleFilter: "", symbol: query };
 };
 
-const collectSnippet = (lines: readonly string[], startIndex: number) => {
-  const snippet: string[] = [];
+const inModule = (file: string, filter: string) =>
+  filter === "" ||
+  file === filter ||
+  file.endsWith(`/${filter}`) ||
+  file.startsWith(`${filter}/`);
 
-  for (
-    let offset = 0;
-    offset < 6 && startIndex + offset < lines.length;
-    offset += 1
-  ) {
-    const line = lines[startIndex + offset] ?? "";
-    snippet.push(line);
+const kinds = {
+  ClassDeclaration: "class",
+  ClassExpression: "class",
+  FunctionDeclaration: "function",
+  FunctionExpression: "function",
+  TSDeclareFunction: "function",
+  TSEmptyBodyFunctionExpression: "function",
+  TSInterfaceDeclaration: "interface",
+  TSModuleDeclaration: "namespace",
+  TSTypeAliasDeclaration: "type",
+  TSEnumDeclaration: "enum",
+  TSImportEqualsDeclaration: "alias",
+} as const;
 
-    if (offset > 0 && (line.trim() === "" || line.trimEnd().endsWith(";"))) {
+const maxSignatureLength = 1200;
+
+const describeDeclaration = (
+  source: string,
+  span: Span,
+  comments: readonly Span[]
+) => {
+  let cursor = span.start;
+  let signature = "";
+
+  for (const comment of comments) {
+    if (comment.start >= span.end) {
       break;
+    }
+
+    if (comment.start >= cursor) {
+      signature += source.slice(cursor, comment.start);
+      cursor = comment.end;
     }
   }
 
-  return snippet.join("\n").trimEnd();
+  signature = (signature + source.slice(cursor, span.end))
+    .replaceAll(/\s*[\r\n]+\s*/gu, " ")
+    .trim();
+
+  return signature.length > maxSignatureLength
+    ? `${signature.slice(0, maxSignatureLength)}…`
+    : signature;
+};
+
+const localBindings = (program: Program) => {
+  const bindings = new Map<string, Span>();
+
+  for (const item of program.body) {
+    if (item.type === "VariableDeclaration") {
+      for (const { id } of item.declarations) {
+        if (id.type === "Identifier") {
+          bindings.set(id.name, item);
+        }
+      }
+    } else if ("id" in item && item.id?.type === "Identifier") {
+      bindings.set(item.id.name, item);
+    }
+  }
+
+  return bindings;
+};
+
+const moduleKey = (modulePath: string) =>
+  modulePath === "effect" ? "index" : moduleName(modulePath);
+
+const kindRank = (kind: string) => {
+  if (kind === "member") {
+    return 2;
+  }
+
+  return kind === "interface" || kind === "type" ? 1 : 0;
+};
+
+const interfaceMembers = (declaration: TSInterfaceDeclaration) =>
+  declaration.body.body.flatMap((member) =>
+    "key" in member && !member.computed && member.key.type === "Identifier"
+      ? [{ name: member.key.name, member }]
+      : []
+  );
+
+const scanDeclarations = (
+  relativePath: string,
+  file: string,
+  source: string,
+  queries: readonly string[]
+) => {
+  const { program, comments, errors } = parseSync(file, source);
+
+  if (errors.length > 0) {
+    throw new Error(errors[0]?.message);
+  }
+
+  const found: ApiMatch[] = [];
+  const modulePath = normalizeModule(file);
+  const bindings = localBindings(program);
+  let cursor = 0;
+  let line = 1;
+
+  const record = (
+    name: string,
+    kind: string,
+    span: Span,
+    owner?: string,
+    declaration = span
+  ) => {
+    if (!queries.some((query) => scoreMatch(name, query) >= 0)) {
+      return;
+    }
+
+    for (; cursor < span.start; cursor += 1) {
+      if (source[cursor] === "\n") {
+        line += 1;
+      }
+    }
+
+    found.push({
+      modulePath,
+      symbol: owner === undefined ? name : `${owner}.${name}`,
+      kind,
+      file: relativePath,
+      line,
+      signature: describeDeclaration(source, declaration, comments),
+      rank: 0,
+    });
+  };
+
+  for (const item of program.body) {
+    if (
+      item.type === "ExportAllDeclaration" &&
+      item.exported?.type === "Identifier"
+    ) {
+      record(item.exported.name, "namespace", item);
+    }
+
+    if (item.type !== "ExportNamedDeclaration") {
+      continue;
+    }
+
+    const decl = item.declaration;
+
+    if (!decl) {
+      for (const { exported, local } of item.specifiers) {
+        if (exported.type === "Identifier") {
+          const declaration =
+            local.type === "Identifier" ? bindings.get(local.name) : undefined;
+
+          record(exported.name, "alias", item, undefined, declaration);
+        }
+      }
+
+      continue;
+    }
+
+    if (decl.type === "VariableDeclaration") {
+      for (const { id } of decl.declarations) {
+        if (id.type === "Identifier") {
+          record(id.name, decl.kind, item);
+        }
+      }
+
+      continue;
+    }
+
+    if ("id" in decl && decl.id?.type === "Identifier") {
+      record(decl.id.name, kinds[decl.type], item);
+    }
+
+    if (decl.type === "TSInterfaceDeclaration") {
+      for (const { name, member } of interfaceMembers(decl)) {
+        record(name, "member", member, decl.id.name);
+      }
+    }
+  }
+
+  return found;
 };
 
 const resolveEffectRoot = Effect.fn("LookupApi.resolveEffectRoot")(
@@ -142,6 +299,112 @@ const resolveEffectRoot = Effect.fn("LookupApi.resolveEffectRoot")(
   }
 );
 
+const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
+  queries: readonly string[],
+  explicitModule: Option.Option<string>,
+  limit: number
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const wanted = queries.map((query) => parseQuery(query, explicitModule));
+
+  if (wanted.some(({ symbol }) => symbol === "")) {
+    return yield* LookupApiError.make({
+      message: "Provide a non-empty symbol query.",
+    });
+  }
+
+  if (!Number.isSafeInteger(limit) || limit < 1) {
+    return yield* LookupApiError.make({
+      message: "Provide a positive integer --limit per query.",
+    });
+  }
+
+  const effectRoot = yield* resolveEffectRoot();
+  const dist = path.join(effectRoot, "dist");
+  const useDist = yield* fs.exists(dist);
+  const root = useDist ? dist : path.join(effectRoot, "src");
+
+  if (!(yield* fs.exists(root))) {
+    return yield* LookupApiError.make({
+      message: `Effect declarations directory not found under ${effectRoot}.`,
+    });
+  }
+
+  const files = yield* fs.glob(useDist ? "**/*.d.ts" : "**/*.ts", { root });
+
+  const candidates = files.flatMap((relativeFile) => {
+    const file = relativeFile.replaceAll("\\", "/");
+
+    if (file.split("/").includes("internal")) {
+      return [];
+    }
+
+    const modulePath = moduleKey(normalizeModule(file));
+
+    const symbols = wanted.flatMap(({ moduleFilter, symbol }) =>
+      inModule(modulePath, moduleFilter) ? [symbol] : []
+    );
+
+    return symbols.length > 0 ? [{ file, symbols }] : [];
+  });
+
+  const groups = yield* Effect.forEach(
+    candidates,
+    ({ file, symbols }) =>
+      Effect.gen(function* inspectFile() {
+        const fullPath = path.join(root, file);
+
+        const relativePath = path
+          .relative(effectRoot, fullPath)
+          .replaceAll("\\", "/");
+
+        const source = yield* fs.readFileString(fullPath);
+        const lower = source.toLowerCase();
+
+        if (!symbols.some((symbol) => lower.includes(symbol.toLowerCase()))) {
+          return [];
+        }
+
+        return yield* Effect.try({
+          try: () => scanDeclarations(relativePath, file, source, symbols),
+          catch: () =>
+            LookupApiError.make({
+              message: `Could not parse Effect declarations in ${relativePath}.`,
+            }),
+        });
+      }),
+    { concurrency: 12 }
+  );
+
+  const all = groups.flat();
+
+  return wanted.map(({ moduleFilter, symbol }) => {
+    const matches: ApiMatch[] = [];
+
+    for (const match of all) {
+      if (!inModule(moduleKey(match.modulePath), moduleFilter)) {
+        continue;
+      }
+
+      const member = match.kind === "member";
+
+      const rank = scoreMatch(
+        member
+          ? match.symbol.slice(match.symbol.indexOf(".") + 1)
+          : match.symbol,
+        symbol
+      );
+
+      if (rank >= 0) {
+        matches.push({ ...match, rank: rank * 3 + kindRank(match.kind) });
+      }
+    }
+
+    return Array.sort(matches, matchOrder).slice(0, limit);
+  });
+});
+
 export const findEffectApiMatches = Effect.fn("LookupApi.find")(
   function* findEffectApiMatches(
     query: string,
@@ -150,134 +413,42 @@ export const findEffectApiMatches = Effect.fn("LookupApi.find")(
       readonly limit?: number;
     } = {}
   ) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const effectRoot = yield* resolveEffectRoot();
-
-    const { moduleFilter, symbolQuery } = parseQuery(
-      query,
-      options.module ?? Option.none()
+    const [matches] = yield* searchBatch(
+      [query],
+      options.module ?? Option.none(),
+      options.limit ?? 20
     );
 
-    if (symbolQuery === "") {
-      return yield* LookupApiError.make({
-        message: "Provide a non-empty symbol query.",
-      });
-    }
-
-    const distRoot = path.join(effectRoot, "dist");
-    const srcRoot = path.join(effectRoot, "src");
-    const useDist = yield* fs.exists(distRoot);
-    const scanRoot = useDist ? distRoot : srcRoot;
-
-    if (!(yield* fs.exists(scanRoot))) {
-      return yield* LookupApiError.make({
-        message: `Effect declarations directory not found under ${effectRoot}.`,
-      });
-    }
-
-    const files = yield* fs.glob(useDist ? "**/*.d.ts" : "**/*.ts", {
-      root: scanRoot,
-    });
-
-    const filteredFiles = files.filter((file) => {
-      const normalized = file.replaceAll("\\", "/");
-
-      if (
-        normalized.startsWith("internal/") ||
-        normalized.includes("/internal/")
-      ) {
-        return false;
-      }
-
-      if (moduleFilter === undefined) {
-        return true;
-      }
-
-      return normalizeModule(normalized).toLowerCase().includes(moduleFilter);
-    });
-
-    const matchesByFile = yield* Effect.forEach(
-      filteredFiles,
-      (relativeFile) =>
-        Effect.gen(function* scanDeclarationFile() {
-          const fullPath = path.join(scanRoot, relativeFile);
-          const content = yield* fs.readFileString(fullPath);
-
-          const found: ApiMatch[] = [];
-
-          if (!content.toLowerCase().includes(symbolQuery.toLowerCase())) {
-            return found;
-          }
-
-          const modulePath = normalizeModule(relativeFile);
-          const lines = content.split(/\r?\n/u);
-
-          for (let index = 0; index < lines.length; index += 1) {
-            const line = lines[index] ?? "";
-            const decl = declarationPattern.exec(line);
-            const reexport = decl === null ? reexportPattern.exec(line) : null;
-
-            const symbol =
-              decl?.groups?.["symbol"] ?? reexport?.groups?.["symbol"];
-
-            if (symbol === undefined) {
-              continue;
-            }
-
-            const rank = scoreMatch(symbol, symbolQuery);
-
-            if (rank === -1) {
-              continue;
-            }
-
-            found.push({
-              modulePath,
-              symbol,
-              kind: decl?.groups?.["kind"] ?? "namespace",
-              file: path.relative(effectRoot, fullPath).replaceAll("\\", "/"),
-              line: index + 1,
-              signature: collectSnippet(lines, index),
-              rank,
-            });
-          }
-
-          return found;
-        }),
-      { concurrency: 12 }
-    );
-
-    const limit = options.limit ?? 20;
-
-    return Array.sort(matchesByFile.flat(), matchOrder).slice(0, limit);
+    return matches ?? [];
   }
 );
 
 export const lookupApi = Effect.fn("Tooling.lookupApi")(
   function* lookupApi(
-    query: string,
+    queries: readonly string[],
     moduleFilter: Option.Option<string>,
     limit: number
   ) {
-    const matches = yield* findEffectApiMatches(query, {
-      module: moduleFilter,
-      limit,
-    });
+    const groups = yield* searchBatch(queries, moduleFilter, limit);
+    const missing = queries.filter((_, index) => groups[index]?.length === 0);
+    const matches = groups.flat();
 
-    if (matches.length === 0) {
-      return yield* LookupApiError.make({
-        message: `No Effect API declaration matched "${query}".`,
-      });
+    if (matches.length > 0) {
+      yield* Console.log(
+        matches
+          .map(
+            (match) =>
+              `${match.modulePath} :: ${match.kind} ${match.symbol} (${match.file}:${match.line})\n${match.signature}`
+          )
+          .join("\n\n")
+      );
     }
 
-    const formatted = matches
-      .map(
-        (match) =>
-          `${match.modulePath} :: ${match.kind} ${match.symbol} (${match.file}:${match.line})\n${match.signature}`
-      )
-      .join("\n\n");
-
-    return yield* Console.log(formatted);
+    if (missing.length > 0) {
+      return yield* LookupApiError.make({
+        message: `No Effect API declaration matched: ${missing.join(", ")}.`,
+      });
+    }
   },
   Effect.tapErrorTag("LookupApiError", (failure) =>
     Console.error(failure.message)

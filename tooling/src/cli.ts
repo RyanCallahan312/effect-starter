@@ -108,13 +108,14 @@ const lookup = Command.make(
   "lookup-api",
   {
     query: Argument.String("query"),
+    more: Argument.variadic(Argument.String("symbol")),
     module: Flag.String("module").pipe(Flag.withAlias("m"), Flag.optional),
-    limit: Flag.Int("limit").pipe(Flag.withAlias("n"), Flag.withDefault(20)),
+    limit: Flag.Int("limit").pipe(Flag.withAlias("n"), Flag.withDefault(3)),
   },
-  ({ query, module, limit }) => lookupApi(query, module, limit)
+  ({ query, more, module, limit }) => lookupApi([query, ...more], module, limit)
 ).pipe(
   Command.withDescription(
-    "Look up Effect 4 exported declarations from installed Effect types."
+    "Look up installed Effect 4 declarations and interface members. Pass Module.symbol queries or --module with names. Limit applies per query."
   )
 );
 

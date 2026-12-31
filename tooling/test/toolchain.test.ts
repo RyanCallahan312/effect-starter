@@ -532,6 +532,130 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "lookup-api batches qualified names, ranks exact modules and prints callable signatures",
+      () =>
+        Effect.gen(function* lookupBatch() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "Effect.forEach",
+            "Stream.map",
+            "Flag.Literals",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stderr).toBe("");
+          expect(result.stdout.match(/^effect\/\S+ :: \w+ \w+/gmu)).toEqual([
+            "effect/Effect :: const forEach",
+            "effect/Stream :: const map",
+            "effect/cli/Flag :: const Literals",
+          ]);
+          expect(result.stdout).toMatch(/forEach: [\s\S]*?=> Effect</u);
+          expect(result.stdout).toMatch(/map: [\s\S]*?=> Stream</u);
+          expect(result.stdout).not.toContain("/**");
+          expect(result.stdout.length).toBeLessThan(4000);
+        })
+    );
+
+    it.effect(
+      "lookup-api finds interface members inside the requested module",
+      () =>
+        Effect.gen(function* lookupMember() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "--module",
+            "effect/sql/SqlClient",
+            "afterCommit",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toContain(
+            "effect/sql/SqlClient :: member Base.afterCommit"
+          );
+          expect(result.stdout).toContain("Effect");
+        })
+    );
+
+    it.effect(
+      "lookup-api keeps successful results and fails the batch on an unknown name",
+      () =>
+        Effect.gen(function* lookupMiss() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "Schema.TaggedError",
+            "Effect.definitelyAbsentFromThisVersion",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain("effect/Schema :: const TaggedError");
+          expect(result.stderr).toContain(
+            "Effect.definitelyAbsentFromThisVersion"
+          );
+        })
+    );
+
+    it.effect(
+      "lookup-api resolves local aliases and excludes the root barrel when searching Effect",
+      () =>
+        Effect.gen(function* lookupAliases() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "Effect.catch",
+            "Effect.void",
+            "Effect.Differ",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain("effect/Effect :: alias catch");
+          expect(result.stdout).toMatch(/catch_: [\s\S]*?=> Effect</u);
+          expect(result.stdout).toContain("effect/Effect :: alias void");
+          expect(result.stdout).toContain("void_: Effect<void>");
+          expect(result.stdout).not.toContain("effect :: namespace Differ");
+          expect(result.stderr).toContain("Effect.Differ");
+        })
+    );
+
+    it.effect(
+      "lookup-api validates limits and preserves the requested order across module filters",
+      () =>
+        Effect.gen(function* lookupLimits() {
+          const root = yield* repoRoot();
+
+          const invalid = yield* runCli(root, [
+            "lookup-api",
+            "Schema.Int",
+            "--limit",
+            "0",
+          ]);
+
+          expect(invalid.status).toBe(1);
+          expect(invalid.stderr).toContain("positive integer");
+          expect(invalid.stdout).toBe("");
+
+          const limited = yield* runCli(root, [
+            "lookup-api",
+            "Schema.Int",
+            "Effect.map",
+            "--limit",
+            "2",
+          ]);
+
+          expect(limited.status, limited.stderr).toBe(0);
+          expect(limited.stdout.match(/^effect\/\S+ :: \w+ \w+/gmu)).toEqual([
+            "effect/Schema :: const Int",
+            "effect/Schema :: interface Int",
+            "effect/Effect :: const map",
+            "effect/Effect :: const mapBoth",
+          ]);
+        })
+    );
+
+    it.effect(
       "lookup-api and typecheck-readme CLI commands inspect local Effect APIs and README fences",
       () =>
         Effect.gen(function* cliTools() {

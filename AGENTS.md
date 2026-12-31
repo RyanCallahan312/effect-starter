@@ -5,7 +5,7 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 ## Environment & Tooling
 
 - Install dependencies with `bun install --frozen-lockfile`. Run scripts and installed binaries from the repository root with `bun run` (never `bun x` or hardcoded `node_modules/.bin` paths).
-- Trust the `effect-ts` skill references first; when an Effect 4.2.2 signature is missing, run `bun run lookup-api <Module.symbol>` (never read whole files or run multi-turn grep loops in `node_modules/effect`). Public APIs exported by installed `effect` and `@effect/*` packages—including unstable APIs (`"allowedUnstableApis": ["effect", "@effect"]`)—are permitted by `tsconfig.base.json`; web apps opt into `["effect/ui"]` in their own `tsconfig.json`.
+- Trust the `effect-ts` skill references first; when an Effect 4.2.2 signature is missing, batch names in `bun run lookup-api Module.symbol Other.member --limit 1` (never read whole files or run multi-turn grep loops in `node_modules/effect`). Public APIs exported by installed `effect` and `@effect/*` packages—including unstable APIs (`"allowedUnstableApis": ["effect", "@effect"]`)—are permitted by `tsconfig.base.json`; web apps opt into `["effect/ui"]` in their own `tsconfig.json`.
 - Use barrel imports (`import { Effect, Schema } from "effect"`), construct `Schema.Class`/`Schema.TaggedClass`/`Schema.TaggedError` with `.make(...)` (never `new`), and give every `Context.Service` a deterministic package+path key matching `deterministicKeys`.
 - Follow [workspace and slice conventions](.agents/skills/effect-ts/references/architecture.md) for Bun catalogs, library peers, app entrypoints, `allowedFacades`, and `#` imports.
 
@@ -31,7 +31,7 @@ Use `bun run gen` with kebab-case names, PascalCase entities, and positional `--
 
 Run `rpc-app` before `cli`, `mcp`, or connected `web` (omit `contractsDir` on `web` for in-memory sync). After `bun install` and `bun run build`, set `RPC_TOKEN` and start the connected web app on `127.0.0.1` (`RPC_PORT` defaults to `3000`); keep the token server-side. For Playwright (`e2e` defaults to `true`), install Chromium with `bun run --cwd apps/<name> playwright install chromium`.
 
-- Utility scripts: `bun run doctor`, `bun run toolchain:sync` / `bun run toolchain:sync:check` ([installed versions](.agents/skills/effect-ts/references/installed-version.md)), `bun run workspace:sync` (then `bun install` after adding packages/deps), `bun run lookup-api <query>`, `bun run check:templates`, `bun run typecheck:readme`, and `bun run test:generators` (only when editing `turbo/generators/` or `tooling/`).
+- Utility scripts: `bun run doctor`, `bun run toolchain:sync` / `bun run toolchain:sync:check` ([installed versions](.agents/skills/effect-ts/references/installed-version.md)), `bun run workspace:sync` (then `bun install` after adding packages/deps), `bun run lookup-api <query...>`, `bun run check:templates`, `bun run typecheck:readme`, and `bun run test:generators` (only when editing `turbo/generators/` or `tooling/`).
 
 ### Parallel-Worktree Single-Writer Integration Protocol
 

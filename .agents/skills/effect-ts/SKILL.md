@@ -11,7 +11,7 @@ Target `effect@4.2.2` and the nearest `AGENTS.md`. Protect observable behavior, 
 ## Source rule
 
 1. Batch discovery. Read the owning implementation, closest tests and the relevant section below together. Use the package's imports and fixtures as examples. Keep large files in memory; return just signatures, changed regions and failing diagnostics. Skip repeat reads, full manifests and success logs.
-2. For missing signatures run `bun run lookup-api Module.symbol --limit 2` (for Effect itself: `bun run lookup-api --module /Effect symbol --limit 1`). Batch independent lookups. Avoid whole dependency files.
+2. Missing signatures: batch `bun run lookup-api Effect.forEach Stream.map --limit 1` (limit per name, includes interface members). Use `--module effect/sql/SqlClient afterCommit` for a specific interface method. Avoid whole dependency files.
 3. Trace the writer, Scope and failure windows. Reproduce bugs first. Write the feature and its tests in one coherent pass; include the failure after each side effect. Exercise real wiring in tests, avoiding duplicate smoke scripts.
 4. `bun run fix <paths>`, then collect package typecheck and test results together. Fix the root diagnostics together. Finish with `bun run build && bun run check` and applicable E2E; `ignoreEffectSuggestionsInTscExitCode: false` makes suggestions fail. Aim for 8–12 turns on a focused change; keep every verification gate.
 
