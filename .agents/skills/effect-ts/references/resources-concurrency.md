@@ -1,5 +1,7 @@
 # Resources and Concurrency
 
+Contents: [Ownership](#ownership) · [Fibers](#fibers-and-synchronization) · [Coordination](#coordination-primitives) · [Parallelism](#bounded-parallelism) · [Failures](#supervising-failures) · [Time](#state-and-time)
+
 See [scheduling](./scheduling.md) for retry, repeat and time policy.
 
 ## Ownership
@@ -24,9 +26,44 @@ Always pass `concurrency` to `Effect.forEach` and `Effect.all` (`1` sequential; 
 
 ### Supervising failures
 
-- Join fallible fibers or report via a named supervisor. Prefer `Effect.catchTag` for typed errors. `Effect.onError` receives a Cause, `Effect.onExit` an Exit.
-- `Effect.result` and `Effect.partition` can recover a `Fail` combined with interruption. Before classifying rejections inspect `Effect.exit(task)`. If `Cause.hasInterrupts(cause)` or `Cause.hasDies(cause)`, propagate `Effect.failCause(cause)`. `Cause.hasInterruptsOnly` misses mixed causes. Test `Cause.combine(Cause.fail(error), Cause.interrupt())` with concurrency 1 and assert later work never starts.
-- Suspend observer construction with `Effect.suspend(() => observer(cause))`. If it fails or dies, combine its cause with the original. Verify both reasons survive a throwing hook.
+Observe every fallible fiber. `Effect.onError` receives a Cause, `Effect.onExit` an Exit.
+
+- When `E` is preserved, forward `Effect.failCause(cause)` unchanged. For a defect-only observer, pass `Cause.fromReasons<never>(cause.reasons.filter(Cause.isDieReason))` only when `Cause.hasDies(cause)`. If recovery succeeds, propagate all unhandled reasons. Suspend hook construction (`Effect.suspend(() => observer(defects))`); if it fails, combine its cause with the original.
+- When a batch consumes `E` as data, partition only pure typed failures. A mixed cause can conceal interruption or turn a rejection into a defect. Keep every non-Fail reason. Test combinations on **one item**, including cleanup failure, then check the reporter and whether later work started.
+
+```ts test
+import { it } from "@effect/vitest";
+import { Cause, Effect } from "effect";
+import { expect } from "vitest";
+
+const protect = <A, E, R>(task: Effect.Effect<A, E, R>) =>
+  Effect.catchCauseIf(
+    task,
+    (cause) => Cause.hasInterrupts(cause) || Cause.hasDies(cause),
+    (cause) =>
+      Effect.failCause(
+        Cause.fromReasons<never>(
+          cause.reasons.filter((r) => !Cause.isFailReason(r))
+        )
+      )
+  );
+
+it.effect("keeps only the fatal reasons when partitioning rejections", () =>
+  Effect.gen(function* classify() {
+    const rejected = Cause.fail("conflict");
+
+    for (const fatal of [Cause.die("cleanup"), Cause.interrupt(1)]) {
+      const mixed = Effect.failCause(Cause.combine(rejected, fatal));
+
+      const exit = yield* Effect.exit(
+        Effect.partition([mixed], protect, { concurrency: 1 })
+      );
+
+      expect(exit).toMatchObject({ cause: { reasons: fatal.reasons } });
+    }
+  })
+);
+```
 
 ## State and time
 
