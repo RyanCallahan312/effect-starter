@@ -1,6 +1,6 @@
 # Durable Workflows
 
-Contents: [Signatures](#422-quick-signatures) · [In-memory proof](#minimal-422-pattern--in-memory-proof) · [Rules](#rules)
+Contents: [Signatures](#422-quick-signatures) · [In-memory proof](#minimal-422-pattern--in-memory-proof) · [Deadlines](#signal-deadlines) · [Rules](#rules)
 
 Read this only for work that must survive suspension or process restart. Import from `effect/workflow` (unstable APIs are permitted by config).
 
@@ -15,7 +15,7 @@ Read this only for work that must survive suspension or process restart. Import 
 
 ## Minimal 4.2.2 Pattern & In-Memory Proof
 
-Define `Workflow.make` with a stable tag, schemas, and a deterministic business `idempotencyKey`. Wrap replayable external steps in `Activity.make` and test replay, idempotency, and transient retry with `WorkflowEngine.layerMemory`.
+Use a stable tag and business key. Count attempts outside the activity so a provider fake cannot hide duplicate calls.
 
 ```ts test
 import { it } from "@effect/vitest";
@@ -35,77 +35,125 @@ export const DispatchOrder = Workflow.make("DispatchOrder", {
   idempotencyKey: ({ orderId }) => orderId,
 });
 
-const makeDispatchLayer = (
-  attempts: Ref.Ref<number>,
-  dispatches: Ref.Ref<ReadonlyMap<string, string>>
-) =>
+const dispatchLayer = (attempts: Ref.Ref<number>, failures: number) =>
   DispatchOrder.toLayer(
-    Effect.fn("DispatchOrder.execute")(function* execute(payload) {
-      const receipt = yield* Activity.make({
+    Effect.fn("DispatchOrder.execute")(function* execute({ orderId }) {
+      return yield* Activity.make({
         name: "DispatchCarrier",
         success: Schema.String,
         error: CarrierTransient,
-        execute: Effect.gen(function* dispatchCarrier() {
-          const existing = (yield* Ref.get(dispatches)).get(payload.orderId);
-
-          if (existing !== undefined) {
-            return existing;
-          }
-
+        execute: Effect.gen(function* dispatch() {
           const attempt = yield* Ref.updateAndGet(attempts, Num.increment);
 
-          if (attempt === 1) {
+          if (attempt <= failures) {
             return yield* CarrierTransient.make({ attempt });
           }
 
-          const nextReceipt = `rcpt-${payload.orderId}`;
-          yield* Ref.update(
-            dispatches,
-            (map) => new Map([...map, [payload.orderId, nextReceipt]])
-          );
-
-          return nextReceipt;
+          return `rcpt-${orderId}`;
         }),
-      }).pipe(
-        Activity.retry({
-          times: 2,
-          while: Schema.is(CarrierTransient),
-        })
-      );
-
-      return receipt;
+      }).pipe(Activity.retry({ times: 2, while: Schema.is(CarrierTransient) }));
     })
   );
 
-it.effect("replays idempotently and retries transient activity failures", () =>
-  Effect.gen(function* testDispatchWorkflow() {
+it.effect("retries once and replays without another provider call", () =>
+  Effect.gen(function* replay() {
     const attempts = yield* Ref.make(0);
-    const dispatches = yield* Ref.make<ReadonlyMap<string, string>>(new Map());
 
-    const layer = makeDispatchLayer(attempts, dispatches).pipe(
+    const layer = dispatchLayer(attempts, 1).pipe(
       Layer.provideMerge(WorkflowEngine.layerMemory)
     );
 
-    const result = yield* Effect.gen(function* runTwice() {
-      const first = yield* DispatchOrder.execute({ orderId: "ord-1" });
-      const second = yield* DispatchOrder.execute({ orderId: "ord-1" });
+    const dispatch = DispatchOrder.execute({ orderId: "ord-1" });
 
-      return { first, second };
+    const results = yield* Effect.all([dispatch, dispatch], {
+      concurrency: 1,
     }).pipe(Effect.provide(layer));
 
-    expect(result.first).toBe("rcpt-ord-1");
-    expect(result.second).toBe("rcpt-ord-1");
-    expect((yield* Ref.get(dispatches)).size).toBe(1);
+    expect(results).toEqual(["rcpt-ord-1", "rcpt-ord-1"]);
+    expect(yield* Ref.get(attempts)).toBe(2);
   })
+);
+
+it.effect("returns a typed failure when every attempt fails", () =>
+  Effect.gen(function* exhaust() {
+    const attempts = yield* Ref.make(0);
+
+    const layer = dispatchLayer(attempts, 5).pipe(
+      Layer.provideMerge(WorkflowEngine.layerMemory)
+    );
+
+    const failure = yield* DispatchOrder.execute({ orderId: "ord-2" }).pipe(
+      Effect.provide(layer),
+      Effect.flip
+    );
+
+    expect(failure.attempt).toBe(3);
+    expect(yield* Ref.get(attempts)).toBe(3);
+  })
+);
+```
+
+## Signal deadlines
+
+Persist a deadline once. Record the decision's trusted receipt time. Race the signal and the durable clock for a **wake-up**. Either can win on delayed replay. Before deciding timeout, await the engine's non-suspending read of the stored signal. A timestamp sampled before a delayed write is insufficient for a strict commit deadline; arbitrate atomically at the store in that case.
+
+This example isolates the decision after wake-up. For a full workflow also pause the read, expire the clock and resume; assert which side effects run.
+
+```ts test
+import { it } from "@effect/vitest";
+import { Effect, Layer, Option, Schema } from "effect";
+import { DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
+import { expect } from "vitest";
+
+const received = DurableDeferred.make("ReceivedAt", { success: Schema.Int });
+
+const WindowCheck = Workflow.make("WindowCheck", {
+  payload: { id: Schema.String, deadline: Schema.Int },
+  success: Schema.Boolean,
+  idempotencyKey: ({ id }) => id,
+});
+
+const windowLayer = WindowCheck.toLayer(
+  Effect.fn("WindowCheck.execute")(function* execute({ deadline }) {
+    const engine = yield* WorkflowEngine.WorkflowEngine;
+    const stored = yield* engine.deferredResult(received);
+
+    return Option.isSome(stored) && (yield* stored.value) < deadline;
+  })
+).pipe(Layer.provideMerge(WorkflowEngine.layerMemory));
+
+it.effect("checks persisted receipt time against the exclusive deadline", () =>
+  Effect.gen(function* checkWindow() {
+    const check = Effect.fn("WindowCheck.test")(function* check(
+      id: string,
+      at: number
+    ) {
+      const payload = { id, deadline: 10 };
+      const executionId = yield* WindowCheck.executionId(payload);
+
+      const token = DurableDeferred.tokenFromExecutionId(received, {
+        workflow: WindowCheck,
+        executionId,
+      });
+
+      yield* DurableDeferred.succeed(received, { token, value: at });
+
+      return yield* WindowCheck.execute(payload);
+    });
+
+    expect(yield* check("early", 9)).toBe(true);
+    expect(yield* check("boundary", 10)).toBe(false);
+    expect(yield* check("late", 11)).toBe(false);
+    expect(yield* WindowCheck.execute({ id: "missing", deadline: 10 })).toBe(
+      false
+    );
+  }).pipe(Effect.provide(windowLayer))
 );
 ```
 
 ## Rules
 
-- **Reverse compensation:** call methods through their service (`() => port.release(id)`) to preserve `this`. If strict rollback order matters, await durable completion of each undo before the next; queuing a failed undo alone cannot establish that order. Scope unwinding can run other finalizers after one dies. Bound retries; persist outstanding work and resume the remaining reverse sequence from the first unconfirmed undo. Test a blocked retry and sustained outage: no hanging caller, skipped predecessor or premature next undo.
-- **External signals:** expose a decision helper accepting explicit literal outcomes or a typed deferred from the package entry, keyed by execution ID. Exercise both decisions through that public API from a separate caller.
-
-- **Idempotent external effects & ambiguous outcomes:** activities can rerun after an external call or DB commit—key every external write by business/activity idempotency key; never claim exactly-once delivery or use random request IDs as `idempotencyKey`. Distinguish uncertain/lost-reply failures on side-effecting calls (e.g., payment charges) from confirmed no-write rejections: after bounded retries, reconcile the uncertain outcome durably by key (or surface an indeterminate/reconciliation state rather than compensating a possibly committed charge) before releasing upstream reservations.
-- **Durable deadline arbitration:** Effect 4.2.2 caches a `DurableDeferred` vs `DurableClock` race only when a branch wins on a run, not when the clock completes while suspended—so a late signal arriving before replay can overtake an already-fired deadline. Persist the deadline and decision timestamp (or arbitrate completion through a single durable state/activity) and test delayed replay after both clock expiry and late arrival.
-- **Versioning & recovery:** bump workflow tag/revision for incompatible activity graphs, schemas, or policies; compose revision-sensitive policy before defining the workflow/activity; keep recovery checkpoints in durable workflow/activity state (projections are observability only).
-- **Interruption & deployment:** callers can interrupt, poll, and resume executions—never use `WorkflowEngine.layerMemory` as production durability, and keep sharding/storage wiring in deployment layers ([clustering.md](./clustering.md)).
+- **Compensation:** use `() => port.release(id)` to preserve `this`. Scope finalizers can continue after a preceding failure. For strict LIFO, gate each undo on its predecessor's confirmed success. Set `times` even with backoff: `Schedule.min([Schedule.exponential("100 millis"), Schedule.spaced("10 seconds")])` caps the delay but runs forever. Persist remaining work and resume from the first unconfirmed undo. Test both blocked and exhausted retries. A perpetual retry strands the caller.
+- **Signals:** export the typed deferred or a helper accepting the execution ID and explicit literal outcomes. Test both decisions from a separate caller.
+- **External effects:** use stable business/activity keys. A provider may commit before its reply is lost. Reconcile by key or surface uncertainty after bounded retries. Releasing reservations on an unconfirmed payment failure can leave a customer charged.
+- **Recovery:** version incompatible graphs, schemas and policies. Checkpoints belong in durable workflow/activity state. Interrupt, poll and resume through the engine. Use the memory engine for tests; compose durable sharding and storage in [deployment layers](./clustering.md).
