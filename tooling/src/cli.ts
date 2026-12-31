@@ -10,6 +10,7 @@ import { cleanDist } from "#commands/clean-dist";
 import { doctor } from "#commands/doctor";
 import { fixTargets } from "#commands/fix";
 import { lookupApi } from "#commands/lookup-api";
+import { lookupRef } from "#commands/lookup-ref";
 import { release } from "#commands/release";
 import { checkSkillDocs } from "#commands/skill-docs";
 import { toolchainSync } from "#commands/toolchain-sync";
@@ -107,15 +108,30 @@ const readme = Command.make(
 const lookup = Command.make(
   "lookup-api",
   {
+    list: Flag.Boolean("list").pipe(Flag.withDefault(false)),
     query: Argument.String("query"),
     more: Argument.variadic(Argument.String("symbol")),
     module: Flag.String("module").pipe(Flag.withAlias("m"), Flag.optional),
     limit: Flag.Int("limit").pipe(Flag.withAlias("n"), Flag.withDefault(3)),
   },
-  ({ query, more, module, limit }) => lookupApi([query, ...more], module, limit)
+  ({ query, more, module, limit, list }) =>
+    lookupApi([query, ...more], module, limit, list)
 ).pipe(
   Command.withDescription(
-    "Look up installed Effect or Bun platform APIs. Pass Module.symbol or Module.Type.member queries, or --module with names. Limit applies per query."
+    "Look up installed Effect or @effect/package APIs. Use --list Module or --list Module.Receiver to browse names. Pass Module.symbol or Module.Type.member queries, or --module with names. Limit applies per query."
+  )
+);
+
+const references = Command.make(
+  "lookup-ref",
+  {
+    targets: Argument.variadic(Argument.String("document#section")),
+    list: Flag.Boolean("list").pipe(Flag.withDefault(false)),
+  },
+  ({ targets, list }) => lookupRef(targets, list)
+).pipe(
+  Command.withDescription(
+    "Read Effect and testing reference sections. Use --list for documents or --list sqlite for section IDs."
   )
 );
 
@@ -144,6 +160,7 @@ const cli = Command.make("tooling").pipe(
     templates,
     readme,
     lookup,
+    references,
     fix,
   ])
 );

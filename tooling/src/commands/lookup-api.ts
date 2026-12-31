@@ -37,7 +37,15 @@ export interface ApiMatch {
   readonly rank: number;
 }
 
-const matchOrder = Order.combineAll<ApiMatch>([
+interface IndexedMatch extends ApiMatch {
+  readonly inherited: boolean;
+  readonly field: boolean;
+}
+
+const matchOrder = Order.combineAll<IndexedMatch>([
+  // Compat: keep established members ahead of newly indexed fields within the same spelling, module and kind.
+  Order.mapInput(Order.Number, (match) => Math.floor(match.rank / 2)),
+  Order.mapInput(Order.Boolean, (match) => match.field),
   Order.mapInput(Order.Number, (match) => match.rank),
   Order.mapInput(Order.String, (match) => match.modulePath),
   Order.mapInput(Order.String, (match) => match.symbol),
@@ -283,6 +291,28 @@ const isDeclaration = (item: Statement): item is Declaration =>
 
 const maxSignatureLength = 1200;
 
+const lowerBound = <T>(
+  values: readonly T[],
+  target: number,
+  position: (value: T) => number
+) => {
+  let left = 0;
+  let right = values.length;
+
+  while (left < right) {
+    const mid = Math.floor((left + right) / 2);
+    const value = values[mid];
+
+    if (value !== undefined && position(value) < target) {
+      left = mid + 1;
+    } else {
+      right = mid;
+    }
+  }
+
+  return left;
+};
+
 const describeDeclaration = (
   source: string,
   span: Span,
@@ -291,7 +321,17 @@ const describeDeclaration = (
   let cursor = span.start;
   let signature = "";
 
-  for (const comment of comments) {
+  for (
+    let i = lowerBound(comments, span.start, (item) => item.start);
+    i < comments.length;
+    i += 1
+  ) {
+    const comment = comments[i];
+
+    if (!comment) {
+      break;
+    }
+
     if (comment.start >= span.end) {
       break;
     }
@@ -416,9 +456,7 @@ const scanDeclarations = (
   relativePath: string,
   file: string,
   source: string,
-  queries: readonly string[],
-  modulePath: string,
-  childModule?: string
+  modulePath: string
 ) => {
   const { program, comments, errors } = parseSync(file, source);
 
@@ -426,41 +464,100 @@ const scanDeclarations = (
     throw new Error(errors[0]?.message);
   }
 
-  const found: ApiMatch[] = [];
+  const found: IndexedMatch[] = [];
   const { bindings, services } = localBindings(program);
-  let cursor = 0;
-  let line = 1;
+  const interfaces = new Map<string, readonly TSSignature[]>();
+
+  for (const item of program.body) {
+    const decl =
+      item.type === "ExportNamedDeclaration" ? item.declaration : item;
+
+    if (decl?.type === "TSInterfaceDeclaration") {
+      interfaces.set(decl.id.name, decl.body.body);
+    }
+  }
+
+  const breaks = [...source.matchAll(/\n/gu)].map((match) => match.index);
 
   const record = (
     name: string,
     kind: string,
     span: Span,
     owner?: string,
-    declaration = span
+    declaration = span,
+    inherited = false,
+    field = false
   ) => {
     const symbol = owner === undefined ? name : `${owner}.${name}`;
 
-    if (
-      !queries.some((query) => matchSymbol(symbol, query, childModule) >= 0)
-    ) {
-      return;
-    }
-
-    for (; cursor < span.start; cursor += 1) {
-      if (source[cursor] === "\n") {
-        line += 1;
-      }
-    }
-
     found.push({
+      inherited,
+      field,
       modulePath,
       symbol,
       kind,
       file: relativePath,
-      line,
+      line: 1 + lowerBound(breaks, span.start, (value) => value),
       signature: describeDeclaration(source, declaration, comments),
       rank: 0,
     });
+  };
+
+  const recordFields = (decl: Declaration, prefix: string) => {
+    if (decl.type === "ClassDeclaration") {
+      for (const member of decl.body.body) {
+        if (
+          (member.type === "MethodDefinition" ||
+            member.type === "PropertyDefinition") &&
+          !member.computed &&
+          member.key.type === "Identifier" &&
+          member.key.name !== "constructor" &&
+          member.accessibility !== "private" &&
+          member.accessibility !== "protected"
+        ) {
+          record(
+            member.key.name,
+            "member",
+            member,
+            prefix,
+            member,
+            false,
+            true
+          );
+        }
+      }
+    }
+
+    if (
+      decl.type === "TSTypeAliasDeclaration" &&
+      decl.typeAnnotation.type === "TSTypeLiteral"
+    ) {
+      for (const { name, member } of namedMembers(
+        decl.typeAnnotation.members
+      )) {
+        record(name, "member", member, prefix, member, false, true);
+      }
+    }
+  };
+
+  const recordBase = (decl: Declaration, prefix: string, owner?: string) => {
+    if (decl.type === "TSInterfaceDeclaration" && owner === undefined) {
+      const own = new Set(
+        namedMembers(decl.body.body).map((item) => item.name)
+      );
+
+      for (const base of decl.extends) {
+        if (base.expression.type === "Identifier" && !base.typeArguments) {
+          for (const { name, member } of namedMembers(
+            interfaces.get(base.expression.name) ?? []
+          )) {
+            if (!own.has(name)) {
+              record(name, "member", member, prefix, member, true);
+            }
+          }
+        }
+      }
+    }
   };
 
   const visit = (decl: Declaration, span: Span, owner?: string) => {
@@ -486,6 +583,8 @@ const scanDeclarations = (
     }
 
     record(decl.id.name, kinds[decl.type], span, owner);
+    recordFields(decl, prefix);
+    recordBase(decl, prefix, owner);
 
     if (decl.type === "TSInterfaceDeclaration") {
       for (const { name, member } of namedMembers(decl.body.body)) {
@@ -540,20 +639,45 @@ const scanDeclarations = (
   return found;
 };
 
+const resolveManifest = Effect.fn("LookupApi.resolveManifest")(
+  function* resolveManifest(pkg: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const manifest = `${pkg}/package.json`;
+
+    // Compat: transformed modules may lack import.meta.resolve. Check the workspace installation first.
+    for (const parent of ["../..", "../../.."]) {
+      const local = path.resolve(
+        import.meta.dirname,
+        parent,
+        "node_modules",
+        manifest
+      );
+
+      if (yield* fs.exists(local)) {
+        return local;
+      }
+    }
+
+    const url = yield* Effect.try({
+      try: () => new URL(import.meta.resolve(manifest)),
+      catch: () =>
+        LookupApiError.make({
+          message: `Could not resolve ${manifest}. Run \`bun install --frozen-lockfile\` first.`,
+        }),
+    });
+
+    return yield* path.fromFileUrl(url);
+  }
+);
+
 const discoverApiFiles = Effect.fn("LookupApi.discoverApiFiles")(
   function* discoverApiFiles(pkg: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
 
-    const resolvedUrl = yield* Effect.try({
-      try: () => import.meta.resolve(`${pkg}/package.json`),
-      catch: () =>
-        LookupApiError.make({
-          message: `Could not resolve ${pkg}/package.json. Run \`bun install --frozen-lockfile\` first.`,
-        }),
-    });
+    const manifestPath = yield* resolveManifest(pkg);
 
-    const manifestPath = yield* path.fromFileUrl(new URL(resolvedUrl));
     const packageRoot = path.dirname(yield* fs.realPath(manifestPath));
     const dist = path.join(packageRoot, "dist");
     const useDist = yield* fs.exists(dist);
@@ -575,19 +699,176 @@ const discoverApiFiles = Effect.fn("LookupApi.discoverApiFiles")(
       }
 
       return [
-        { file, packageRoot, root, modulePath: normalizeModule(file, pkg) },
+        {
+          file,
+          pkg,
+          packageRoot,
+          root,
+          modulePath: normalizeModule(file, pkg),
+        },
       ];
     });
   }
 );
 
+const words = (value: string) =>
+  value
+    .replaceAll(/(?<lower>[a-z\d])(?<upper>[A-Z])/gu, "$1 $2")
+    .toLowerCase()
+    .split(/[\s_-]+/u);
+
+const distance = (left: string, right: string) => {
+  let row: number[] = Array.range(0, right.length);
+
+  const target = right.split("");
+
+  for (const [i, a] of left.split("").entries()) {
+    const next = [i + 1];
+
+    for (const [j, b] of target.entries()) {
+      next.push(
+        Math.min(
+          (next[j] ?? 0) + 1,
+          (row[j + 1] ?? 0) + 1,
+          (row[j] ?? 0) + Number(a !== b)
+        )
+      );
+    }
+
+    row = next;
+  }
+
+  return row.at(-1) ?? 0;
+};
+
+const ownerOf = (name: string) =>
+  name.slice(0, name.length - lastName(name).length).toLowerCase();
+
+const sameOwner = (owner: string, candidate: string, child?: string) =>
+  candidate === owner ||
+  (child !== undefined && owner === `${child}.` && candidate === "");
+
+const uniqueNames = (matches: readonly IndexedMatch[], limit: number) => {
+  const seen = new Set<string>();
+  const names: IndexedMatch[] = [];
+
+  for (const match of matches) {
+    const key = `${match.modulePath}.${match.symbol}`;
+
+    if (!seen.has(key)) {
+      seen.add(key);
+      names.push(match);
+
+      if (names.length === limit) {
+        break;
+      }
+    }
+  }
+
+  return names;
+};
+
+const suggestionsFor = (
+  query: string,
+  entries: readonly ApiMatch[],
+  child?: string
+) => {
+  const owner = ownerOf(query);
+  const name = lastName(query);
+  const lower = name.toLowerCase();
+  const tokens = words(name).filter((token) => token.length >= 4);
+  const suggestions: { label: string; score: number }[] = [];
+
+  for (const entry of entries) {
+    const receiver = ownerOf(entry.symbol);
+
+    if (owner && !sameOwner(owner, receiver, child)) {
+      continue;
+    }
+
+    const candidate = lastName(entry.symbol);
+
+    if (candidate.startsWith("_")) {
+      continue;
+    }
+
+    const difference = Math.abs(candidate.length - name.length);
+
+    const edits =
+      difference <= 2 && name.length <= 64
+        ? distance(lower, candidate.toLowerCase())
+        : 3;
+
+    const related =
+      tokens.length > 0 &&
+      words(candidate).some((token) => tokens.includes(token));
+
+    if (edits <= Math.min(2, Math.floor(name.length / 3)) || related) {
+      suggestions.push({
+        label: `${entry.modulePath}.${entry.symbol}`,
+        score: edits * 100 + difference,
+      });
+    }
+  }
+
+  return suggestions;
+};
+
+// Invariant: a hit requires the same real path and identical source, even after a same-size reinstall.
+const indexes = new Map<
+  string,
+  { source: string; entries: readonly IndexedMatch[] }
+>();
+
+const declarationIndex = (
+  fullPath: string,
+  relativePath: string,
+  source: string,
+  modulePath: string
+) => {
+  const key = `${modulePath}:${fullPath}`;
+  const cached = indexes.get(key);
+
+  if (cached?.source === source) {
+    return cached.entries;
+  }
+
+  const entries = scanDeclarations(relativePath, fullPath, source, modulePath);
+
+  if (indexes.size >= 48) {
+    const oldest = indexes.keys().next().value;
+
+    if (oldest !== undefined) {
+      indexes.delete(oldest);
+    }
+  }
+
+  indexes.set(key, { source, entries });
+
+  return entries;
+};
+
+const packagesFor = (filter: string) => {
+  const adapter = /^@effect\/[a-z0-9-]+(?=\/|$)/u.exec(filter)?.[0];
+
+  if (adapter !== undefined) {
+    return [adapter];
+  }
+
+  return filter.startsWith("bun")
+    ? ["effect", "@effect/platform-bun"]
+    : ["effect"];
+};
+
 const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
   queries: readonly string[],
   explicitModule: Option.Option<string>,
-  limit: number
+  limit: number,
+  listMode?: boolean
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const list = listMode === true;
   const directory = Option.isSome(explicitModule);
   const prefix = directory ? `${moduleName(explicitModule.value)}/` : undefined;
 
@@ -599,9 +880,29 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
       : undefined;
   };
 
-  const wanted = queries.map((query) => parseQuery(query, explicitModule));
+  const wanted = queries.map((query) => {
+    if (!list) {
+      return parseQuery(query, explicitModule);
+    }
 
-  if (wanted.some(({ symbol }) => symbol.split(".").includes(""))) {
+    const [module, ...receiver] = query.trim().split(".");
+    const name = directory ? query.trim() : receiver.join(".");
+
+    return {
+      moduleFilter: directory
+        ? moduleName(explicitModule.value)
+        : moduleName(module ?? ""),
+      symbol: name ? `${name}.` : "",
+    };
+  });
+
+  if (
+    wanted.some(({ symbol, moduleFilter }) =>
+      list
+        ? !moduleFilter || symbol.includes("..")
+        : symbol.split(".").includes("")
+    )
+  ) {
     return yield* LookupApiError.make({
       message: "Provide a non-empty symbol query.",
     });
@@ -613,23 +914,31 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
     });
   }
 
-  const adapters = wanted.some(
-    ({ moduleFilter }) =>
-      moduleFilter.startsWith("bun") ||
-      moduleFilter.startsWith("@effect/platform-bun")
+  const packages = [
+    ...new Set(wanted.flatMap(({ moduleFilter }) => packagesFor(moduleFilter))),
+  ];
+
+  const sources = yield* Effect.forEach(
+    packages,
+    (pkg) => {
+      const files = discoverApiFiles(pkg);
+
+      return pkg === "effect"
+        ? files
+        : files.pipe(
+            Effect.catchTag("LookupApiError", () => Effect.succeed([]))
+          );
+    },
+    { concurrency: 2 }
   );
-
-  const packages = adapters ? ["effect", "@effect/platform-bun"] : ["effect"];
-
-  const sources = yield* Effect.forEach(packages, discoverApiFiles, {
-    concurrency: 2,
-  });
 
   const candidates = sources.flat().flatMap((candidate) => {
     const key = moduleKey(candidate.modulePath);
 
-    const symbols = wanted.flatMap(({ moduleFilter, symbol }) =>
-      inModule(key, moduleFilter, directory) ? [symbol] : []
+    const symbols = wanted.filter(
+      ({ moduleFilter }) =>
+        inModule(key, moduleFilter, directory) &&
+        packagesFor(moduleFilter).includes(candidate.pkg)
     );
 
     return symbols.length > 0 ? [{ ...candidate, symbols }] : [];
@@ -646,53 +955,79 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
           .replaceAll("\\", "/");
 
         const source = yield* fs.readFileString(fullPath);
-        const lower = source.toLowerCase();
 
-        if (
-          !symbols.some((symbol) =>
-            lower.includes(lastName(symbol).toLowerCase())
-          )
-        ) {
-          return [];
+        if (symbols.every(({ moduleFilter }) => moduleFilter === "")) {
+          const lower = source.toLowerCase();
+
+          if (
+            !symbols.some(({ symbol }) =>
+              lower.includes(lastName(symbol).toLowerCase())
+            )
+          ) {
+            return [];
+          }
         }
 
-        return yield* Effect.try({
+        const entries = yield* Effect.try({
           try: () =>
-            scanDeclarations(
-              relativePath,
-              file,
-              source,
-              symbols,
-              modulePath,
-              childOf(modulePath)
-            ),
+            declarationIndex(fullPath, relativePath, source, modulePath),
           catch: () =>
             LookupApiError.make({
               message: `Could not parse Effect declarations in ${relativePath}.`,
             }),
         });
+
+        return [{ entries, symbols, child: childOf(modulePath) }];
       }),
     { concurrency: 12 }
   );
 
   const all = groups.flat();
 
-  return wanted.map(({ moduleFilter, symbol }) => {
-    const matches: ApiMatch[] = [];
+  return wanted.map((request) => {
+    const { moduleFilter, symbol } = request;
+    const scoped = all.filter((group) => group.symbols.includes(request));
+    const matches: IndexedMatch[] = [];
 
-    for (const match of all) {
-      if (!inModule(moduleKey(match.modulePath), moduleFilter, directory)) {
-        continue;
-      }
+    for (const { entries, child } of scoped) {
+      for (const match of entries) {
+        if (match.inherited && !list && !symbol.includes(".")) {
+          continue;
+        }
 
-      const rank = matchSymbol(match.symbol, symbol, childOf(match.modulePath));
+        const rank = list
+          ? -Number(
+              !sameOwner(symbol.toLowerCase(), ownerOf(match.symbol), child)
+            )
+          : matchSymbol(match.symbol, symbol, child);
 
-      if (rank >= 0) {
-        matches.push({ ...match, rank: matchRank(match, moduleFilter, rank) });
+        if (rank >= 0) {
+          matches.push({
+            ...match,
+            rank: matchRank(match, moduleFilter, rank),
+          });
+        }
       }
     }
 
-    return Array.sort(matches, matchOrder).slice(0, limit);
+    const sorted = Array.sort(matches, matchOrder);
+
+    const suggestions =
+      matches.length === 0 && moduleFilter && !list
+        ? scoped
+            .flatMap(({ entries, child }) =>
+              suggestionsFor(symbol, entries, child)
+            )
+            .toSorted(
+              (a, b) => a.score - b.score || a.label.localeCompare(b.label)
+            )
+            .map((item) => item.label)
+        : [];
+
+    return {
+      matches: list ? uniqueNames(sorted, limit) : sorted.slice(0, limit),
+      suggestions: [...new Set(suggestions)].slice(0, 3),
+    };
   });
 });
 
@@ -710,7 +1045,19 @@ export const findEffectApiMatches = Effect.fn("LookupApi.find")(
       options.limit ?? 20
     );
 
-    return matches ?? [];
+    return (
+      matches?.matches.map(
+        ({ modulePath, symbol, kind, file, line, signature, rank }) => ({
+          modulePath,
+          symbol,
+          kind,
+          file,
+          line,
+          signature,
+          rank,
+        })
+      ) ?? []
+    );
   }
 );
 
@@ -718,26 +1065,40 @@ export const lookupApi = Effect.fn("Tooling.lookupApi")(
   function* lookupApi(
     queries: readonly string[],
     moduleFilter: Option.Option<string>,
-    limit: number
+    limit: number,
+    listMode?: boolean
   ) {
-    const groups = yield* searchBatch(queries, moduleFilter, limit);
-    const missing = queries.filter((_, index) => groups[index]?.length === 0);
-    const matches = groups.flat();
+    const list = listMode === true;
+    const groups = yield* searchBatch(queries, moduleFilter, limit, list);
+
+    const missing = queries.filter(
+      (_, index) => groups[index]?.matches.length === 0
+    );
+
+    const matches = groups.flatMap((group) => group.matches);
 
     if (matches.length > 0) {
       yield* Console.log(
         matches
-          .map(
-            (match) =>
-              `${match.modulePath} :: ${match.kind} ${match.symbol} (${match.file}:${match.line})\n${match.signature}`
+          .map((match) =>
+            list
+              ? `${match.modulePath}.${match.symbol}`
+              : `${match.modulePath} :: ${match.kind} ${match.symbol} (${match.file}:${match.line})\n${match.signature}`
           )
-          .join("\n\n")
+          .join(list ? "\n" : "\n\n")
       );
     }
 
     if (missing.length > 0) {
       return yield* LookupApiError.make({
-        message: missingMessage(missing, moduleFilter),
+        message: [
+          missingMessage(missing, moduleFilter),
+          ...groups.flatMap(({ suggestions }, index) =>
+            suggestions.length
+              ? [`Related to ${queries[index]}: ${suggestions.join(", ")}`]
+              : []
+          ),
+        ].join("\n"),
       });
     }
   },

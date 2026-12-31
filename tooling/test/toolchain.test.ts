@@ -1212,6 +1212,200 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "lookup-api separates scoped suggestions from results and preserves valid siblings",
+      () =>
+        Effect.gen(function* suggestions() {
+          const root = yield* repoRoot();
+
+          const result = yield* runCli(root, [
+            "lookup-api",
+            "FileSystem.File.syncc",
+            "FileSystem.Other.syncc",
+            "Effect.map",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain("effect/Effect :: const map ");
+          expect(result.stdout).not.toContain("FileSystem");
+          expect(result.stderr).toContain(
+            "Related to FileSystem.File.syncc: effect/FileSystem.File.sync"
+          );
+          expect(result.stderr).not.toContain("Related to FileSystem.Other");
+
+          const child = yield* runCli(root, [
+            "lookup-api",
+            "--module",
+            "effect/ui/html/testing",
+            "HtmlPlay.labell",
+            "HtmlLocator.labl",
+            "Missing.role",
+          ]);
+
+          expect(child.status).toBe(1);
+          expect(child.stdout).toBe("");
+          expect(child.stderr).toContain(
+            "Related to HtmlLocator.labl: effect/ui/html/testing/HtmlLocator.label"
+          );
+          expect(child.stderr).not.toContain("Related to HtmlPlay");
+          expect(child.stderr).not.toContain("Related to Missing");
+        })
+    );
+
+    it.effect(
+      "lookup-api browses receiver members with a per-query limit and verifies class and inherited signatures",
+      () =>
+        Effect.gen(function* receivers() {
+          const root = yield* repoRoot();
+
+          const listed = yield* runCli(root, [
+            "lookup-api",
+            "--list",
+            "FileSystem.File",
+            "SqlClient.SqlClient",
+            "--limit",
+            "2",
+          ]);
+
+          expect(listed.status, listed.stderr).toBe(0);
+          expect(listed.stdout.trim().split(/\r?\n/u)).toEqual([
+            "effect/FileSystem.File.Info",
+            "effect/FileSystem.File.ReadOptions",
+            "effect/sql/SqlClient.SqlClient.MakeOptions",
+            "effect/sql/SqlClient.SqlClient.afterCommit",
+          ]);
+
+          const members = yield* runCli(root, [
+            "lookup-api",
+            "SqlClient.SqlClient.withTransaction",
+            "SqlError.SqlError.isRetryable",
+            "TestSchema.Asserts.verifyRoundTripEffect",
+            "--limit",
+            "1",
+          ]);
+
+          expect(members.status, members.stderr).toBe(0);
+          expect(members.stdout).toContain("readonly withTransaction:");
+          expect(members.stdout).toContain("get isRetryable(): boolean;");
+          expect(members.stdout).toContain("verifyRoundTripEffect(options?:");
+        })
+    );
+
+    it.effect(
+      "lookup-api discovers explicit installed adapters without replacing missing ones",
+      () =>
+        Effect.gen(function* adapters() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "@effect/vitest.layer",
+            "@effect/missing-test-package.layer",
+            "Effect.retry",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain("@effect/vitest :: const layer ");
+          expect(result.stdout).toContain("effect/Effect :: const retry ");
+          expect(result.stderr.trim()).toBe(
+            "No Effect API declaration matched: @effect/missing-test-package.layer."
+          );
+        })
+    );
+
+    it.effect(
+      "lookup-ref retrieves nested and peer sections together and stops at the next sibling",
+      () =>
+        Effect.gen(function* retrieveSections() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-ref",
+            "sqlite#file-ownership",
+            "journals#commit-point",
+          ]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toContain("lost reply");
+          expect(result.stdout).toContain("interrupt a queued writer");
+          expect(result.stdout).toContain("The rename commits");
+          expect(result.stdout).not.toContain("Backup and restore rehearsal");
+        })
+    );
+
+    it.effect(
+      "lookup-ref lists both skills and rejects arbitrary paths while printing successful sections",
+      () =>
+        Effect.gen(function* discoverSections() {
+          const root = yield* repoRoot();
+          const docs = yield* runCli(root, ["lookup-ref", "--list"]);
+          expect(docs.status, docs.stderr).toBe(0);
+          expect(docs.stdout).toContain("effect-ts/sqlite");
+          expect(docs.stdout).toContain("testing/high-rigor-harnesses");
+
+          const ids = yield* runCli(root, [
+            "lookup-ref",
+            "--list",
+            "testing/high-rigor-harnesses",
+          ]);
+
+          expect(ids.status, ids.stderr).toBe(0);
+
+          const target =
+            "testing/high-rigor-harnesses#scrubbed-golden-wire-cassettes";
+
+          expect(ids.stdout).toContain(target);
+
+          const result = yield* runCli(root, [
+            "lookup-ref",
+            "../sqlite#file-ownership",
+            target,
+            "sqlite#not-present",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain("## Scrubbed golden wire cassettes");
+          expect(result.stdout).not.toContain("File ownership");
+          expect(result.stderr).toContain("unknown document");
+          expect(result.stderr).toContain("use --list sqlite");
+        })
+    );
+    it.effect(
+      "lookup-api preserves established top results and lists only the requested child",
+      () =>
+        Effect.gen(function* browse() {
+          const root = yield* repoRoot();
+
+          const existing = yield* runCli(root, [
+            "lookup-api",
+            "retryAfter",
+            "--limit",
+            "1",
+          ]);
+
+          expect(existing.status, existing.stderr).toBe(0);
+          expect(existing.stdout).toContain(
+            "effect/persistence/CircuitBreaker :: member Outcome.Failure.retryAfter "
+          );
+
+          const child = yield* runCli(root, [
+            "lookup-api",
+            "--list",
+            "--module",
+            "effect/ui",
+            "Command",
+            "--limit",
+            "4",
+          ]);
+
+          expect(child.status, child.stderr).toBe(0);
+          const names = child.stdout.trim().split(/\r?\n/u);
+          expect(names).toHaveLength(4);
+          expect(
+            names.every((name) => name.startsWith("effect/ui/Command."))
+          ).toBe(true);
+        })
+    );
+    it.effect(
       "lookup-api and typecheck-readme CLI commands inspect local Effect APIs and README fences",
       () =>
         Effect.gen(function* cliTools() {
