@@ -2,12 +2,6 @@ import { DatabaseSync } from "node:sqlite";
 
 import { it } from "@effect/vitest";
 import {
-  cancellationProbe,
-  commitFault,
-  contend,
-  observeRecovery,
-} from "@starter/testing/behavior";
-import {
   Cause,
   Deferred,
   Effect,
@@ -21,6 +15,12 @@ import {
 } from "effect";
 import { expect } from "vitest";
 
+import {
+  cancellationProbe,
+  commitFault,
+  contend,
+  observeRecovery,
+} from "#behavior";
 import { makeTestDir } from "#env";
 
 const connect = (path: string) =>

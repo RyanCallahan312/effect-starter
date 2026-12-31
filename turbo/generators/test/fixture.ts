@@ -86,6 +86,7 @@ const starterScripts = new Set([
   "check:templates",
   "typecheck:readme",
   "lookup-api",
+  "lookup-ref",
   "clean:dist",
   "test:generators",
 ]);
