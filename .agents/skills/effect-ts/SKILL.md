@@ -10,7 +10,7 @@ Target `effect@4.2.2`. Preserve public callers, defaults and resource lifetimes.
 
 ## Source rule
 
-- Batch the change site, closest tests and relevant reference section. Keep large reads in memory. Return only changed regions, needed signatures and distinct diagnostics. Batch unknown signatures with `bun run lookup-api Effect.forEach Stream.map --limit 1`. Interface methods work too (`--module effect/sql/SqlClient afterCommit`).
+- Batch the change site, closest tests and relevant reference section. Keep large reads in memory. Return only changed regions, needed signatures and distinct diagnostics. Batch unknown signatures with `bun run lookup-api Effect.forEach Stream.map --limit 1`. Also accepts interface/namespace members and installed Bun platform names. Check the matched name for fuzzy results.
 - Reproduce bugs. Write related code and behavioral tests together. Run `bun run fix --verify <changed-files>` for literal paths in workspaces with typecheck and test scripts. This runs both even on lint failure. Otherwise run applicable checks separately; for Markdown use `bun run oxfmt --write <files>`.
 - Resolve missing imports before cascading unsafe types. Fix all root diagnostics in a batch. Finish with `bun run build && bun run check` and relevant E2E. Suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`).
 

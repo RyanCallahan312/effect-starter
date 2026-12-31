@@ -115,7 +115,7 @@ const lookup = Command.make(
   ({ query, more, module, limit }) => lookupApi([query, ...more], module, limit)
 ).pipe(
   Command.withDescription(
-    "Look up installed Effect 4 declarations and interface members. Pass Module.symbol queries or --module with names. Limit applies per query."
+    "Look up installed Effect or Bun platform APIs. Pass Module.symbol or Module.Type.member queries, or --module with names. Limit applies per query."
   )
 );
 

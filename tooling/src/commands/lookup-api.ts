@@ -10,7 +10,13 @@ import {
   Schema,
 } from "effect";
 import { parseSync } from "oxc-parser";
-import type { Program, Span, TSInterfaceDeclaration } from "oxc-parser";
+import type {
+  Declaration,
+  Program,
+  Span,
+  Statement,
+  TSInterfaceDeclaration,
+} from "oxc-parser";
 
 export class LookupApiError extends Schema.TaggedError<
   LookupApiError,
@@ -37,15 +43,13 @@ const matchOrder = Order.combineAll<ApiMatch>([
   Order.mapInput(Order.Number, (match) => match.line),
 ]);
 
-const normalizeModule = (relativeFile: string) => {
+const normalizeModule = (relativeFile: string, pkg: string) => {
   const clean = relativeFile
     .replaceAll("\\", "/")
     .replace(/\.d\.ts$/u, "")
     .replace(/\.ts$/u, "");
 
-  return clean === "index"
-    ? "effect"
-    : `effect/${clean.replace(/\/index$/u, "")}`;
+  return clean === "index" ? pkg : `${pkg}/${clean.replace(/\/index$/u, "")}`;
 };
 
 const scoreMatch = (symbol: string, query: string): number => {
@@ -69,6 +73,21 @@ const scoreMatch = (symbol: string, query: string): number => {
   }
 
   return -1;
+};
+
+const lastName = (name: string) => name.slice(name.lastIndexOf(".") + 1);
+
+const matchSymbol = (name: string, query: string) => {
+  if (query.includes(".")) {
+    const expected = query.slice(0, query.lastIndexOf(".") + 1);
+    const actual = name.slice(0, name.lastIndexOf(".") + 1);
+
+    if (expected.toLowerCase() !== actual.toLowerCase()) {
+      return -1;
+    }
+  }
+
+  return scoreMatch(lastName(name), lastName(query));
 };
 
 const moduleName = (value: string) =>
@@ -97,7 +116,7 @@ const parseQuery = (raw: string, explicit: Option.Option<string>) => {
 };
 
 const inModule = (file: string, filter: string) =>
-  filter === "" ||
+  (filter === "" && !file.startsWith("@")) ||
   file === filter ||
   file.endsWith(`/${filter}`) ||
   file.startsWith(`${filter}/`);
@@ -115,6 +134,9 @@ const kinds = {
   TSEnumDeclaration: "enum",
   TSImportEqualsDeclaration: "alias",
 } as const;
+
+const isDeclaration = (item: Statement): item is Declaration =>
+  item.type === "VariableDeclaration" || Object.hasOwn(kinds, item.type);
 
 const maxSignatureLength = 1200;
 
@@ -168,7 +190,7 @@ const moduleKey = (modulePath: string) =>
   modulePath === "effect" ? "index" : moduleName(modulePath);
 
 const kindRank = (kind: string) => {
-  if (kind === "member") {
+  if (kind === "member" || kind === "namespace") {
     return 2;
   }
 
@@ -186,7 +208,8 @@ const scanDeclarations = (
   relativePath: string,
   file: string,
   source: string,
-  queries: readonly string[]
+  queries: readonly string[],
+  modulePath: string
 ) => {
   const { program, comments, errors } = parseSync(file, source);
 
@@ -195,7 +218,6 @@ const scanDeclarations = (
   }
 
   const found: ApiMatch[] = [];
-  const modulePath = normalizeModule(file);
   const bindings = localBindings(program);
   let cursor = 0;
   let line = 1;
@@ -207,7 +229,9 @@ const scanDeclarations = (
     owner?: string,
     declaration = span
   ) => {
-    if (!queries.some((query) => scoreMatch(name, query) >= 0)) {
+    const symbol = owner === undefined ? name : `${owner}.${name}`;
+
+    if (!queries.some((query) => matchSymbol(symbol, query) >= 0)) {
       return;
     }
 
@@ -219,13 +243,53 @@ const scanDeclarations = (
 
     found.push({
       modulePath,
-      symbol: owner === undefined ? name : `${owner}.${name}`,
+      symbol,
       kind,
       file: relativePath,
       line,
       signature: describeDeclaration(source, declaration, comments),
       rank: 0,
     });
+  };
+
+  const visit = (decl: Declaration, span: Span, owner?: string) => {
+    if (decl.type === "VariableDeclaration") {
+      for (const { id } of decl.declarations) {
+        if (id.type === "Identifier") {
+          record(id.name, decl.kind, span, owner);
+        }
+      }
+
+      return;
+    }
+
+    if (!("id" in decl) || decl.id?.type !== "Identifier") {
+      return;
+    }
+
+    record(decl.id.name, kinds[decl.type], span, owner);
+
+    const prefix =
+      owner === undefined ? decl.id.name : `${owner}.${decl.id.name}`;
+
+    if (decl.type === "TSInterfaceDeclaration") {
+      for (const { name, member } of interfaceMembers(decl)) {
+        record(name, "member", member, prefix);
+      }
+    }
+
+    if (
+      decl.type === "TSModuleDeclaration" &&
+      decl.body?.type === "TSModuleBlock"
+    ) {
+      for (const child of decl.body.body) {
+        if (child.type === "ExportNamedDeclaration" && child.declaration) {
+          visit(child.declaration, child, prefix);
+        } else if (file.endsWith(".d.ts") && isDeclaration(child)) {
+          visit(child, child, prefix);
+        }
+      }
+    }
   };
 
   for (const item of program.body) {
@@ -255,47 +319,50 @@ const scanDeclarations = (
       continue;
     }
 
-    if (decl.type === "VariableDeclaration") {
-      for (const { id } of decl.declarations) {
-        if (id.type === "Identifier") {
-          record(id.name, decl.kind, item);
-        }
-      }
-
-      continue;
-    }
-
-    if ("id" in decl && decl.id?.type === "Identifier") {
-      record(decl.id.name, kinds[decl.type], item);
-    }
-
-    if (decl.type === "TSInterfaceDeclaration") {
-      for (const { name, member } of interfaceMembers(decl)) {
-        record(name, "member", member, decl.id.name);
-      }
-    }
+    visit(decl, item);
   }
 
   return found;
 };
 
-const resolveEffectRoot = Effect.fn("LookupApi.resolveEffectRoot")(
-  function* resolveEffectRoot() {
+const discoverApiFiles = Effect.fn("LookupApi.discoverApiFiles")(
+  function* discoverApiFiles(pkg: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
 
     const resolvedUrl = yield* Effect.try({
-      try: () => import.meta.resolve("effect/package.json"),
+      try: () => import.meta.resolve(`${pkg}/package.json`),
       catch: () =>
         LookupApiError.make({
-          message:
-            "Could not resolve effect/package.json. Run `bun install --frozen-lockfile` first.",
+          message: `Could not resolve ${pkg}/package.json. Run \`bun install --frozen-lockfile\` first.`,
         }),
     });
 
     const manifestPath = yield* path.fromFileUrl(new URL(resolvedUrl));
+    const packageRoot = path.dirname(yield* fs.realPath(manifestPath));
+    const dist = path.join(packageRoot, "dist");
+    const useDist = yield* fs.exists(dist);
+    const root = useDist ? dist : path.join(packageRoot, "src");
 
-    return path.dirname(yield* fs.realPath(manifestPath));
+    if (!(yield* fs.exists(root))) {
+      return yield* LookupApiError.make({
+        message: `Declarations directory not found under ${packageRoot}.`,
+      });
+    }
+
+    const files = yield* fs.glob(useDist ? "**/*.d.ts" : "**/*.ts", { root });
+
+    return files.flatMap((relativeFile) => {
+      const file = relativeFile.replaceAll("\\", "/");
+
+      if (file.split("/").includes("internal")) {
+        return [];
+      }
+
+      return [
+        { file, packageRoot, root, modulePath: normalizeModule(file, pkg) },
+      ];
+    });
   }
 );
 
@@ -308,7 +375,7 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
   const path = yield* Path.Path;
   const wanted = queries.map((query) => parseQuery(query, explicitModule));
 
-  if (wanted.some(({ symbol }) => symbol === "")) {
+  if (wanted.some(({ symbol }) => symbol.split(".").includes(""))) {
     return yield* LookupApiError.make({
       message: "Provide a non-empty symbol query.",
     });
@@ -320,54 +387,52 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
     });
   }
 
-  const effectRoot = yield* resolveEffectRoot();
-  const dist = path.join(effectRoot, "dist");
-  const useDist = yield* fs.exists(dist);
-  const root = useDist ? dist : path.join(effectRoot, "src");
+  const adapters = wanted.some(
+    ({ moduleFilter }) =>
+      moduleFilter.startsWith("bun") ||
+      moduleFilter.startsWith("@effect/platform-bun")
+  );
 
-  if (!(yield* fs.exists(root))) {
-    return yield* LookupApiError.make({
-      message: `Effect declarations directory not found under ${effectRoot}.`,
-    });
-  }
+  const packages = adapters ? ["effect", "@effect/platform-bun"] : ["effect"];
 
-  const files = yield* fs.glob(useDist ? "**/*.d.ts" : "**/*.ts", { root });
+  const sources = yield* Effect.forEach(packages, discoverApiFiles, {
+    concurrency: 2,
+  });
 
-  const candidates = files.flatMap((relativeFile) => {
-    const file = relativeFile.replaceAll("\\", "/");
-
-    if (file.split("/").includes("internal")) {
-      return [];
-    }
-
-    const modulePath = moduleKey(normalizeModule(file));
+  const candidates = sources.flat().flatMap((candidate) => {
+    const key = moduleKey(candidate.modulePath);
 
     const symbols = wanted.flatMap(({ moduleFilter, symbol }) =>
-      inModule(modulePath, moduleFilter) ? [symbol] : []
+      inModule(key, moduleFilter) ? [symbol] : []
     );
 
-    return symbols.length > 0 ? [{ file, symbols }] : [];
+    return symbols.length > 0 ? [{ ...candidate, symbols }] : [];
   });
 
   const groups = yield* Effect.forEach(
     candidates,
-    ({ file, symbols }) =>
+    ({ file, symbols, packageRoot, root, modulePath }) =>
       Effect.gen(function* inspectFile() {
         const fullPath = path.join(root, file);
 
         const relativePath = path
-          .relative(effectRoot, fullPath)
+          .relative(packageRoot, fullPath)
           .replaceAll("\\", "/");
 
         const source = yield* fs.readFileString(fullPath);
         const lower = source.toLowerCase();
 
-        if (!symbols.some((symbol) => lower.includes(symbol.toLowerCase()))) {
+        if (
+          !symbols.some((symbol) =>
+            lower.includes(lastName(symbol).toLowerCase())
+          )
+        ) {
           return [];
         }
 
         return yield* Effect.try({
-          try: () => scanDeclarations(relativePath, file, source, symbols),
+          try: () =>
+            scanDeclarations(relativePath, file, source, symbols, modulePath),
           catch: () =>
             LookupApiError.make({
               message: `Could not parse Effect declarations in ${relativePath}.`,
@@ -387,14 +452,7 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
         continue;
       }
 
-      const member = match.kind === "member";
-
-      const rank = scoreMatch(
-        member
-          ? match.symbol.slice(match.symbol.indexOf(".") + 1)
-          : match.symbol,
-        symbol
-      );
+      const rank = matchSymbol(match.symbol, symbol);
 
       if (rank >= 0) {
         matches.push({ ...match, rank: rank * 3 + kindRank(match.kind) });

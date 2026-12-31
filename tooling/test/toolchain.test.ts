@@ -803,6 +803,94 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "lookup-api follows namespace types and qualified interface members with exact owners",
+      () =>
+        Effect.gen(function* lookupNested() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "FileSystem.File.Info",
+            "FileSystem.File.Info.mode",
+            "SqlClient.Base.afterCommit",
+            "FileSystem.Other.Info",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain(
+            "effect/FileSystem :: interface File.Info "
+          );
+          expect(result.stdout).toContain(
+            "effect/FileSystem :: member File.Info.mode "
+          );
+          expect(result.stdout).toContain("readonly mode:");
+          expect(result.stdout).toContain(
+            "effect/sql/SqlClient :: member Base.afterCommit "
+          );
+          expect(result.stderr.trim()).toBe(
+            "No Effect API declaration matched: FileSystem.Other.Info."
+          );
+        })
+    );
+
+    it.effect(
+      "lookup-api prefers the actual Socket service over a namespace re-export",
+      () =>
+        Effect.gen(function* lookupSocket() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "Socket.Socket",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(0);
+          expect(result.stdout).toContain(
+            "effect/socket/Socket :: const Socket "
+          );
+          expect(result.stdout).toContain("Context.Service<Socket, Socket>");
+          expect(result.stdout).not.toContain("export * as Socket");
+        })
+    );
+
+    it.effect(
+      "lookup-api supports the installed Bun platform alongside core APIs",
+      () =>
+        Effect.gen(function* lookupPlatform() {
+          const root = yield* repoRoot();
+
+          const result = yield* runCli(root, [
+            "lookup-api",
+            "BunHttpServer.layer",
+            "Effect.retry",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toMatch(
+            /^@effect\/platform-bun\/BunHttpServer :: const layer /u
+          );
+          expect(result.stdout).toContain("effect/Effect :: const retry ");
+
+          const scoped = yield* runCli(root, [
+            "lookup-api",
+            "--module",
+            "@effect/platform-bun/BunServices",
+            "layer",
+            "--limit",
+            "1",
+          ]);
+
+          expect(scoped.status, scoped.stderr).toBe(0);
+          expect(scoped.stdout).toContain(
+            "@effect/platform-bun/BunServices :: const layer "
+          );
+          expect(scoped.stdout).not.toContain("effect/Layer ::");
+        })
+    );
+
+    it.effect(
       "lookup-api validates limits and preserves the requested order across module filters",
       () =>
         Effect.gen(function* lookupLimits() {

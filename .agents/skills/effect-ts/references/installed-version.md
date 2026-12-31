@@ -1,6 +1,6 @@
 # Installed Effect 4 API Reference
 
-Follow the [source priority](../SKILL.md#source-rule): use `bun run lookup-api Effect.forEach Stream.map --limit 1` for compact signatures. `--module <subpath>` scopes bare names, e.g. `--module effect/sql/SqlClient afterCommit withTransaction`. Limits apply per name. A missing symbol fails the command and leaves successful results on stdout.
+Follow the [source priority](../SKILL.md#source-rule): use `bun run lookup-api Effect.forEach Stream.map --limit 1` for compact signatures. `--module <subpath>` scopes bare names, e.g. `--module effect/sql/SqlClient afterCommit withTransaction`. Use `FileSystem.File.Info.mode` for a nested type member or `BunHttpServer.layer` for `@effect/platform-bun`. Read the matched symbol: a prefix or substring may find a related name if the exact API is absent. Limits apply per name. A missing symbol fails the command and leaves successful results on stdout.
 
 ## Effect 4.2.2 Export-Path Map
 
