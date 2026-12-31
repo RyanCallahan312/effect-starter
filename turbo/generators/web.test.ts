@@ -86,10 +86,16 @@ test("web defaults to app-owned Playwright without a root workspace dependency",
   assert.ok(
     existsSync(repo.file(".agents/skills/testing/references/web-and-e2e.md"))
   );
-  assert.ok(
-    repo
-      .read(".agents/skills/testing/SKILL.md")
-      .includes("./references/web-and-e2e.md")
+  const guide = repo.read(".agents/skills/testing/SKILL.md");
+
+  const table = guide
+    .split("\n")
+    .filter((line) => line.startsWith("|") && line.endsWith("|"));
+
+  assert.equal(
+    table.filter((line) => line.includes("./references/web-and-e2e.md")).length,
+    1,
+    "expected one web guide row in the testing table"
   );
   assert.ok(repo.read(`${dir}/e2e/responsive.spec.ts`).includes("3440"));
   verifyApp(repo);
@@ -100,6 +106,7 @@ test("web defaults to app-owned Playwright without a root workspace dependency",
     description: "Second.",
     e2e: "true",
   });
+  assert.equal(repo.read(".agents/skills/testing/SKILL.md"), guide);
   assert.equal(
     repo.pkg().scripts["e2e"],
     "bun run e2e:desk && bun run e2e:second"
