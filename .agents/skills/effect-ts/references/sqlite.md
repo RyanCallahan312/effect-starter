@@ -110,7 +110,7 @@ it.effect("encodes and decodes JSON TEXT columns through SqlSchema", () =>
 
 ## Backup and restore rehearsal
 
-WAL databases hold uncommitted-to-main pages in `-wal`/`-shm` sidecars; never copy only the main file. Run `VACUUM INTO ${backupPath}` (outside any transaction) into a fresh private temp directory, then verify on a **fresh** `SqlClient` connection:
+WAL databases hold uncommitted-to-main pages in `-wal`/`-shm` sidecars; never copy only the main file. Run `VACUUM INTO ${backupPath}` (outside any transaction) into a fresh private temp directory, then verify on a **fresh** `SqlClient` connection (open with `disableWAL: true` or normal read-write mode—opening a fresh non-WAL snapshot with `readonly: true` when no `-wal`/`-shm` exists can fail under SQLite drivers):
 
 1. `PRAGMA integrity_check` returns exactly `"ok"` and `PRAGMA foreign_key_check` returns `0` rows.
 2. Verify latest migration history and a representative read query.
