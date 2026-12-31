@@ -3,7 +3,7 @@ import { expect, layer } from "@effect/vitest";
 import { Effect, FileSystem, Option } from "effect";
 
 import { searchBatch } from "../src/commands/lookup-api.ts";
-import { encodeJson, writeFile } from "./helpers.ts";
+import { encodeJson, repoRoot, writeFile } from "./helpers.ts";
 
 const bun = "@effect/sql-sqlite-bun";
 const node = "@effect/sql-sqlite-node";
@@ -63,6 +63,49 @@ declare const secret: number;`
 layer(BunServices.layer, { excludeTestServices: true })(
   "lookup-api isolated adapters",
   (it) => {
+    it.effect(
+      "resolves the installed-version guide's qualified SQLite example to Bun",
+      () =>
+        Effect.gen(function* documentedDriver() {
+          const fs = yield* FileSystem.FileSystem;
+
+          const guide = yield* fs.readFileString(
+            `${yield* repoRoot()}/.agents/skills/effect-ts/references/installed-version.md`
+          );
+
+          const selectors = guide
+            .split("`")
+            .filter(
+              (value) =>
+                value.startsWith("@effect/") && value.includes("/SqliteClient.")
+            );
+
+          const root = yield* workspace();
+          yield* install(root, "packages/storage", bun, "bun");
+          yield* install(root, "packages/group/db", node, "node");
+
+          const found = yield* searchBatch(
+            selectors,
+            Option.none(),
+            2,
+            false,
+            root
+          );
+
+          expect(found).toMatchObject([
+            {
+              matches: [
+                {
+                  modulePath: `${bun}/SqliteClient`,
+                  symbol: "make",
+                  signature: 'export declare const make: "bun";',
+                },
+              ],
+            },
+          ]);
+          expect(selectors).toEqual([`${bun}/SqliteClient.make`]);
+        })
+    );
     it.effect(
       "finds direct and grouped drivers, keeping mixed queries scoped to public exports",
       () =>
