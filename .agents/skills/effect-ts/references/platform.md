@@ -108,7 +108,7 @@ it.effect("rejects HEAD printed by an unborn repository", () =>
 
 ## File publication and journals
 
-- `yield* fs.open(path, options)` is scoped. Stage on the destination filesystem. Own the temp directory via `fs.makeTempDirectoryScoped` **before** opening a file inside it. Close the staged handle before publication. Hard-link for create-only; rename for replacement. Apply required permission bits first and define a policy for special bits.
+- `yield* fs.open(path, options)` is scoped. Own staging on the destination filesystem before opening a file. Close and apply permissions before `fs.link` for exclusive create or `fs.rename` for replace. A failing scoped remover can report failure **after commit**. See [explicit cleanup](./journals.md#commit-point).
 - At `link`/`rename`, create a competing winner or inspect the old destination. Assert bytes, mode and cleanup even if staging fails. See [SQLite ownership](./sqlite.md#file-ownership).
 - Strict UTF-8: `new TextDecoder("utf-8", { fatal: true }).decode(bytes)` in `Effect.try`. `Stream.decodeText` permits replacement. Use `new TextEncoder().encode(text)` in the platform adapter; portable libraries lack web globals.
 - [Single-writer journals](./journals.md): atomically replace a staged and synced file, or maintain a durable commit boundary. A rejected append can survive failed truncation. Block persistence and check subscribers before and after release.

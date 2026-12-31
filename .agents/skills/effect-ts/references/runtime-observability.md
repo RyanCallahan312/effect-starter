@@ -1,23 +1,34 @@
-# Runtime and Observability
+# Runtime and observability
 
-Run effects at process or framework boundaries, not in domain logic or services.
+Contents: [Host](#choose) · [Delivery](#rules) · [Example](#worker-lifetime)
 
 ## Choose
 
-- `ManagedRuntime.make(AppLive)` for workers, batch processors, framework callbacks, or any runtime that executes work across multiple calls and must flush scoped finalizers cleanly on shutdown (`runtime.runPromise` + `runtime.dispose()` at the boundary; in tests, use `runtime.contextEffect` + `runtime.disposeEffect` to satisfy `strict/no-manual-runner`).
-- `BunRuntime.runMain(program)` / `BunRuntime.runMain(Layer.launch(AppLive))` from `@effect/platform-bun` for thin `src/main.ts` CLI/server process entrypoints.
-- Return the effect to `it.effect` / `it.live` in tests; see the [testing skill](../../testing/SKILL.md).
+- Repeated calls from a non-Effect host: create one `ManagedRuntime.make(AppLive)` in the worker or framework adapter. Stop admission, finish or cancel active calls, then await `runtime.dispose()` in `finally`. Inside Effect, `runtime.contextEffect` and `runtime.disposeEffect` let tests exercise the same owner.
+- CLI or server process: `BunRuntime.runMain(program)` or `BunRuntime.runMain(Layer.launch(AppLive))` from `@effect/platform-bun` at `src/main.ts`. Libraries expose operations and layers.
 
 ## Rules
 
-- [Compose layers](./services-layers.md#build-and-compose-layers) once and follow the [repository rules](../SKILL.md#repository-rules) for platform services and randomness.
-- Pair named `Effect.fn` operations with `Stream.withSpan("Domain.stream")` on lazy pipelines at tracing boundaries; annotate spans/logs with bounded identifiers and redact secrets/unbounded payloads.
-- Do not impose application tracing or runtime ownership on library consumers.
-- Use `effect/observability` for built-in Otlp modules (`@effect/opentelemetry` is not installed).
+- [Compose layers](./services-layers.md#build-and-compose-layers) once. Use `Effect.fn` on operations and `Stream.withSpan` on lazy pipelines. Use bounded attributes; redact secrets. OTLP lives in `effect/observability`.
+- Keep a batch pending until its sink acknowledges it. This serial example holds a `SynchronizedRef` during send. Interruption before delivery leaves the batch for shutdown. For an uncertain acknowledgement use stable IDs and receiver deduplication. A fallible final flush needs a bounded recovery policy.
+
+## Worker lifetime
+
+The host submits multiple batches, then closes after its callers have settled. A fresh runtime per call would lose pending work.
 
 ```ts test
 import { it } from "@effect/vitest";
-import { Context, Effect, Layer, ManagedRuntime, Stream } from "effect";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  ManagedRuntime,
+  Stream,
+  SynchronizedRef,
+} from "effect";
 import { expect } from "vitest";
 
 class Flusher extends Context.Service<
@@ -39,42 +50,113 @@ const checkBatch = Effect.fn("Inventory.checkBatch")(function* checkBatch(
   );
 });
 
-it.live(
-  "runs traced batches and flushes scoped finalizers on ManagedRuntime dispose",
+export const openWorker = (live: Layer.Layer<Flusher>) => {
+  const runtime = ManagedRuntime.make(live);
+
+  const submit = Effect.fn("Inventory.submit")(function* submit(
+    ids: readonly string[]
+  ) {
+    const context = yield* runtime.contextEffect;
+
+    return yield* checkBatch(ids).pipe(Effect.provideContext(context));
+  });
+
+  return { submit, close: runtime.disposeEffect };
+};
+
+const buffered = (send: (items: readonly string[]) => Effect.Effect<void>) =>
+  Layer.effect(
+    Flusher,
+    Effect.gen(function* makeFlusher() {
+      const pending = yield* SynchronizedRef.make<readonly string[]>([]);
+
+      const flush = SynchronizedRef.modifyEffect(pending, (items) =>
+        items.length === 0
+          ? Effect.succeed([undefined, items] as const)
+          : send(items).pipe(Effect.as([undefined, []] as const))
+      );
+
+      yield* Effect.addFinalizer(() => flush);
+
+      return Flusher.of({
+        record: Effect.fn("Flusher.record")(function* record(item: string) {
+          const size = yield* SynchronizedRef.modify(pending, (items) => [
+            items.length + 1,
+            [...items, item],
+          ]);
+
+          if (size >= 3) {
+            yield* flush;
+          }
+        }),
+      });
+    })
+  );
+
+it.effect(
+  "shutdown redelivers an interrupted batch in order, including earlier calls",
   () =>
     Effect.gen(function* verifyManagedRuntime() {
-      const flushed: string[] = [];
-      const pending: string[] = [];
+      const entered = yield* Deferred.make<undefined>();
+      const delivered: string[][] = [];
+      let attempts = 0;
 
-      const layer = Layer.effect(
-        Flusher,
-        Effect.gen(function* makeFlusher() {
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => {
-              flushed.push(...pending.splice(0));
-            })
-          );
+      const worker = openWorker(
+        buffered((batch) =>
+          Effect.gen(function* send() {
+            attempts += 1;
 
-          return {
-            record: (item) =>
-              Effect.sync(() => {
-                pending.push(item);
-              }),
-          };
-        })
+            if (attempts === 1) {
+              yield* Deferred.succeed(entered, undefined);
+
+              return yield* Effect.never;
+            }
+
+            delivered.push([...batch]);
+          })
+        )
       );
 
-      const runtime = ManagedRuntime.make(layer);
-      const context = yield* runtime.contextEffect;
+      const session = Effect.gen(function* session() {
+        expect(yield* worker.submit(["a"])).toEqual(["A"]);
+        expect(attempts).toBe(0);
+        const job = yield* Effect.forkChild(worker.submit(["b", "c"]));
+        yield* Deferred.await(entered);
+        yield* Fiber.interrupt(job);
+        expect(Exit.hasInterrupts(yield* Fiber.await(job))).toBe(true);
+        expect(delivered).toEqual([]);
 
-      const out = yield* checkBatch(["a1", "b2"]).pipe(
-        Effect.provideContext(context)
+        return yield* Effect.fail("stop");
+      });
+
+      expect(
+        yield* Effect.flip(session.pipe(Effect.ensuring(worker.close)))
+      ).toBe("stop");
+      expect(attempts).toBe(2);
+      expect(delivered).toEqual([["A", "B", "C"]]);
+    })
+);
+
+it.effect(
+  "clears delivered items and flushes just the remainder on close",
+  () =>
+    Effect.gen(function* delivered() {
+      const batches: string[][] = [];
+
+      const worker = openWorker(
+        buffered((items) =>
+          Effect.sync(() => {
+            batches.push([...items]);
+          })
+        )
       );
 
-      yield* runtime.disposeEffect;
+      const result = yield* worker
+        .submit(["a", "b", "c", "d"])
+        .pipe(Effect.ensuring(worker.close));
 
-      expect(out).toEqual(["A1", "B2"]);
-      expect(flushed).toEqual(["A1", "B2"]);
+      expect(result).toEqual(["A", "B", "C", "D"]);
+      expect(batches).toEqual([["A", "B", "C"], ["D"]]);
     })
 );
 ```

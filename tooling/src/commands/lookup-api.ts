@@ -78,7 +78,15 @@ const scoreMatch = (symbol: string, query: string): number => {
 
 const lastName = (name: string) => name.slice(name.lastIndexOf(".") + 1);
 
-const matchSymbol = (name: string, query: string) => {
+const matchSymbol = (name: string, query: string, child?: string) => {
+  // Why: --module effect/ui Command.make addresses make in the Command module.
+  if (
+    child !== undefined &&
+    query.toLowerCase() === `${child}.${name.toLowerCase()}`
+  ) {
+    return name === query.slice(child.length + 1) ? 0 : 1;
+  }
+
   if (query.includes(".")) {
     const expected = query.slice(0, query.lastIndexOf(".") + 1);
     const actual = name.slice(0, name.lastIndexOf(".") + 1);
@@ -182,6 +190,42 @@ const migrationHints = new Map([
     ],
     "yield* workflow.poll(id) gives an Option of Workflow.Suspended or Workflow.Complete (has exit)."
   ),
+  ...hintsFor(
+    ["schema.isNonBlank", "schema.NonBlankString"],
+    "Schema.String.check(Schema.isPattern(/\\S/u)) accepts nonblank text, preserving spaces."
+  ),
+  ...hintsFor(
+    ["schema.NonEmptyTrimmedString", "schema.NonEmptyTrimmedStringSchema"],
+    "Schema.NonEmptyString.check(Schema.isTrimmed()) rejects padding."
+  ),
+  ...hintsFor(
+    [
+      "schema.RedactedFromSelf",
+      "schema.RedactedFromString",
+      "schema.RedactedFromUnknown",
+    ],
+    "Wrapped values: Schema.Redacted(Schema.String). Raw input: Schema.RedactedFromValue(Schema.String, { disallowEncode: true })."
+  ),
+  ...hintsFor(
+    ["schema.isWellFormed", "schema.isStringWellFormed"],
+    'Import String from "effect"; Schema.String.check(Schema.makeFilter(String.isWellFormed)).'
+  ),
+  ...hintsFor(
+    ["effect.repeatWhile", "effect.repeatUntil"],
+    "Effect.repeat(task, { until: done }) or { while: keepGoing }; include times for a repeat bound."
+  ),
+  [
+    "stream.repeatEffect",
+    "Stream.fromEffectRepeat(task) repeats until failure or end.",
+  ],
+  [
+    "config.mapOrFail",
+    "Config.mapEffect(config, validate) expects a ConfigError on failure.",
+  ],
+  [
+    "configprovider.mapInputPath",
+    "ConfigProvider.mapInput(provider, transformPath).",
+  ],
   ["schema.PositiveInt", "Schema.Int.check(Schema.isGreaterThan(0))."],
   [
     "schema.isLengthBetween",
@@ -373,7 +417,8 @@ const scanDeclarations = (
   file: string,
   source: string,
   queries: readonly string[],
-  modulePath: string
+  modulePath: string,
+  childModule?: string
 ) => {
   const { program, comments, errors } = parseSync(file, source);
 
@@ -395,7 +440,9 @@ const scanDeclarations = (
   ) => {
     const symbol = owner === undefined ? name : `${owner}.${name}`;
 
-    if (!queries.some((query) => matchSymbol(symbol, query) >= 0)) {
+    if (
+      !queries.some((query) => matchSymbol(symbol, query, childModule) >= 0)
+    ) {
       return;
     }
 
@@ -542,6 +589,16 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const directory = Option.isSome(explicitModule);
+  const prefix = directory ? `${moduleName(explicitModule.value)}/` : undefined;
+
+  const childOf = (modulePath: string) => {
+    const key = moduleKey(modulePath);
+
+    return prefix !== undefined && key.startsWith(prefix)
+      ? key.slice(prefix.length)
+      : undefined;
+  };
+
   const wanted = queries.map((query) => parseQuery(query, explicitModule));
 
   if (wanted.some(({ symbol }) => symbol.split(".").includes(""))) {
@@ -601,7 +658,14 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
 
         return yield* Effect.try({
           try: () =>
-            scanDeclarations(relativePath, file, source, symbols, modulePath),
+            scanDeclarations(
+              relativePath,
+              file,
+              source,
+              symbols,
+              modulePath,
+              childOf(modulePath)
+            ),
           catch: () =>
             LookupApiError.make({
               message: `Could not parse Effect declarations in ${relativePath}.`,
@@ -621,7 +685,7 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
         continue;
       }
 
-      const rank = matchSymbol(match.symbol, symbol);
+      const rank = matchSymbol(match.symbol, symbol, childOf(match.modulePath));
 
       if (rank >= 0) {
         matches.push({ ...match, rank: matchRank(match, moduleFilter, rank) });

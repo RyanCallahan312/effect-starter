@@ -58,7 +58,8 @@ it.effect(
 Validate Host (including port) and exact Origin **before** dispatch or upgrade. Ignore forwarded headers from untrusted peers. Reject violations with `403` and `Cache-Control: no-store`. On same-origin GETs check fetch metadata. CORS does not protect WebSockets. On Bun, `upgradeWith` cannot set custom `101` headers.
 
 - `const socket = yield* request.upgrade` on the server. Client: `yield* Socket.makeWebSocket(url)` with `Socket.layerWebSocketConstructorGlobal` (`effect/socket`). Keep `yield* socket.reader` and `yield* socket.writer` in the same connection scope. `yield* reader.pull` returns a nonempty batch; `yield* writer.write(text)` sends one frame.
-- For credit-based delivery, a batch of acknowledgements can release only frames already outstanding when it arrived. Keep separate cursors per connection; bound each backlog. Test two subscribers, invalid and coalesced acknowledgements, and disconnect during replay. Disconnect the earlier subscriber, publish and read again on the survivor. Block the output write; use a protocol barrier to rule out an early acknowledgement. Release and check the final acknowledgement before disconnect.
+- For credit-based delivery, a batch of acknowledgements can release only frames already outstanding when it arrived. Bound each backlog and track cursors per connection. For invalid cursors assert the actual upgrade status or documented close code.
+- Test invalid and coalesced acknowledgements. Disconnect during replay in both subscriber orders; publish to the survivor. Block the output write and use a protocol round trip to rule out an early acknowledgement. Release and verify the acknowledgement.
 
 ## Choose a client
 

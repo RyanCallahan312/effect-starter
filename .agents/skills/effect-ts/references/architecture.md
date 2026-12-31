@@ -4,8 +4,9 @@
 
 [Generators](../../../../README.md#generators) scaffold packages and slices. `bun run workspace:sync` updates references and build edges. `bun install` resolves new packages/dependencies. Follow the [single-writer protocol](../../../../AGENTS.md#parallel-worktree-single-writer-integration-protocol).
 
-- `apps/<name>`: private program in `src/index.ts`. Only `src/main.ts` supplies `BunServices.layer` and calls `BunRuntime.runMain`. Export CLI `Command.run` and testable `Command.runWith`. Keep Playwright specs, fixtures and typechecking in the app's `e2e/`. Launch APIs in scope on port `0`.
-- `packages/[<group>/]<name>`: portable libraries (`types: []`), pure `src/index.ts`, public exports from `dist/`. Use `Layer.provide` to compose; supply platform layers in consumers. Cross-workspace tests need current dependency builds.
+- `apps/<name>`: `src/index.ts` holds the program. Only `src/main.ts` supplies `BunServices.layer` and calls `BunRuntime.runMain`. Expose CLI `Command.runWith` for parser tests. Keep Playwright specs and typechecking in `e2e/`. Bind loopback on port `0`.
+- `packages/[<group>/]<name>`: portable (`types: []`), pure `src/index.ts`. Preserve the generated string export `".": "./dist/index.js"` and `./package.json`. Build libraries before consumers. Composition uses `Layer.provide`; platform layers belong to the app.
+- The root README checks commands against scripts and bins. Document a real package script (`bun run --cwd apps/<name> start`) with its working directory; put direct source invocations and local paths in the app README. `--cwd` examples in the root README require a declared script even for installed CLIs.
 - Tests import `@starter/testing/*` from `packages/testing/support`. `bun run boundaries` rejects dependencies on apps, infra and tooling.
 - Isolated linking requires local declarations for imports. Pin versions in root Bun catalogs. Libraries put `"effect": "catalog:effect"` in both peer and dev dependencies.
 

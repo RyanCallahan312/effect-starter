@@ -4,7 +4,9 @@ Contents: [Ownership](#ownership) · [Fibers](#fibers-and-synchronization) · [C
 
 ## Ownership
 
-`Effect.acquireRelease` registers cleanup in the owning Scope. `Effect.acquireUseRelease` brackets one use; `Effect.scoped` closes early; `Effect.ensuring` always runs cleanup. Use `Layer.effect` for service lifetime and `Layer.effectDiscard` for scoped background work. Keep permit/connection waits interruptible. Mask only the handoff. Test success, failure, early end and cancellation while waiting.
+`Effect.acquireRelease` registers cleanup in the owning Scope. `Effect.acquireUseRelease` brackets one use; `Effect.scoped` closes early. `Layer.effect` owns service lifetime; `Layer.effectDiscard` owns background work. Keep permit and connection waits interruptible.
+
+For a handoff, register cleanup **at acquisition**. Keep the resource private until commit succeeds. Mask commit and the change of ownership together. `Effect.onInterrupt` alone misses preparation failures and defects. A lost external acknowledgement needs [reconciliation](./journals.md#commit-point). See [handoff test](./handoffs.md).
 
 ## Fibers and synchronization
 

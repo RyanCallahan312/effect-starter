@@ -115,7 +115,9 @@ it.effect("rejects oversize and unterminated frames", () =>
 
 ## Shutdown and tests
 
-Observe reader, writer and `handle.exitStatus` even if stdout stays open. A supervisor can own all three via `Effect.forkChild`. Register shutdown before admitting work; keep cleanup within the same layer lifetime.
+Register the terminal signal directly on the owner scope before starting the supervisor. A fork into a closing scope may never run its body. Race admission and outstanding requests against that signal. Observe reader, writer and `handle.exitStatus` even if stdout stays open.
+
+Test closure **during startup**: block the injected spawn, close its owner, release spawn. Opening must fail or the returned client's next request must settle as closed. Check handle release as well.
 
 1. On failure, exit or scope close, stop admission (`Queue.shutdown(outbound)`). Allow a bounded drain via `Fiber.await(reader).pipe(Effect.timeoutOption(deadline))`. For queued replies, `Queue.end(inbound)` drains; `Queue.shutdown` discards. Wait for dispatch before failing unresolved callers.
 2. Terminate the child **concurrently** with interrupting the writer: Bun stdin teardown can require child exit. Set `forceKillAfter` on spawn and `handle.kill`. Await all owned fibers.

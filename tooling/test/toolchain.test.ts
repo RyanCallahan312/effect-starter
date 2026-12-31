@@ -985,6 +985,46 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "lookup-api distinguishes raw, wrapped and padded input in migration examples",
+      () =>
+        Effect.gen(function* lookupSchemaHints() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "Schema.NonBlankString",
+            "Schema.isNonBlank",
+            "Schema.NonEmptyTrimmedString",
+            "Schema.RedactedFromSelf",
+            "Schema.RedactedFromString",
+            "Schema.isWellFormed",
+            "Config.mapOrFail",
+            "ConfigProvider.mapInputPath",
+            "Effect.repeatUntil",
+            "Effect.repeatWhile",
+            "Stream.repeatEffect",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toBe("");
+          expect(result.stderr.match(/Try: .+/gu)).toHaveLength(8);
+          expect(result.stderr).toContain("Schema.isPattern(/\\S/u)");
+          expect(result.stderr).toContain("Schema.isTrimmed()");
+          expect(result.stderr).toContain("Schema.Redacted(Schema.String)");
+          expect(result.stderr).toContain("disallowEncode: true");
+          expect(result.stderr).toContain(
+            "Schema.makeFilter(String.isWellFormed)"
+          );
+          expect(result.stderr).toContain("Config.mapEffect(config, validate)");
+          expect(result.stderr).toContain(
+            "ConfigProvider.mapInput(provider, transformPath)"
+          );
+          expect(result.stderr).toContain(
+            "{ until: done }) or { while: keepGoing }"
+          );
+          expect(result.stderr).toContain("Stream.fromEffectRepeat(task)");
+        })
+    );
+
+    it.effect(
       "lookup-api keeps qualified requests inside the module and allows explicit directory searches",
       () =>
         Effect.gen(function* lookupDirectory() {
@@ -1018,6 +1058,64 @@ layer(BunServices.layer, { excludeTestServices: true })(
 
           expect(scoped.status, scoped.stderr).toBe(0);
           expect(scoped.stdout).toContain(":: member SocketServer.run ");
+        })
+    );
+
+    it.effect(
+      "lookup-api resolves direct child exports and exact owners inside an explicit directory",
+      () =>
+        Effect.gen(function* lookupChildExports() {
+          const root = yield* repoRoot();
+
+          const result = yield* runCli(root, [
+            "lookup-api",
+            "--module",
+            "effect/ui/html/testing",
+            "HtmlPlay.make",
+            "HtmlPlay.type",
+            "HtmlLocator.label",
+            "HtmlLocator.role",
+            "TestGlobalEvents.fire",
+            "HtmlPlay.Expect",
+            "HtmlPlay.expect",
+            "HtmlPlay.label",
+            "HtmlLocator.change",
+            "Missing.role",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout.match(/^effect\/\S+ :: \w+ [\w.]+/gmu)).toEqual([
+            "effect/ui/html/testing/HtmlPlay :: const make",
+            "effect/ui/html/testing/HtmlPlay :: member HtmlPlay.type",
+            "effect/ui/html/testing/HtmlLocator :: const label",
+            "effect/ui/html/testing/HtmlLocator :: const role",
+            "effect/ui/html/testing/TestGlobalEvents :: const fire",
+            "effect/ui/html/testing/HtmlPlay :: interface Expect",
+            "effect/ui/html/testing/HtmlPlay :: member HtmlPlay.expect",
+          ]);
+          expect(result.stderr).toContain(
+            "No Effect API declaration matched: HtmlPlay.label, HtmlLocator.change, Missing.role."
+          );
+
+          const command = yield* runCli(root, [
+            "lookup-api",
+            "--module",
+            "effect/ui",
+            "Command.make",
+            "Command.Factory.make",
+            "--limit",
+            "1",
+          ]);
+
+          expect(command.status, command.stderr).toBe(0);
+          expect(command.stdout.match(/^effect\/\S+ :: \w+ [\w.]+/gmu)).toEqual(
+            [
+              "effect/ui/Command :: const make",
+              "effect/ui/Command :: member Factory.make",
+            ]
+          );
         })
     );
 

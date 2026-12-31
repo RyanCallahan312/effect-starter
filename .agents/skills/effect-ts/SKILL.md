@@ -6,41 +6,42 @@ license: MIT
 
 # Effect v4
 
-Target `effect@4.2.2`. Preserve the public contract, including when configuration is read, which caller owns cancellation and what survives a restart.
+Use `effect@4.2.2`. Preserve the public contract, including configuration timing, cancellation and what survives a restart.
+
+## Behavioral contract
+
+A [behavioral test](../testing/SKILL.md) should fail on a plausible regression. Check exact results and side effects at the public entry, including what must stay unchanged.
+
+- Use distinguishable data. Two unequal contributions to one total expose an overwrite. Two eligible items expose reversed ordering.
+- For contention, hold one writer and observe the competing attempt. A simultaneous launch still allows serial execution.
+- Check a fault against live state, retry and reopened state. Count writes and deliveries on replay. Interrupt between starting and acknowledging an operation.
 
 ## Repository rules
 
-- Named barrel imports (`import { Effect, Schema } from "effect"`). `#` inside `src`, `../src/` in tests, public exports across packages. Service key `@scope/pkg/slice/service/MyService`: omit `src/`, `index` and a repeated final name.
-- Model with `const IdSchema = Schema.String.pipe(Schema.brand("Id")); type Id = typeof IdSchema.Type`. Derive public types; export referenced brands and errors for declaration emit. `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`; brand `TaggedClass` and `TaggedError` too. Construct via `.make`.
-- Own state and I/O with `Context.Service<Self, Effect.Success<typeof make>>()("key")`. Capture dependencies in `make`; `static readonly make = make; static readonly layer = Layer.effect(this, this.make)`. Import the layer. Provide once at the lifetime boundary. `Layer.provide` hides inputs; `Layer.provideMerge` retains them. Reuse one layer value for shared state.
-- Export named `Effect.fn("Service.method")(function* method(...) { ... })` operations. Return `R = never` methods. Use `task.pipe(Effect.map(f))`. Omit absent keys, write explicit boolean guards and use `obj["key"]` on index signatures.
+- Named barrel imports. `#` inside `src`, `../src/` in tests, package exports between workspaces. Keep library `"."` pointing at `./dist/index.js`.
+- `const IdSchema = Schema.String.pipe(Schema.brand("Id")); type Id = typeof IdSchema.Type`. Export referenced brands and errors. `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`; brand `TaggedClass` and `TaggedError` too. Construct with `.make`.
+- Lifecycle with different allowed actions: `Schema.Union([Pending, Sent]).pipe(Schema.toTaggedUnion("_tag"))` and `.match(value, cases)`. Use `Schema.Literals` for labels. Avoid casts, raw tag/name comparisons and class spreads.
+- Own state or I/O in `Context.Service<Self, Effect.Success<typeof make>>()("key")`. `static readonly make = make; static readonly layer = Layer.effect(this, this.make)`. Key `@scope/pkg/slice/service/MyService` omits `src/`, `index` and repeated final name. Capture dependencies in `make`. Share one layer graph at its owning scope.
+- `Effect.fn("Service.method")(function* method(...) { ... })`; return `R = never` operations. `Layer.provide` hides inputs; `Layer.provideMerge` retains them.
 
 ## Boundary rules
 
-- Decode at ingress: `yield* Schema.decodeUnknownEffect(S)(raw)` or `Schema.decodeEffect(S)(encoded)`. Pass typed values inward. Check computed totals before mutation. `Schema.Finite`, `Schema.FiniteFromString`, `Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 10 }))`, `Schema.NonEmptyString.check(Schema.isTrimmed())`. Preserve opaque values.
-- Branch with `Schema.is`, `Match.tag`, `Effect.catchTag` or `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))`. No casts, raw tag/name comparisons, `instanceof`, class spreads or generic patches.
-- `return yield* MyError.make(...)` for yieldable errors, `return yield* Effect.fail(value)` otherwise. In `Effect.mapError`, retain `cause: Redacted.make(cause)` with `Schema.Redacted(Schema.Unknown)`. Declare a safe wire error and prove the caller can recover. Preserve defects and interruption, including mixed causes.
-- Inject I/O and time. `SqlSchema` decodes rows. Keep remote calls outside transactions. Retry only transient idempotent work.
+- Decode inputs with `yield* Schema.decodeUnknownEffect(S)(raw)` and rows via `SqlSchema`. Use `Schema.Finite` or `Schema.FiniteFromString`. Check computed totals before writing.
+- `return yield* MyError.make(...)` for yieldable errors. In `Effect.mapError` retain `cause: Redacted.make(error)` via `Schema.Redacted(Schema.Unknown)`. Map to safe wire errors. Preserve defects and interruption, including mixed causes.
 
 ## Source rule
 
-`bun run check:effect-skill` compiles the examples and checks the installed exports. Common forms:
-
-- `Effect.forEach(items, run, { concurrency: n })`, `Effect.all(tasks, { concurrency: 1 })` (explicit on both). `Effect.partition` returns `[passes, fails]`.
-- `Effect.fromOption(opt, () => err)`, `Effect.fromResult(result)`, `Ref.modify(ref, s => [out, next])`, `SynchronizedRef.modifyEffect(ref, s => effect)`.
-- `Effect.acquireRelease(acquire, (resource, exit) => cleanup)` lives until scope close. `Effect.acquireUseRelease(acquire, use, release)` closes after use. `Effect.uninterruptibleMask(restore => ...)` lets `restore(wait)` use the caller's interruptibility.
-
-Installed declarations: `bun run lookup-api Effect.forEach Stream.map --limit 1`. Check fuzzy matches; `Try:` lines are examples.
+`bun run lookup-api Effect.forEach FileSystem.File.sync ui/Command.make --limit 1` prints installed declarations. Check fuzzy matches; `Try:` gives examples. Set `concurrency` on `Effect.forEach` and `Effect.all`. `Effect.partition` returns `[passes, fails]`.
 
 ## Verification
 
-Reproduce the bug and prove the public behavior with [behavioral tests](../testing/SKILL.md). `bun run --cwd packages/testing build` supplies the harness on a fresh checkout. `bun run fix --verify packages/foo` covers that workspace including its facade, formats and lints, then runs typecheck and tests. Literal files narrow formatting and linting. Effect suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`). Final gate: `bun run check` includes builds; run applicable E2E too.
+Reproduce the bug. `bun run --cwd packages/testing build` supplies the harness on a fresh checkout. `bun run fix --verify packages/foo` formats and lints the workspace, then runs typecheck and tests. `bun run check` includes builds. Effect suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`). Include applicable E2E.
 
 ## References
 
 - Models: [schema & codecs](./references/schema-advanced.md), [domain](./references/domain-design.md), [collections & time](./references/collections-order-time.md).
 - Wiring: [services & layers](./references/services-layers.md), [workspace & generators](./references/architecture.md), [composition](./references/composition.md), [config](./references/config.md), [runtime & tracing](./references/runtime-observability.md).
-- Lifetimes: [resources & fibers](./references/resources-concurrency.md), [mixed causes](./references/supervision.md), [streams](./references/streams.md), [retry](./references/scheduling.md), [cache](./references/caching.md), [foreign callbacks](./references/foreign-apis.md).
+- Lifetimes: [resources & fibers](./references/resources-concurrency.md), [commit handoffs](./references/handoffs.md), [mixed causes](./references/supervision.md), [streams](./references/streams.md), [retry](./references/scheduling.md), [cache](./references/caching.md), [foreign callbacks](./references/foreign-apis.md).
 - Persistence: [SQLite](./references/sqlite.md), [backup](./references/sqlite-backup.md), [SQL & Drizzle](./references/sql.md), [data boundaries](./references/data-boundaries.md), [platform I/O](./references/platform.md), [journals](./references/journals.md), [subprocess protocols](./references/subprocess-protocols.md).
-- Applications: [RPC](./references/rpc-http.md), [HTTP](./references/http.md), [UI](./references/ui.md), [CLI](./references/cli.md), [MCP](./references/mcp.md), [workflows](./references/workflows.md), [cluster](./references/clustering.md), [AI](./references/ai-and-rpc.md).
+- Applications: [RPC](./references/rpc-http.md), [HTTP](./references/http.md), [UI](./references/ui.md), [CLI](./references/cli.md), [MCP](./references/mcp.md), [workflows](./references/workflows.md), [signal deadlines](./references/workflow-deadlines.md), [cluster](./references/clustering.md), [AI](./references/ai-and-rpc.md).
 - Proof: [stateful doubles](./references/testing.md#stateful-test-services), [specialized APIs](./references/specialized.md), [installed versions](./references/installed-version.md).

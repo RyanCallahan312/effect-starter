@@ -67,4 +67,4 @@ it.live(
 
 `SingleRunner.layer({ runnerStorage: "sql" })` needs `SqlClient.SqlClient` and `Digest.Digest` (`Digest.layerWebCrypto` from `effect/crypto`). Share one runner with `ClusterWorkflowEngine.layer` and the entity layer. Persist domain transitions independently of message delivery. Deduplicate external writes by a stable provider key.
 
-Prove routing through `yield* MyEntity.client`. Send overlapping commands to one ID and a distinct command to another. Close the whole graph; reopen on the same file in a disjoint scope. Check every step through the client and resume the [workflow](./workflows.md) after a lost provider reply. Count actual dispatches.
+Use an independent handler test with `Entity.makeTestClient` or `TestRunner.layer` to isolate address routing. Exercise the real SQL graph separately via `yield* MyEntity.client`. Overlap two commands to one ID and send a distinct command to another. Close the graph; reopen on the same file in a disjoint scope. Read every step through the client and resume the [workflow](./workflows.md) after a lost provider reply. Count actual dispatches.

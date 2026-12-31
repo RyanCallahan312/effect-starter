@@ -1,6 +1,6 @@
 # Installed Effect 4 API Reference
 
-Follow the [source priority](../SKILL.md#source-rule): use `bun run lookup-api Effect.forEach Stream.map --limit 1` for compact signatures. Qualified names stay in their module. `--module <subpath>` can search an entire directory, e.g. `--module effect/sql/SqlClient afterCommit withTransaction`. Use `FileSystem.File.Info.mode` for a nested member, `WorkflowEngine.WorkflowEngine.deferredResult` for a service method, or `BunHttpServer.layer` for `@effect/platform-bun`. Read the matched symbol: a prefix or substring may find a related name if the exact API is absent. Limits apply per name. Missing names fail the command. Matches remain on stdout; stderr can include `Try:` examples for common migrations.
+Use `bun run lookup-api Effect.forEach FileSystem.File.Info.mode --limit 1` for installed declarations. `BunHttpServer.layer` searches `@effect/platform-bun`. `ui/Command.make` picks the UI module. `--module effect/ui/html/testing HtmlPlay.make HtmlLocator.role` searches a directory, including direct child exports. Check the exact symbol: prefix and substring matches are allowed. Limits apply per name. Missing names fail the command and leave successful declarations on stdout. See [source rule](../SKILL.md#source-rule).
 
 ## Effect 4.2.2 Export-Path Map
 

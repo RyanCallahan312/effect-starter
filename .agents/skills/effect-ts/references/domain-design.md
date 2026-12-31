@@ -23,6 +23,8 @@ Not yet: a single-file folder is just a file; one writer needs no guarded door; 
 - **Entry (`<slice>/<slice>.ts`):** selective named re-exports of `Context.Service`, `Layer`, and public workflows. Never `export *`.
 - **Internal subdomains:** when a slice mixes distinct internal subdomains, pair `<subdomain>.ts` (owning real service/Layer code—never a pass-through facade) with `<subdomain>/`, nest strictly owned sub-lifecycles under their owner, extract pure vocabularies into dependency-free leaves, and fold single-caller micro-files into their caller.
 
+For a lifecycle, pair the branded record with a [tagged union](./schema-advanced.md#variants-and-errors) of states. Match on state in each transition. Exercise every state/operation pair and reread after rejection. For `Ref.modify` branches returning success or failure, annotate the callback result as `readonly [Result.Result<Value, DomainError>, State]` to keep inference from choosing only the first branch.
+
 ## Guarded Records and Owned Field Groups
 
 - Route multi-writer mutations through **one guarded door** (`Semaphore.make(1)` + `lock.withPermit`) that accepts a domain verb or named transition—never open `patch(Partial<T>)` or public `save(record)`.

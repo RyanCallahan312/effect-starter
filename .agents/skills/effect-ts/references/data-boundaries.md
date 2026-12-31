@@ -4,7 +4,11 @@ Contents: [Atomic files](#publish-a-file-atomically) · [Filesystem + SQL](#file
 
 ## Publish a file atomically
 
-Stage on the destination filesystem. For create-only writes, use `fs.link(staged, target)` (preserves `AlreadyExists` without check-then-write races); for replacement, preserve mode bits and `fs.rename(staged, target)` (add a lock or version check when last-writer-wins is unacceptable). For multi-file artifacts, acquire a new exclusive temp directory, write payloads first, and make the manifest rename + `committed = true` transition `Effect.uninterruptible` so finalizers only delete uncommitted staging dirs.
+Create a private directory on the destination filesystem. Register cleanup **before** writing. A release failure must leave the operation's original outcome intact; see [cleanup after commit](./journals.md#commit-point).
+
+- Create exclusively with `fs.link(staged, target)`. A competing file wins without being overwritten.
+- Replace with `fs.rename(staged, target)`. Preserve permissions and use a lock or version check when last-writer-wins is unacceptable.
+- For multiple files, publish a manifest last. Pair its rename and the committed flag under `Effect.uninterruptible`. Cleanup can remove uncommitted staging only.
 
 ```ts test
 import { BunServices } from "@effect/platform-bun";
@@ -23,12 +27,20 @@ export const publishText = Effect.fn("Files.publishText")(function* publishText(
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
 
-  const staged = yield* fs.makeTempFileScoped({
-    directory: path.dirname(target),
-    prefix: ".publish-",
-  });
+  const folder = yield* Effect.acquireRelease(
+    fs.makeTempDirectory({
+      directory: path.dirname(target),
+      prefix: ".publish-",
+    }),
+    (owned) =>
+      fs
+        .remove(owned, { recursive: true })
+        .pipe(Effect.catch(() => Effect.logWarning("Staging cleanup failed")))
+  );
 
-  yield* fs.writeFileString(staged, contents);
+  const staged = path.join(folder, "next");
+
+  yield* fs.writeFileString(staged, contents, { flag: "wx", mode: 0o600 });
 
   if (isCreate(mode)) {
     yield* fs.link(staged, target);

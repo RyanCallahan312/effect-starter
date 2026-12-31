@@ -4,7 +4,7 @@ Contents: [Classes](#model-domain-concepts-as-schema-classes) · [Codecs](#codec
 
 ## Model Domain Concepts as Schema Classes
 
-Branded `Schema.Class` for named records, `Schema.Struct` for anonymous shapes, `Schema.Opaque` for nominal plain objects, `Schema.Literals` for finite names. Apply constraints before branding. `.make` throws on invalid fields: use `.makeEffect` or check `Schema.is(Schema.Finite)(x) && x > 0` before writes. Negative guards can admit `NaN`. Test overflow too.
+Branded `Schema.Class` for named records, `Schema.Struct` for anonymous shapes, `Schema.Opaque` for nominal plain objects, `Schema.Literals` for finite names. Use [variants](#variants-and-errors) for lifecycle phases with different legal operations, even if the fields coincide. Apply constraints before branding. `.make` throws on invalid fields: use `.makeEffect` or check `Schema.is(Schema.Finite)(x) && x > 0` before writes. Negative guards can admit `NaN`. Test overflow too.
 
 ```ts
 import { Schema } from "effect";
@@ -27,6 +27,41 @@ export const renameUser = (user: User, name: string) =>
 Decode an aggregate once. `Schema.UniqueArray` checks Effect equality; enforce derived key uniqueness separately before indexing.
 
 ## Codecs and Recursion
+
+Keep free text intact while rejecting blanks and unpaired surrogates. Reject padding on opaque keys. Decode a raw secret with `Schema.RedactedFromValue`; use `Schema.Redacted` for an already wrapped value. Never return decoder details containing the input.
+
+```ts test
+import { it } from "@effect/vitest";
+import { Effect, Redacted, Schema, String } from "effect";
+import { expect } from "vitest";
+
+const Label = Schema.String.check(
+  Schema.isPattern(/\S/u),
+  Schema.makeFilter(String.isWellFormed)
+);
+
+const Key = Schema.NonEmptyString.check(Schema.isTrimmed());
+const Token = Schema.RedactedFromValue(Schema.String, { disallowEncode: true });
+
+it.effect(
+  "preserves labels, rejects padded keys and blocks secret encoding",
+  () =>
+    Effect.gen(function* validate() {
+      expect(yield* Schema.decodeEffect(Label)(" A ")).toBe(" A ");
+      expect(Schema.is(Label)("\t ")).toBe(false);
+      expect(Schema.is(Label)("\uD800")).toBe(false);
+      expect(Schema.is(Label)("\u{1F4E6}")).toBe(true);
+      expect(Schema.is(Key)(" A ")).toBe(false);
+      expect(Schema.is(Key)("A")).toBe(true);
+      const token = yield* Schema.decodeEffect(Token)("synthetic");
+      expect(Redacted.value(token)).toBe("synthetic");
+      expect(Schema.is(Schema.Redacted(Schema.String))(token)).toBe(true);
+      expect(
+        yield* Effect.flip(Schema.encodeEffect(Token)(token))
+      ).toBeInstanceOf(Schema.SchemaError);
+    })
+);
+```
 
 - `Schema.decodeTo(to, SchemaTransformation.transform({ decode, encode }))` for total maps; `SchemaTransformation.transformEffect` for fallible ones. Return `Effect` with `SchemaIssue.Issue` errors, e.g. `new SchemaIssue.InvalidValue({ message: "..." }, input)`. Check bounds in both directions.
 - `const V = VariantSchema.make({ variants: ["select", "public"], defaultVariant: "select" })` provides `V.Struct`, `V.FieldOnly(["select"])(s)`, `V.FieldExcept(["public"])(s)` and `V.extract(schema, "public")`. Verify secret fields are absent at runtime.

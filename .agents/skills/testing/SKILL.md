@@ -5,24 +5,27 @@ description: Design, write, debug or review Effect tests in this workspace. Use 
 
 # Testing Effect
 
-Reproduce bugs on unchanged code. Derive expected results independently. A useful test fails on a specific plausible mistake, even when both versions return success. Put `expect` in the test and return observations from helpers.
-
-- `it.effect` from `@effect/vitest` supplies Scope, TestClock and TestConsole; `it.live` for real I/O. Return the Effect. Close an inner `Effect.scoped` to observe cleanup. `yield* Effect.flip(op)` exposes typed failures; assert fields and check redaction with synthetic secrets. `Effect.exit(op)` preserves defects and interruption.
-- `const f = yield* Effect.forkChild(op, { startImmediately: true })`; `Fiber.join(f)` replays the result. `yield* Fiber.interrupt(f)` waits for cleanup. `yield* Fiber.await(f)` gives the Exit. `Effect.forkScoped` lives until scope close.
-- Signal: `yield* Deferred.make<undefined>()`, `Deferred.succeed(d, undefined)`, `Deferred.await(d)`. Block inside the operation with `gate.enter.pipe(Effect.asVoid)` from `const gate = yield* (yield* checkpoints).gate("write")`. Await `gate.entered`, witness the competing action, then `yield* gate.release`.
-- `checkpoints` and `sleepWitness` come from `@starter/testing/sync`. Fork `op.pipe(sleeps.provide)` with `const sleeps = yield* sleepWitness()`; wait for `sleeps.awaitArmed(duration)` before `TestClock.adjust`. Check just before and at the deadline.
+Reproduce bugs on unchanged code. Derive expectations independently. Keep `expect` in tests; helpers return observations.
 
 ## Behavioral evidence
 
-| Risk | What would expose a bug |
-| --- | --- |
-| Bound | Two settings. Fill all slots and start one extra. Count entries at the promised boundary: a downstream semaphore can hide unbounded job starts. |
-| Contention | Two independent clients. Hold the first write, witness the second attempt, check both outcomes and reopen. Race conflicting and identical requests. |
-| Ordering | Leave two distinct items eligible at once. Check which wins and which remains. Disconnect the earlier subscriber and deliver again to the survivor. |
-| Delivery | Block persistence or output. Observe the receiver while blocked, release, then assert delivery or acknowledgement. |
-| Recovery | Fail after partial progress through the public adapter. Assert status, unchanged state, same-process retry and fresh-scope replay. |
+| Promise | Distinguishing case | Observe |
+| --- | --- | --- |
+| Values | Two unequal contributions to one bucket, removal and moves both ways | Every subtotal and the final result through the public entry with nonempty inputs |
+| Bounds | Last valid and first invalid values. For capacity, vary the setting and fill all slots plus one. | Exact rejection and zero writes. Measure actual admissions at the public limit. |
+| Order and undo | Keep two eligible items. Change every saved field before undo. Retype original text. | Winner and remainder, all restored fields, absence of a stale result |
+| Concurrency | Hold one operation, witness a competing attempt. Interrupt during handoff or close during startup. | Both outcomes, release and continued progress |
+| Delivery | Block output. Disconnect two readers in either order. | Use a round trip to detect early acknowledgement. Send again to the survivor. |
+| Recovery | Fail after partial progress. Retry in process and reopen. | Public error, cleanup and unchanged state. Count actual writes: a cached reply can hide a duplicate. |
 
-[Barriers and timers](./references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers) · [Shared harness](./references/effect-native-and-concurrency.md#shared-test-harness) · [Properties](./references/effect-native-and-concurrency.md#schemas-and-properties) · [Fault cases](./references/high-rigor-harnesses.md)
+See the [shared harness](./references/effect-native-and-concurrency.md#shared-test-harness), [barriers and timers](./references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers), [properties](./references/effect-native-and-concurrency.md#schemas-and-properties) and [fault cases](./references/high-rigor-harnesses.md).
+
+## Effect tools
+
+- `it.effect` from `@effect/vitest` supplies Scope, TestClock and TestConsole. `it.live` for real I/O. Return the Effect. Close an inner `Effect.scoped` to observe release. `yield* Effect.flip(op)` exposes a typed failure; `Effect.exit(op)` retains defects and interruption.
+- `const f = yield* Effect.forkChild(op, { startImmediately: true })`. `Fiber.join(f)` replays the result, `Fiber.await(f)` gives the Exit and `Fiber.interrupt(f)` waits for cleanup.
+- From `@starter/testing/sync`: `const g = yield* (yield* checkpoints).gate("write")`. The worker waits on `g.enter.pipe(Effect.asVoid)`. In the test `yield* g.entered`, observe the competitor, then `yield* g.release`.
+- `const sleeps = yield* sleepWitness()` from the same module. Fork `op.pipe(sleeps.provide)`, wait for `sleeps.awaitArmed(duration)` and use `TestClock.adjust` to check just before and at the deadline.
 
 ## Verification
 

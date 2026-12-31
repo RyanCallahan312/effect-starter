@@ -6,14 +6,19 @@ Contents: [Component and host](#component-and-host) · [Kit](#kit-chooser) · [O
 
 Enable `"allowedExperimentalApis": ["effect/ui"]` in the web app only. Use `effect/ui` for logic, `effect/ui/html` for the host and `effect/ui/kit` for controls. Keep `init`, `update` and `view` pure. Return commands as data; provide handlers nearby. Launch `BrowserHost.mount` via `Layer.launch`. Assign stable distinct keys to repeated components, including sibling `Field` controls.
 
-- Let `HtmlSubscription.onConnectivity` own `online` and trigger reconnect work. Loopback can still work when offline. Keep an unsaved draft open through disconnect and reconnect. Check its text, enabled actions and eventual save through the mounted app.
-- Increment `generation` on edits and clears. Reject stale refreshes and replies during a dialog. Test a fresh refresh after editing, then a pending refresh released **after** confirming a clear.
+- Let `HtmlSubscription.onConnectivity` own `online` and trigger reconnect work. Where loopback is allowed offline, save **while offline** on each supported hostname. Contrast a remote endpoint. Reconnect with unsaved edits and check the mounted controls.
+- Increment `generation` on edits and clears. Reject stale refreshes and replies during a dialog. Refresh a nonempty restored draft **before typing**. Check draft text, stored bytes and newly fetched rows. Also release an old response after confirming a clear.
 - Success follows persistence. Map [RPC](./rpc-http.md) and storage errors to failure messages. Fail an actual command, verify unchanged data and enabled controls, then retry.
-- Assert exact membership, quantities and order **per rendered group**. Record two distinct changes, including an empty result, reject a third and undo the latest. Check the restored inputs and enabled actions.
+- Assert membership, amounts and order **per rendered group**. Distinguish empty and failed results. Record two distinct changes. Edit each field to a different value before undo; assert all restored strings, preview and actions. A stale reply must stay stale even after the original text is retyped.
 
 ### Mounted tests
 
-`HtmlPlay.make(Comp, props)` + `TestHost.layer()`; `HtmlLocator.role`/`label`/`text`; `play.click`/`type`/`change`/`press`. Use `play.expect(loc).toHaveAttribute`/`toHaveValue`/`toBeVisible`/`toBeFocused`/`toBeEnabled`/`toBeDisabled`. For window events use `TestGlobalEvents.layer`, `TestGlobalEvents.fire("window", "offline")` and `TestHost.settle`. Check persistence by remounting or decoding the whole stored value.
+Use `bun run lookup-api HtmlPlay.make HtmlLocator.label ui/Command.make --limit 1` for installed declarations. `ui/Command` disambiguates the CLI and UI APIs.
+
+`HtmlPlay.make(Comp, props)` needs `TestHost.layer()`. Use `yield* play.type(HtmlLocator.label("Name"), "Ada")`, `play.change`, `play.click`, `play.press`. `play.expect(loc)` supports `toHaveText`, `toHaveCount`, `toExist`/`toBeAbsent`, `toHaveAttribute`, `toHaveValue`, `toBeFocused`, `toBeEnabled`/`toBeDisabled`. These come from `Scene.Expect`, `HtmlScene.Expect` and `HtmlPlay.Expect`. For window events: `TestGlobalEvents.layer`, `TestGlobalEvents.fire("window", "offline")`, `TestHost.settle`. Verify persistence after remount.
+
+- `Input(h, { props: { value }, onUpdate: ({ value }) => Msg.Edit({ value }) })`. `UiSchema.TaggedEnum` messages with empty payloads take **no argument**: `Msg.Clear()`.
+- `Command.make("Editor.load", { args: { id: Id }, mode: "switch" }, run)` from `effect/ui`: `run({ id })` returns an Effect of messages, with failures mapped to messages. In `update`: `$.evolve(changes).run(load.make({ id }))`.
 
 ## Kit chooser
 

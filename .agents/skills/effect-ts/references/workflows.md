@@ -88,65 +88,12 @@ it.effect("returns a typed failure when every attempt fails", () =>
 
 ## Rollback
 
-`Workflow.withCompensation(step, (value, cause) => undo)` registers an `Effect.Effect<void, never, R>` undo at workflow level, outside nested activities. On non-interrupted failure, undo runs in reverse order. Wrap external undo in an `Activity` with its own stable key. Preserve the receiver via `() => port.release(id)`.
+`Workflow.withCompensation(step, (value, cause) => undo)` registers an `Effect.Effect<void, never, R>` undo at workflow level, outside nested activities. For ordinary failures, undo runs in reverse registration order. Wrap external undo in an `Activity` with its own stable key. Preserve the receiver via `() => port.release(id)`.
 
 - For strict ordering, gate each undo on confirmed success of its predecessor. A dying finalizer alone cannot stop later finalizers. Bound attempts with `times` or `Schedule.upTo({ times: n })`. Capping the delay with `Schedule.min` alone can retry forever.
-- Test a blocked release and exhausted retries. Retain remaining work and resume at the first unconfirmed undo. A lost payment reply can still mean a charge. Reconcile by key or report uncertainty before releasing holds.
+- Test a blocked release and exhausted retries. Retain remaining work and resume at the first unconfirmed undo.
+- A lost reply can still mean a completed charge. Record each attempt's outcome under a durable key. A later interrupt can hide the earlier ambiguous result from compensation. Reconstruct uncertainty from journaled results on replay; release holds only after confirming no charge. Test interruption during retry backoff against SQL with a provider that records the charge before losing its reply.
 
 ## Signal deadlines
 
-`DurableDeferred.make(name, { success, error })`: use `DurableDeferred.await(d)` and `DurableDeferred.token(d)` in the workflow. Send `DurableDeferred.succeed(d, { token, value })` or `DurableDeferred.fail(d, { token, error })` from a separate caller. Expose typed outcomes. Test both decisions. `DurableClock.sleep({ name, duration, inMemoryThreshold })` uses an in-memory threshold of 60s by default; `Duration.zero` forces durable scheduling.
-
-Persist one deadline and the trusted receipt time. The race only wakes the workflow. Before a timeout, read the stored signal via `engine.deferredResult(d)`; either wake-up can win on delayed replay. If the deadline concerns commit time, arbitrate atomically in the store. Pause the read, advance past the deadline, resume and assert effects. This test isolates the decision.
-
-```ts test
-import { it } from "@effect/vitest";
-import { Effect, Layer, Option, Schema } from "effect";
-import { DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
-import { expect } from "vitest";
-
-const received = DurableDeferred.make("ReceivedAt", { success: Schema.Int });
-
-const WindowCheck = Workflow.make("WindowCheck", {
-  payload: { id: Schema.String, deadline: Schema.Int },
-  success: Schema.Boolean,
-  idempotencyKey: ({ id }) => id,
-});
-
-const windowLayer = WindowCheck.toLayer(
-  Effect.fn("WindowCheck.execute")(function* execute({ deadline }) {
-    const engine = yield* WorkflowEngine.WorkflowEngine;
-    const stored = yield* engine.deferredResult(received);
-
-    return Option.isSome(stored) && (yield* stored.value) < deadline;
-  })
-).pipe(Layer.provideMerge(WorkflowEngine.layerMemory));
-
-it.effect("checks persisted receipt time against the exclusive deadline", () =>
-  Effect.gen(function* checkWindow() {
-    const check = Effect.fn("WindowCheck.test")(function* check(
-      id: string,
-      at: number
-    ) {
-      const payload = { id, deadline: 10 };
-      const executionId = yield* WindowCheck.executionId(payload);
-
-      const token = DurableDeferred.tokenFromExecutionId(received, {
-        workflow: WindowCheck,
-        executionId,
-      });
-
-      yield* DurableDeferred.succeed(received, { token, value: at });
-
-      return yield* WindowCheck.execute(payload);
-    });
-
-    expect(yield* check("early", 9)).toBe(true);
-    expect(yield* check("boundary", 10)).toBe(false);
-    expect(yield* check("late", 11)).toBe(false);
-    expect(yield* WindowCheck.execute({ id: "missing", deadline: 10 })).toBe(
-      false
-    );
-  }).pipe(Effect.provide(windowLayer))
-);
-```
+Use `DurableDeferred` for decisions and `DurableClock.sleep` for durable timers. Persist an absolute deadline; on replay request only the remaining delay. Even if the timer wins, check the stored receipt time. See [late registration and timeout tests](./workflow-deadlines.md).

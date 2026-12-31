@@ -4,7 +4,7 @@ Contents: [Contract and adapters](#contract-and-adapters) · [Disconnect cleanup
 
 ## Contract and adapters
 
-Keep schemas, `RpcGroup` and derived types in a browser-safe package. Handlers and server dependencies belong on the server. Build both HTTP effects once in the router scope. Apply [host, origin and auth checks](./http.md#websockets) before exposing either route beyond tests.
+Keep schemas, `RpcGroup` and derived types in a browser-safe package. Keep the service's caller convention separate from the wire record. For one optional on/off flag on a no-argument list, `list(includeHidden = false)` can send `{ includeHidden }`. Check omitted, false and true across storage and transport. Handlers belong on the server. Build both HTTP effects once in the router scope. Apply [host, origin and auth checks](./http.md#websockets) before exposing either route beyond tests.
 
 Declare a safe wire error for recoverable storage failures. Both `Effect.orDie` and `Effect.catchTag(..., Effect.die)` bypass typed recovery and can leave controls disabled. Preserve domain errors, defects and interruption separately. This example injects a read failure through the handler; only `Unavailable` reaches the caller.
 
@@ -160,4 +160,4 @@ export const subscribeRevisions = (
 
 1. Hold replay with a known stored item. Assert binding waits and never starts on failure. Release that gate and read the item through each real transport on the same running server. Bind `127.0.0.1` with `port: 0` (preserve `0` with `??`). Read `(yield* HttpServer.HttpServer).address` after binding.
 2. Use `yield* RpcClient.make(Catalog)` with each protocol layer. Keep client scopes open for stream consumption. Check unary calls, stream order and typed failures. Fail a real write; verify the UI restores controls, preserves data and can retry.
-3. Disconnect the earlier of two subscribers. Publish again; prove the survivor receives it. Close clients before the server and check zero subscribers.
+3. Disconnect each of two subscribers first in separate tests. Assert one remains, publish, receive on the survivor and close it. Check zero subscribers before stopping the server.
