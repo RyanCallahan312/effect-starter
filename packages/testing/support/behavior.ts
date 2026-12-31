@@ -1,0 +1,250 @@
+import { Effect, Exit, Fiber, Schema } from "effect";
+
+import { checkpoints } from "#sync";
+
+const barrier = Effect.fnUntraced(function* barrier(
+  sync: Effect.Success<typeof checkpoints>,
+  name: string
+) {
+  const gate = yield* sync.gate(name, { onClose: "cancel" });
+
+  const wait = Effect.interruptible(gate.enter).pipe(
+    Effect.flatMap((decision) =>
+      decision === "released" ? Effect.void : Effect.interrupt
+    )
+  );
+
+  const finish = <A, E>(exit: Exit.Exit<A, E>) =>
+    Effect.asVoid(Exit.isSuccess(exit) ? gate.release : gate.cancel);
+
+  return { entered: gate.entered, wait, finish };
+});
+
+/**
+ * Acquire a scoped writer, then run a competitor in a separate scope.
+ * Tap `blocked` at the actual attempt or busy error, inside any retry policy.
+ * The first tap parks until the writer has finalized. Early exits stay observable.
+ */
+export const contend = Effect.fn("Testing.contend")(function* contend<
+  A,
+  E,
+  R,
+  B,
+  F,
+  S,
+>(
+  writer: Effect.Effect<B, F, S>,
+  compete: (blocked: Effect.Effect<void>) => Effect.Effect<A, E, R>
+) {
+  const sync = yield* checkpoints;
+  const scope = yield* Effect.scope;
+  const gate = yield* barrier(sync, "contender");
+
+  const start = Effect.gen(function* start() {
+    yield* writer;
+
+    const fiber = yield* Effect.forkIn(
+      compete(gate.wait).pipe(Effect.scoped),
+      scope
+    );
+
+    const witnessed = yield* sync.watchdog(
+      "writer held",
+      Effect.raceFirst(gate.entered, Effect.as(Fiber.await(fiber), false))
+    );
+
+    return { fiber, witnessed };
+  });
+
+  const { fiber, witnessed } = yield* start.pipe(
+    Effect.scoped,
+    Effect.onExit((exit) => gate.finish(exit))
+  );
+
+  const exit = yield* sync.watchdog("writer released", Fiber.await(fiber));
+
+  return { witnessed, exit };
+}, Effect.scoped);
+
+export const CommitPhase = Schema.Literals(["beforeCommit", "afterCommit"]);
+
+/** Inject once at the chosen boundary. Failed commits never consume an acknowledgement fault. */
+export const commitFault = <F, S>(
+  phase: typeof CommitPhase.Type,
+  fault: Effect.Effect<never, F, S>
+) =>
+  Effect.sync(() => {
+    let injected = false;
+    let attempts = 0;
+    let committed = 0;
+
+    const inject = Effect.suspend(() => {
+      if (injected) {
+        return Effect.void;
+      }
+
+      injected = true;
+
+      return fault;
+    });
+
+    const wrap = Effect.fnUntraced(function* wrap<A, E, R>(
+      commit: Effect.Effect<A, E, R>
+    ) {
+      attempts += 1;
+
+      if (phase === "beforeCommit") {
+        yield* inject;
+      }
+
+      const value = yield* commit;
+      committed += 1;
+
+      if (phase === "afterCommit") {
+        yield* inject;
+      }
+
+      return value;
+    });
+
+    return {
+      wrap,
+      snapshot: Effect.sync(() => ({ attempts, committed, injected })),
+    };
+  });
+
+/**
+ * One scenario per probe. Pause the executor at `beforeExecution`, signal
+ * `admit` after enqueue, and tap `transmit` at the actual transport boundary.
+ * `drain` must wait for processing to finish, including any in-flight work.
+ */
+export const cancellationProbe = Effect.fn("Testing.cancellationProbe")(
+  function* cancellationProbe<A>() {
+    const sync = yield* checkpoints;
+    const gate = yield* barrier(sync, "executor");
+    const admitted = yield* sync.checkpoint<A>("admitted");
+    const sent: A[] = [];
+
+    const transmit = (value: A) =>
+      Effect.sync(() => {
+        sent.push(value);
+      });
+
+    const cancel = Effect.fnUntraced(function* cancel<
+      B,
+      E,
+      R,
+      D,
+      F,
+      S,
+      P,
+      G,
+      T,
+    >(
+      request: Effect.Effect<B, E, R>,
+      drain: Effect.Effect<D, F, S>,
+      progress: Effect.Effect<P, G, T>
+    ) {
+      const fiber = yield* Effect.forkScoped(request);
+
+      const interrupt = Effect.gen(function* interrupt() {
+        const value = yield* admitted.await;
+        yield* gate.entered;
+        yield* Fiber.interrupt(fiber);
+
+        return value;
+      });
+
+      const value = yield* sync
+        .watchdog("cancel admitted request", interrupt)
+        .pipe(Effect.onExit((exit) => gate.finish(exit)));
+
+      const exit = yield* Fiber.await(fiber);
+      const drained = yield* sync.watchdog("drain cancelled request", drain);
+      const afterDrain = [...sent];
+      const result = yield* sync.watchdog("subsequent request", progress);
+      yield* sync.watchdog("drain subsequent request", drain);
+
+      return {
+        value,
+        exit,
+        drained,
+        afterDrain,
+        result,
+        afterProgress: [...sent],
+      };
+    }, Effect.scoped);
+
+    return {
+      admit: admitted.reach,
+      beforeExecution: gate.wait,
+      transmit,
+      cancel,
+    };
+  }
+);
+
+/**
+ * Read structured-cloneable plain data at each boundary. Supply cumulative physical events and
+ * a stable identity (e.g. write:id or deliver:id), independent of payload.
+ * Each open has its own lifetime; replay runs only after the original closes.
+ */
+export const observeRecovery = Effect.fn("Testing.observeRecovery")(
+  function* observeRecovery<Store, E, R, A, F, S, State, Event, G, T>(
+    open: Effect.Effect<Store, E, R>,
+    command: (store: Store) => Effect.Effect<A, F, S>,
+    read: (
+      store: Store
+    ) => Effect.Effect<
+      { readonly state: State; readonly events: readonly Event[] },
+      G,
+      T
+    >,
+    key: (event: Event) => string
+  ) {
+    const capture = Effect.fnUntraced(function* capture(store: Store) {
+      const { state, events } = structuredClone(yield* read(store));
+      const seen = new Set<string>();
+
+      const duplicates = events.filter((event) => {
+        const id = key(event);
+
+        if (seen.has(id)) {
+          return true;
+        }
+
+        seen.add(id);
+
+        return false;
+      });
+
+      return { state, events, duplicates };
+    });
+
+    const attempt = Effect.fnUntraced(function* attempt(store: Store) {
+      const result = yield* Effect.result(command(store));
+      const snapshot = yield* capture(store);
+
+      return { result, snapshot };
+    });
+
+    const live = yield* Effect.gen(function* live() {
+      const store = yield* open;
+      const initial = yield* capture(store);
+      const first = yield* attempt(store);
+      const retry = yield* attempt(store);
+
+      return { initial, first, retry };
+    }).pipe(Effect.scoped);
+
+    const restart = yield* Effect.gen(function* restart() {
+      const store = yield* open;
+      const reopened = yield* capture(store);
+      const replay = yield* attempt(store);
+
+      return { reopened, replay };
+    }).pipe(Effect.scoped);
+
+    return { ...live, ...restart };
+  }
+);

@@ -25,6 +25,7 @@
     ".": "./dist/index.js",
     "./adversarial": "./dist/adversarial.js",
     "./architecture": "./dist/architecture.js",
+    "./behavior": "./dist/behavior.js",
     "./bun": "./dist/bun.js",
     "./child-environment": "./dist/child-environment.js",
     "./env": "./dist/env.js",
