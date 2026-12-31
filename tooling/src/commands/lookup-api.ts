@@ -15,7 +15,8 @@ import type {
   Program,
   Span,
   Statement,
-  TSInterfaceDeclaration,
+  TSType,
+  TSSignature,
 } from "oxc-parser";
 
 export class LookupApiError extends Schema.TaggedError<
@@ -115,11 +116,11 @@ const parseQuery = (raw: string, explicit: Option.Option<string>) => {
   return { moduleFilter: "", symbol: query };
 };
 
-const inModule = (file: string, filter: string) =>
+const inModule = (file: string, filter: string, directory: boolean) =>
   (filter === "" && !file.startsWith("@")) ||
   file === filter ||
   file.endsWith(`/${filter}`) ||
-  file.startsWith(`${filter}/`);
+  (directory && file.startsWith(`${filter}/`));
 
 const kinds = {
   ClassDeclaration: "class",
@@ -168,14 +169,52 @@ const describeDeclaration = (
     : signature;
 };
 
+const serviceOperations = (
+  annotation: TSType | undefined
+): readonly TSSignature[] => {
+  if (annotation === undefined) {
+    return [];
+  }
+
+  const parts =
+    annotation.type === "TSIntersectionType" ? annotation.types : [annotation];
+
+  for (const part of parts) {
+    if (
+      part.type !== "TSTypeReference" ||
+      part.typeName.type !== "TSQualifiedName" ||
+      part.typeName.right.name !== "ServiceClass"
+    ) {
+      continue;
+    }
+
+    const operations = part.typeArguments?.params[2];
+
+    if (operations?.type === "TSTypeLiteral") {
+      return operations.members;
+    }
+  }
+
+  return [];
+};
+
 const localBindings = (program: Program) => {
   const bindings = new Map<string, Span>();
+  const services = new Map<string, readonly TSSignature[]>();
 
   for (const item of program.body) {
     if (item.type === "VariableDeclaration") {
       for (const { id } of item.declarations) {
         if (id.type === "Identifier") {
           bindings.set(id.name, item);
+
+          const operations = serviceOperations(
+            id.typeAnnotation?.typeAnnotation
+          );
+
+          if (operations.length > 0) {
+            services.set(id.name, operations);
+          }
         }
       }
     } else if ("id" in item && item.id?.type === "Identifier") {
@@ -183,7 +222,7 @@ const localBindings = (program: Program) => {
     }
   }
 
-  return bindings;
+  return { bindings, services };
 };
 
 const moduleKey = (modulePath: string) =>
@@ -197,12 +236,39 @@ const kindRank = (kind: string) => {
   return kind === "interface" || kind === "type" ? 1 : 0;
 };
 
-const interfaceMembers = (declaration: TSInterfaceDeclaration) =>
-  declaration.body.body.flatMap((member) =>
+const matchRank = (match: ApiMatch, filter: string, score: number) => {
+  const key = moduleKey(match.modulePath);
+  const child = filter !== "" && key !== filter && !key.endsWith(`/${filter}`);
+
+  const receiver = match.symbol
+    .slice(0, match.symbol.lastIndexOf("."))
+    .toLowerCase();
+
+  const otherReceiver =
+    match.kind === "member" && receiver !== key.split("/").at(-1);
+
+  // Why: within a spelling match prefer Workflow.make to Activity.make, then Workflow.executionId to Any.executionId.
+  const location = score * 2 + Number(child);
+  const kind = location * 3 + kindRank(match.kind);
+
+  return kind * 2 + Number(otherReceiver);
+};
+
+const namedMembers = (members: readonly TSSignature[]) =>
+  members.flatMap((member) =>
     "key" in member && !member.computed && member.key.type === "Identifier"
       ? [{ name: member.key.name, member }]
       : []
   );
+
+// Why: emitted Context.Service classes inherit their public operations from a local base.
+const inheritedOperations = (
+  decl: Declaration,
+  services: ReadonlyMap<string, readonly TSSignature[]>
+) =>
+  decl.type === "ClassDeclaration" && decl.superClass?.type === "Identifier"
+    ? namedMembers(services.get(decl.superClass.name) ?? [])
+    : [];
 
 const scanDeclarations = (
   relativePath: string,
@@ -218,7 +284,7 @@ const scanDeclarations = (
   }
 
   const found: ApiMatch[] = [];
-  const bindings = localBindings(program);
+  const { bindings, services } = localBindings(program);
   let cursor = 0;
   let line = 1;
 
@@ -267,13 +333,17 @@ const scanDeclarations = (
       return;
     }
 
-    record(decl.id.name, kinds[decl.type], span, owner);
-
     const prefix =
       owner === undefined ? decl.id.name : `${owner}.${decl.id.name}`;
 
+    for (const { name, member } of inheritedOperations(decl, services)) {
+      record(name, "member", member, prefix);
+    }
+
+    record(decl.id.name, kinds[decl.type], span, owner);
+
     if (decl.type === "TSInterfaceDeclaration") {
-      for (const { name, member } of interfaceMembers(decl)) {
+      for (const { name, member } of namedMembers(decl.body.body)) {
         record(name, "member", member, prefix);
       }
     }
@@ -373,6 +443,7 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const directory = Option.isSome(explicitModule);
   const wanted = queries.map((query) => parseQuery(query, explicitModule));
 
   if (wanted.some(({ symbol }) => symbol.split(".").includes(""))) {
@@ -403,7 +474,7 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
     const key = moduleKey(candidate.modulePath);
 
     const symbols = wanted.flatMap(({ moduleFilter, symbol }) =>
-      inModule(key, moduleFilter) ? [symbol] : []
+      inModule(key, moduleFilter, directory) ? [symbol] : []
     );
 
     return symbols.length > 0 ? [{ ...candidate, symbols }] : [];
@@ -448,14 +519,14 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
     const matches: ApiMatch[] = [];
 
     for (const match of all) {
-      if (!inModule(moduleKey(match.modulePath), moduleFilter)) {
+      if (!inModule(moduleKey(match.modulePath), moduleFilter, directory)) {
         continue;
       }
 
       const rank = matchSymbol(match.symbol, symbol);
 
       if (rank >= 0) {
-        matches.push({ ...match, rank: rank * 3 + kindRank(match.kind) });
+        matches.push({ ...match, rank: matchRank(match, moduleFilter, rank) });
       }
     }
 

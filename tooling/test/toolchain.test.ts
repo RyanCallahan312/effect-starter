@@ -834,6 +834,102 @@ layer(BunServices.layer, { excludeTestServices: true })(
     );
 
     it.effect(
+      "lookup-api favors the named module and its public receiver over siblings and erased types",
+      () =>
+        Effect.gen(function* lookupNamedModule() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "Workflow.make",
+            "Socket.make",
+            "Workflow.executionId",
+            "Workflow.Any.executionId",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(result.stdout).toContain(
+            "effect/workflow/Workflow :: const make "
+          );
+          expect(result.stdout).toContain(
+            "effect/socket/Socket :: const make "
+          );
+          expect(result.stdout).toContain(":: member Workflow.executionId ");
+          expect(result.stdout).toContain(":: member Any.executionId ");
+          expect(result.stdout).not.toContain("DatagramSocket");
+          expect(result.stdout).not.toContain("workflow/Activity");
+        })
+    );
+
+    it.effect(
+      "lookup-api exposes typed service operations without exporting private base declarations",
+      () =>
+        Effect.gen(function* lookupServiceOperations() {
+          const result = yield* runCli(yield* repoRoot(), [
+            "lookup-api",
+            "WorkflowEngine.deferredResult",
+            "WorkflowEngine.WorkflowEngine.deferredDone",
+            "WorkflowEngine.Encoded.deferredResult",
+            "WorkflowEngine.WorkflowEngine_base",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stdout).toContain(
+            ":: member WorkflowEngine.deferredResult "
+          );
+          expect(result.stdout).toContain(
+            ":: member WorkflowEngine.deferredDone "
+          );
+          expect(result.stdout).toContain(":: member Encoded.deferredResult ");
+          expect(result.stdout).toContain(
+            'Exit.Exit<Success["Type"], Error["Type"]>'
+          );
+          expect(result.stderr).toContain(
+            "No Effect API declaration matched: WorkflowEngine.WorkflowEngine_base."
+          );
+        })
+    );
+
+    it.effect(
+      "lookup-api keeps qualified requests inside the module and allows explicit directory searches",
+      () =>
+        Effect.gen(function* lookupDirectory() {
+          const root = yield* repoRoot();
+
+          const result = yield* runCli(root, [
+            "lookup-api",
+            "Socket.run",
+            "SocketServer.run",
+            "SqlClient.transactionService",
+            "--limit",
+            "1",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(result.stderr).toContain(
+            "No Effect API declaration matched: Socket.run."
+          );
+          expect(result.stdout).toContain(":: member SocketServer.run ");
+          expect(result.stdout).toContain(":: member Base.transactionService ");
+          expect(result.stdout).not.toContain("MakeOptions");
+
+          const scoped = yield* runCli(root, [
+            "lookup-api",
+            "--module",
+            "effect/socket",
+            "run",
+            "--limit",
+            "1",
+          ]);
+
+          expect(scoped.status, scoped.stderr).toBe(0);
+          expect(scoped.stdout).toContain(":: member SocketServer.run ");
+        })
+    );
+
+    it.effect(
       "lookup-api prefers the actual Socket service over a namespace re-export",
       () =>
         Effect.gen(function* lookupSocket() {
