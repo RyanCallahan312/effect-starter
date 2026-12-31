@@ -20,10 +20,15 @@ const barrier = Effect.fnUntraced(function* barrier(
   return { entered: gate.entered, wait, finish };
 });
 
+const ObservationTarget = Schema.Int.check(Schema.isGreaterThan(0));
+
 /**
- * Acquire a scoped writer, then run a competitor in a separate scope.
- * Tap `blocked` at the actual attempt or busy error, inside any retry policy.
- * The first tap parks until the writer has finalized. Early exits stay observable.
+ * Run one sequential competitor in its own scope while holding a scoped writer.
+ * Tap `blocked` once per event, e.g. `tapErrorTag("Busy", () => blocked)` on
+ * the write inside `retry`. The helper never retries. `observations` counts all
+ * taps, including any after release. The tap numbered `parkOn` (default 1)
+ * waits for writer finalization. Earlier exits report `witnessed: false`.
+ * Invalid targets defect before acquisition; use a positive safe integer.
  */
 export const contend = Effect.fn("Testing.contend")(function* contend<
   A,
@@ -34,17 +39,27 @@ export const contend = Effect.fn("Testing.contend")(function* contend<
   S,
 >(
   writer: Effect.Effect<B, F, S>,
-  compete: (blocked: Effect.Effect<void>) => Effect.Effect<A, E, R>
+  compete: (blocked: Effect.Effect<void>) => Effect.Effect<A, E, R>,
+  { parkOn = 1 }: { readonly parkOn?: number } = {}
 ) {
+  const target = ObservationTarget.make(parkOn);
+
   const sync = yield* checkpoints;
   const scope = yield* Effect.scope;
   const gate = yield* barrier(sync, "contender");
+  let observations = 0;
+
+  const blocked = Effect.suspend(() => {
+    observations += 1;
+
+    return observations === target ? gate.wait : Effect.void;
+  });
 
   const start = Effect.gen(function* start() {
     yield* writer;
 
     const fiber = yield* Effect.forkIn(
-      compete(gate.wait).pipe(Effect.scoped),
+      compete(blocked).pipe(Effect.scoped),
       scope
     );
 
@@ -63,7 +78,7 @@ export const contend = Effect.fn("Testing.contend")(function* contend<
 
   const exit = yield* sync.watchdog("writer released", Fiber.await(fiber));
 
-  return { witnessed, exit };
+  return { witnessed, observations, exit };
 }, Effect.scoped);
 
 export const CommitPhase = Schema.Literals(["beforeCommit", "afterCommit"]);

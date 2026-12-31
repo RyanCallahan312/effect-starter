@@ -47,68 +47,138 @@ class AckLost extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("AckLost", {}) {}
 
+const contention = Effect.fnUntraced(function* contention() {
+  const path = `${makeTestDir()}/lock.sqlite`;
+  const owner = yield* connect(path);
+  const contender = yield* connect(path);
+  owner.exec("CREATE TABLE ledger (amount INTEGER)");
+  contender.exec("PRAGMA busy_timeout = 0");
+
+  const writer = Effect.acquireRelease(
+    Effect.sync(() => {
+      owner.exec("BEGIN IMMEDIATE; INSERT INTO ledger VALUES (7)");
+    }),
+    () =>
+      Effect.sync(() => {
+        owner.exec("COMMIT");
+      })
+  );
+
+  const attempts: number[] = [];
+
+  const write = Effect.try({
+    try: () => {
+      attempts.push(owner.isTransaction ? 1 : 0);
+      contender.exec("INSERT INTO ledger VALUES (19)");
+
+      return 19;
+    },
+    catch: (cause) =>
+      Predicate.hasProperty(cause, "errcode") && cause.errcode === 5
+        ? Busy.make()
+        : UnexpectedSqliteError.make({ message: String(cause) }),
+  });
+
+  const compete = (times: number) => (blocked: Effect.Effect<void>) =>
+    write.pipe(
+      Effect.tapErrorTag("Busy", () => blocked),
+      Effect.retry({ times })
+    );
+
+  const rows = () =>
+    owner.prepare("SELECT amount FROM ledger ORDER BY rowid").all();
+
+  return { owner, writer, attempts, compete, rows };
+});
+
 it.live(
-  "witnesses SQLITE_BUSY under BEGIN IMMEDIATE and distinguishes a missing retry",
+  "holds BEGIN IMMEDIATE through two SQLITE_BUSY errors to distinguish one retry from two",
   () =>
-    Effect.gen(function* contention() {
-      const path = `${makeTestDir()}/lock.sqlite`;
-      const owner = yield* connect(path);
-      const contender = yield* connect(path);
-      owner.exec("CREATE TABLE ledger (amount INTEGER)");
-      contender.exec("PRAGMA busy_timeout = 0");
-
-      const writer = Effect.acquireRelease(
-        Effect.sync(() => {
-          owner.exec("BEGIN IMMEDIATE; INSERT INTO ledger VALUES (7)");
-        }),
-        () =>
-          Effect.sync(() => {
-            owner.exec("COMMIT");
-          })
+    Effect.gen(function* retries() {
+      const { owner, writer, attempts, compete, rows } = yield* contention();
+      const early = yield* contend(writer, compete(0), { parkOn: 2 });
+      expect(early.witnessed).toBe(false);
+      expect(early.observations).toBe(1);
+      expect(Exit.findErrorOption(early.exit)).toEqual(
+        Option.some(Busy.make())
       );
+      expect(owner.isTransaction).toBe(false);
+      expect(attempts).toEqual([1]);
+      expect(rows()).toEqual([{ amount: 7 }]);
 
-      const attempts: number[] = [];
-
-      const write = Effect.try({
-        try: () => {
-          attempts.push(owner.isTransaction ? 1 : 0);
-          contender.exec("INSERT INTO ledger VALUES (19)");
-
-          return 19;
-        },
-        catch: (cause) =>
-          Predicate.hasProperty(cause, "errcode") && cause.errcode === 5
-            ? Busy.make()
-            : UnexpectedSqliteError.make({ message: String(cause) }),
-      });
-
-      const failed = yield* contend(writer, (blocked) =>
-        write.pipe(Effect.tapErrorTag("Busy", () => blocked))
-      );
-
+      const failed = yield* contend(writer, compete(1), { parkOn: 2 });
       expect(failed.witnessed).toBe(true);
+      expect(failed.observations).toBe(2);
       expect(Exit.findErrorOption(failed.exit)).toEqual(
         Option.some(Busy.make())
       );
-      expect(attempts).toEqual([1]);
+      expect(attempts).toEqual([1, 1, 1]);
+      expect(rows()).toEqual([{ amount: 7 }, { amount: 7 }]);
 
-      const success = yield* contend(writer, (blocked) =>
-        write.pipe(
-          Effect.tapErrorTag("Busy", () => blocked),
-          Effect.retry({ times: 1 })
-        )
-      );
-
+      const success = yield* contend(writer, compete(2), { parkOn: 2 });
       expect(success.witnessed).toBe(true);
+      expect(success.observations).toBe(2);
       expect(success.exit).toEqual(Exit.succeed(19));
-      expect(attempts).toEqual([1, 1, 0]);
-      expect(
-        owner.prepare("SELECT amount FROM ledger ORDER BY rowid").all()
-      ).toEqual([{ amount: 7 }, { amount: 7 }, { amount: 19 }]);
-      const early = yield* contend(writer, () => Effect.fail(Busy.make()));
-      expect(early.witnessed).toBe(false);
+      expect(attempts).toEqual([1, 1, 1, 1, 1, 0]);
+      expect(rows()).toEqual([
+        { amount: 7 },
+        { amount: 7 },
+        { amount: 7 },
+        { amount: 19 },
+      ]);
       expect(owner.isTransaction).toBe(false);
     })
+);
+
+it.effect(
+  "rejects invalid observation targets before acquiring the writer",
+  () =>
+    Effect.gen(function* invalidTargets() {
+      let acquired = false;
+
+      const writer = Effect.sync(() => {
+        acquired = true;
+      });
+
+      for (const parkOn of [
+        0,
+        -1,
+        1.5,
+        Number.NaN,
+        Number.POSITIVE_INFINITY,
+        Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        const exit = yield* Effect.exit(
+          contend(writer, () => Effect.void, { parkOn })
+        );
+
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+      }
+
+      expect(acquired).toBe(false);
+    })
+);
+
+it.live("parks on the first busy error by default", () =>
+  Effect.gen(function* defaults() {
+    const { owner, writer, attempts, compete, rows } = yield* contention();
+    const failed = yield* contend(writer, compete(0));
+    expect(failed.observations).toBe(1);
+    expect(failed.witnessed).toBe(true);
+    expect(Exit.findErrorOption(failed.exit)).toEqual(Option.some(Busy.make()));
+    expect(attempts).toEqual([1]);
+
+    const success = yield* contend(writer, compete(1));
+    expect(success.observations).toBe(1);
+    expect(success.witnessed).toBe(true);
+    expect(success.exit).toEqual(Exit.succeed(19));
+    expect(attempts).toEqual([1, 1, 0]);
+    expect(rows()).toEqual([{ amount: 7 }, { amount: 7 }, { amount: 19 }]);
+    const early = yield* contend(writer, () => Effect.fail(Busy.make()));
+    expect(early.observations).toBe(0);
+    expect(early.witnessed).toBe(false);
+    expect(owner.isTransaction).toBe(false);
+  })
 );
 
 it.effect(
