@@ -1,19 +1,18 @@
 ---
 name: effect-ts
-description: Write, refactor, and review Effect 4 (4.2.2) TypeScript code—schemas, services, layers, domain modeling, module layout, streams, fibers, schedules, caching, config, platform I/O, HTTP, SQL, workflows, clusters, AI, MCP, RPC, CLI, Effect UI and tests—avoiding stale v3/beta APIs. Do not use for Effect v3 codebases, non-Effect TypeScript, or unrelated UI/build/linter configuration.
+description: Write or review Effect 4 TypeScript (4.2.2) in this workspace, including schemas, services, layers, concurrency, streams, SQL, RPC, HTTP, workflows, CLI, MCP, Effect UI and tests. Do not use for Effect 3, ordinary JS, styling or build configuration.
 license: MIT
 ---
 
 # Effect v4
 
-Target `effect@4.2.2` and the nearest `AGENTS.md`. Protect observable behavior, including existing callers, config defaults and lifetimes.
+Target `effect@4.2.2`. Preserve public callers, defaults and resource lifetimes.
 
 ## Source rule
 
-1. Aim to reach an edit after one discovery batch and at most one API batch. Read the owning implementation, closest tests and the relevant section below together. Use the package's imports and fixtures as examples. Keep large files in memory; return just signatures, changed regions and failing diagnostics. Choose sections by heading; avoid reprinting whole files or successful logs.
-2. Missing signatures: batch `bun run lookup-api Effect.forEach Stream.map --limit 1` (limit per name, includes interface members). Use `--module effect/sql/SqlClient afterCommit` for a specific interface method. Avoid whole dependency files.
-3. Trace the writer, Scope and failure windows. Reproduce bugs first. Group related edits and tests; include the failure after each side effect. Exercise real wiring in tests, avoiding duplicate smoke scripts.
-4. After edits run `bun run fix --verify <changed-files>` once (format, lint, package typecheck + tests, including on lint failure). Use literal paths in workspaces with both scripts; otherwise `bun run fix <paths>` and relevant checks separately. Return distinct diagnostics with source lines; fix all root causes together. Finish with `bun run build && bun run check` and applicable E2E; `ignoreEffectSuggestionsInTscExitCode: false` makes suggestions fail. Aim for 8–12 turns on a focused change; keep every verification gate.
+- Batch the change site, closest tests and relevant reference section. Keep large reads in memory. Return only changed regions, needed signatures and distinct diagnostics. Batch unknown signatures with `bun run lookup-api Effect.forEach Stream.map --limit 1`. Interface methods work too (`--module effect/sql/SqlClient afterCommit`).
+- Reproduce bugs. Write related code and behavioral tests together. Run `bun run fix --verify <changed-files>` for literal paths in workspaces with typecheck and test scripts. This runs both even on lint failure. Otherwise run applicable checks separately; for Markdown use `bun run oxfmt --write <files>`.
+- Resolve missing imports before cascading unsafe types. Fix all root diagnostics in a batch. Finish with `bun run build && bun run check` and relevant E2E. Suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`).
 
 ## References
 
@@ -26,13 +25,12 @@ Target `effect@4.2.2` and the nearest `AGENTS.md`. Protect observable behavior, 
 
 ## Repository rules
 
-- Named barrel imports; `#` in src, relative `../src/` in tests, public exports across packages. Keep features vertical. Service keys follow `@scope/pkg/slice/service/MyService` (omit `src/`, `index` and duplicate final name).
-- Model with `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`, similarly branded `TaggedClass` and `TaggedError`. Derive `typeof X.Type` without redeclaring a schema's name; construct via `.make`. Use `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))` with `.match`, `Schema.is`, `Match.tag` or `Effect.catchTag`. Avoid runtime `_tag`/`.name`, status string comparisons, class spreads and open patch/save methods.
-- For state or I/O use `Context.Service` with `make: Effect.gen(...)` and `static readonly layer = Layer.effect(this, this.make)`. Capture dependencies once in `make`; expose `R = never` methods via `Effect.fn("Service.method")`. Provide layers once. No inner `Effect.scoped` that releases the service early.
-- Name generators. For yieldable errors use `return yield* MyError.make(...)` directly (TS377019); for plain errors `return yield* Effect.fail(value)`. Prefer `task.pipe(Effect.map(f))`; specify `{ concurrency }` on `Effect.all`/`Effect.forEach`, omit absent optional keys, use `obj["key"]` for index signatures and `SqlSchema` for rows. No unchecked casts, suppressions or ambient `fetch`/time/env.
+- Barrel imports; `#` in src, relative `../src/` in tests, package exports across boundaries. Deterministic keys: `@scope/pkg/slice/service/MyService` (omit `src/`, `index` and duplicate final name).
+- `Schema.Class<Self, { readonly brand: unique symbol }>("Id")(fields)`; brand `TaggedClass` and `TaggedError` likewise. Use `.make`, distinct schema/type names and `typeof X.Type`. Narrow via `Schema.is`, `Match.tag`, `Effect.catchTag` or `Schema.Union([...]).pipe(Schema.toTaggedUnion("_tag"))`. No runtime tag/name comparisons, casts, class spreads or generic patch methods.
+- `Context.Service` captures dependencies once in `make: Effect.gen(...)`; `static readonly layer = Layer.effect(this, this.make)`. Return `R = never` methods via `Effect.fn("Service.method")`. Provide once at the owning scope.
+- Name generators; `return yield* MyError.make(...)` for yieldable errors, `return yield* Effect.fail(value)` otherwise. Prefer `task.pipe(Effect.map(f))`. Specify `concurrency` on `Effect.all` and `Effect.forEach`. Omit absent optional keys; use `obj["key"]` for index signatures.
 
 ## Boundary rules
 
-- Decode unknowns once. Guard numeric inputs **and totals** with `Schema.Finite` plus domain bounds before mutation. Map expected failures to typed errors with `cause: Schema.Redacted(Schema.Unknown)` via `Redacted.make(cause)`; translate to safe wire errors. Test both the original cause and absence of leaks.
-- Preserve defects and interruption, including mixed causes. Bound retries to identified transient, idempotent operations. Keep remote calls outside transactions. Test shutdown while work is blocked, rollback at commit, restart in a fresh scope and a near-miss on each policy boundary.
-- Fix missing exports/imports before cascading `no-unsafe-*`. Export types used in public signatures for declaration emit. Run `bun run check:effect-skill` after editing this skill.
+- Decode unknowns once (`SqlSchema` for rows). Validate finite bounds on inputs and totals before mutation. Map expected failures to typed errors with `cause: Schema.Redacted(Schema.Unknown)` via `Redacted.make(cause)`. Translate to safe wire errors. Test cause identity and absence of leaks.
+- Use capabilities for I/O and time. Preserve defects and interruption, including mixed causes. Retry only transient idempotent operations. Keep remote work outside transactions. Prove shutdown while blocked, commit failure, restart and policy near-misses.

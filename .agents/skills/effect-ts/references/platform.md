@@ -116,6 +116,8 @@ it.effect("rejects HEAD printed by an unborn repository", () =>
 );
 ```
 
+For atomic file publication, stage on the destination filesystem. Use a hard link for create-only, rename for replacement. Pause **after** staging, publish a competing winner, then resume and check its bytes and all staging cleanup. See [SQLite](./sqlite.md#transactions-and-units-of-work) for commit ownership.
+
 ## Do not
 
 - Do not call `node:fs`, `node:child_process`, or `Bun.spawn` directly inside Effect services. Use `FileSystem` or `ChildProcessSpawner`.

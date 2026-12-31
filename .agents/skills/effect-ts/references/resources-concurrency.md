@@ -36,6 +36,8 @@ A reply dispatcher never needs a permit from a waiting request. A duplicate coul
 
 The workspace sets `missingConcurrencyOption: "error"` globally in `tsconfig.base.json`. Every `Effect.all` and `Effect.forEach` call must pass `concurrency` explicitly. Use `{ concurrency: 1 }` for sequential work or choose a finite bound based on connection, memory, and rate limits. `zip` / `zipWith` use `{ concurrent: true }` instead.
 
+For a service-wide limit, share a semaphore across calls. Acquire **before** any provider starts. Block each provider in turn with all permits held; start a second batch and assert its entry count before release.
+
 - Fail fast: `Effect.all(tasks, { concurrency: 4 })`.
 - Preserve independent outcomes: `Effect.all(tasks, { concurrency: 4, mode: "result" })`.
 - Separate outcomes: `Effect.partition`.
