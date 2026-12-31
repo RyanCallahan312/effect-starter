@@ -5,7 +5,7 @@ Workspace skills live in `.agents/skills/`: use [effect-ts](.agents/skills/effec
 ## Environment & Tooling
 
 - Install dependencies with `bun install --frozen-lockfile`. Run scripts and installed binaries from the repository root with `bun run` (never `bun x` or hardcoded `node_modules/.bin` paths).
-- Trust the `effect-ts` skill references first; when an Effect 4.2.2 signature is missing, batch names in `bun run lookup-api Module.symbol Other.member --limit 1` (never read whole files or run multi-turn grep loops in `node_modules/effect`). Public APIs exported by installed `effect` and `@effect/*` packages—including unstable APIs (`"allowedUnstableApis": ["effect", "@effect"]`)—are permitted by `tsconfig.base.json`; web apps opt into `["effect/ui"]` in their own `tsconfig.json`.
+- Use `bun run lookup-ref --list [document]` for skill sections and `bun run lookup-api Module.symbol --limit 1` for installed declarations (`--list FileSystem.File` lists members). Never read whole files or run multi-turn grep loops in `node_modules/effect`. Public APIs exported by installed `effect` and `@effect/*` packages—including unstable APIs (`"allowedUnstableApis": ["effect", "@effect"]`)—are permitted by `tsconfig.base.json`; web apps opt into `["effect/ui"]` in their own `tsconfig.json`.
 - Use barrel imports (`import { Effect, Schema } from "effect"`), construct `Schema.Class`/`Schema.TaggedClass`/`Schema.TaggedError` with `.make(...)` (never `new`), and give every `Context.Service` a deterministic package+path key matching `deterministicKeys`.
 - Follow [workspace and slice conventions](.agents/skills/effect-ts/references/architecture.md) for Bun catalogs, library peers, app entrypoints, `allowedFacades`, and `#` imports.
 
@@ -58,7 +58,7 @@ Assign one integrator and disjoint package paths before generation. Workers comm
 
 Work from the narrowest check outward:
 
-- Format + lint autofix on touched paths: `bun run fix <path>` (runs `oxfmt --write`, `oxlint --fix`, `oxfmt --write`) or `bun run oxfmt <path> && bun run oxlint --fix <path> && bun run oxfmt <path>`.
+- `bun run fix --diagnose <paths>` lints without source edits and typechecks owning workspaces. `bun run fix <paths>` formats and applies safe lint fixes.
 - `bun run fix --verify <paths>` also runs `typecheck` and `test` in each owning workspace, including after lint errors. Pass existing workspace files or directories. Keep `bun run check` as the final gate.
 - Single Vitest file/case: `bun run --cwd packages/testing test -- test/<path> [-t "<title>"]` (substitute package dir).
 - Tooling contracts (`@starter/tooling`): build first, then `bun run --cwd tooling test -- tooling/test/<file>`.
@@ -67,4 +67,4 @@ Work from the narrowest check outward:
 
 **Zero-diagnostic invariant:** Lint, formatting, typecheck, builds, and tests must exit `0` with zero errors, warnings, hints, Vitest stderr, skipped tests, or unexpected Effect `Warn`/`Error`/`Fatal` logs (`ignoreEffectSuggestionsInTscExitCode: false` fails `tsrs` on Effect suggestions). Capture intentional warnings via `createLogCapture()` / `expectWarnings` from `@starter/testing/logs`. Never silence diagnostics with disable comments, ignores, or relaxed configs.
 
-Shared test utilities live in [packages/testing/support/](packages/testing/support/) ([harness guide](.agents/skills/testing/references/effect-native-and-concurrency.md#shared-test-harness), [harness.test.ts](packages/testing/test/harness.test.ts)).
+Shared test utilities live in [packages/testing/support/](packages/testing/support/) ([behavior tests](packages/testing/test/behavior.test.ts), [harness guide](.agents/skills/testing/references/effect-native-and-concurrency.md#shared-test-harness), [harness.test.ts](packages/testing/test/harness.test.ts)).

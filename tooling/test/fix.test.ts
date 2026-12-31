@@ -56,18 +56,7 @@ const workspace = Effect.fnUntraced(function* workspace() {
     "oxfmt.config.ts",
     'export { default } from "../oxfmt.config.ts";'
   );
-  yield* writeFile(
-    cwd,
-    "run.ts",
-    `
-    import { BunServices } from "@effect/platform-bun";
-    import { Effect } from "effect";
-    import { fixTargets } from "../tooling/src/commands/fix.ts";
-    import { runMainStderr } from "../tooling/src/runtime/runtime-stderr.ts";
-    const [verify, diagnose, ...targets] = process.argv.slice(2);
-    runMainStderr(fixTargets(targets, verify === "yes", diagnose === "yes").pipe(Effect.provide(BunServices.layer)));
-  `
-  );
+  const cli = path.join(yield* repoRoot(), "tooling/src/cli.ts");
 
   for (const name of ["one", "two"]) {
     const dir = path.join(cwd, "packages", name);
@@ -99,16 +88,16 @@ const workspace = Effect.fnUntraced(function* workspace() {
   return {
     entry,
     write: (text: string) => writeFile(cwd, entry, text),
+    bytes: fs.stream(path.join(cwd, entry)).pipe(
+      Stream.runCollect,
+      Effect.map((chunks) => chunks.flatMap((chunk) => [...chunk]))
+    ),
     read: () =>
       fs
         .stream(path.join(cwd, entry))
         .pipe(Stream.decodeText(), Stream.mkString),
-    run: (verify: boolean, diagnose: boolean, ...targets: string[]) =>
-      runCommand(
-        process.execPath,
-        ["run.ts", verify ? "yes" : "no", diagnose ? "yes" : "no", ...targets],
-        { cwd }
-      ),
+    run: (...args: string[]) =>
+      runCommand(process.execPath, [cli, "fix", ...args], { cwd }),
   };
 });
 
@@ -123,9 +112,11 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const original = `${semantic}\n${crowded}`;
           yield* fixture.write(original);
 
-          const result = yield* fixture.run(false, true, fixture.entry);
+          const bytes = yield* fixture.bytes;
+          const result = yield* fixture.run("--diagnose", fixture.entry);
           const output = result.stdout + result.stderr;
 
+          expect(yield* fixture.bytes).toEqual(bytes);
           expect(yield* fixture.read()).toBe(original);
           expect(result.status).toBe(1);
           expect(output).toContain("strict(no-name-comparison)");
@@ -146,14 +137,14 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const fixture = yield* workspace();
           yield* fixture.write(crowded);
 
-          const lint = yield* fixture.run(false, true, fixture.entry);
+          const lint = yield* fixture.run("--diagnose", fixture.entry);
           expect(lint.status).toBe(1);
           expect(lint.stdout).toContain("packages/one typecheck: passed");
           expect(lint.stderr).toContain("oxlint exited with code 1");
 
           yield* fixture.write('export const count: number = "wrong";\n');
 
-          const types = yield* fixture.run(false, true, fixture.entry);
+          const types = yield* fixture.run("--diagnose", fixture.entry);
           expect(types.status).toBe(1);
           expect(types.stderr).toContain("TS2322");
           expect(types.stderr).not.toContain("oxlint exited");
@@ -167,8 +158,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const fixture = yield* workspace();
 
           const result = yield* fixture.run(
-            false,
-            true,
+            "--diagnose",
             fixture.entry,
             "./packages/one",
             "packages/two/src"
@@ -191,19 +181,21 @@ layer(BunServices.layer, { excludeTestServices: true })(
           const fixture = yield* workspace();
           yield* fixture.write(crowded);
 
+          const bytes = yield* fixture.bytes;
+
           for (const args of [
             [fixture.entry, "package.json"],
             [fixture.entry, "packages/missing"],
             [],
           ]) {
-            const result = yield* fixture.run(false, true, ...args);
+            const result = yield* fixture.run("--diagnose", ...args);
             expect(result.status).toBe(1);
             expect(result.stderr).toContain("fix --diagnose");
+            expect(yield* fixture.bytes).toEqual(bytes);
           }
 
           const missingTest = yield* fixture.run(
-            true,
-            false,
+            "--verify",
             fixture.entry,
             "packages/two"
           );
@@ -212,7 +204,13 @@ layer(BunServices.layer, { excludeTestServices: true })(
           expect(missingTest.stderr).toContain("typecheck and test");
           expect(yield* fixture.read()).toBe(crowded);
 
-          const conflict = yield* fixture.run(true, true, fixture.entry);
+          const conflict = yield* fixture.run(
+            "--verify",
+            "--diagnose",
+            fixture.entry
+          );
+
+          expect(yield* fixture.bytes).toEqual(bytes);
           expect(conflict.status).toBe(1);
           expect(conflict.stderr).toContain("--verify and --diagnose");
           expect(yield* fixture.read()).toBe(crowded);
@@ -227,7 +225,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
           yield* fixture.write(crowded);
 
           for (const pass of [1, 2]) {
-            const result = yield* fixture.run(false, false, fixture.entry);
+            const result = yield* fixture.run(fixture.entry);
             expect(
               result.status,
               `pass ${pass}: ${result.stderr}${result.stdout}`
@@ -246,7 +244,7 @@ layer(BunServices.layer, { excludeTestServices: true })(
 export const numericValueForTheCurrentTransactionRecord = parseInt(input, 16);
 export const next = 1;
 `);
-          const result = yield* fixture.run(false, false, fixture.entry);
+          const result = yield* fixture.run(fixture.entry);
           const after = yield* fixture.read();
 
           expect(result.status, result.stdout + result.stderr).toBe(0);
@@ -254,10 +252,10 @@ export const next = 1;
           expect(after).toContain("Number.parseInt(\n");
           expect(after).toContain(";\n\nexport const next");
 
-          const clean = yield* fixture.run(false, true, fixture.entry);
+          const clean = yield* fixture.run("--diagnose", fixture.entry);
           expect(clean.status, clean.stdout + clean.stderr).toBe(0);
 
-          const again = yield* fixture.run(false, false, fixture.entry);
+          const again = yield* fixture.run(fixture.entry);
           expect(again.status).toBe(0);
           expect(yield* fixture.read()).toBe(after);
         })
@@ -270,7 +268,7 @@ export const next = 1;
           const fixture = yield* workspace();
           yield* fixture.write(semantic);
 
-          const result = yield* fixture.run(true, false, fixture.entry);
+          const result = yield* fixture.run("--verify", fixture.entry);
           const output = result.stdout + result.stderr;
 
           expect(result.status).toBe(1);

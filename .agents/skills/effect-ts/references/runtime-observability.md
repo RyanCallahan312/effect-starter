@@ -9,7 +9,7 @@ Contents: [Host](#choose) · [Delivery](#rules) · [Example](#worker-lifetime)
 
 ## Rules
 
-- [Compose layers](./services-layers.md#build-and-compose-layers) once. Use `Effect.fn` on operations and `Stream.withSpan` on lazy pipelines. Use bounded attributes; redact secrets. OTLP lives in `effect/observability`.
+- [Compose layers](./services-layers.md#build-and-compose-layers) once. Use `Effect.fn` on operations and `Stream.withSpan` on lazy pipelines. Use bounded attributes; redact secrets. Derive log labels with the union’s `.match` or owner predicates; avoid reading `_tag` at runtime. OTLP lives in `effect/observability`.
 - Keep a batch pending until its sink acknowledges it. This serial example holds a `SynchronizedRef` during send. Interruption before delivery leaves the batch for shutdown. For an uncertain acknowledgement use stable IDs and receiver deduplication. A fallible final flush needs a bounded recovery policy.
 
 ## Worker lifetime

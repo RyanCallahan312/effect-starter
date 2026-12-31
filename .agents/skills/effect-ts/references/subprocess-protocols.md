@@ -5,9 +5,9 @@ Contents: [Process](#process-and-admission) · [Frames](#strict-frames) · [Shut
 ## Process and admission
 
 - `ChildProcess.make(cmd, args, { stdin: "pipe", stdout: "pipe", stderr: "inherit", forceKillAfter: "1 second" })` from `effect/process`. `yield* spawner.spawn(cmd)` returns a scoped handle. Consume stdout once; drain stderr when piped.
-- One stdin writer: `Stream.fromQueue(outbound).pipe(Stream.encodeText, Stream.run(handle.stdin))`. Create `outbound` with `Queue.bounded<string, Cause.Done>(capacity)`. Include `\n` on each encoded request. Treat `false` from `Queue.offer` as closed.
+- Use one stdin writer. Queue `{ id, frame }` with a bounded queue; include `\n` in each frame. Treat `false` from `Queue.offer` as closed. Immediately before transmission, claim the ID in the pending map and skip cancelled entries. Once claimed, cancellation cannot recall bytes.
 - Share `yield* Semaphore.make(limit)`. `sem.withPermit(send(request))` covers admission through reply. With `Effect.acquireUseRelease`, register a fresh ID and `Deferred` in a pending map before enqueueing, await the reply, then remove the entry even on cancellation.
-- Dispatch replies independently of permits. Settle the matching waiter with `Deferred.succeed`. Unknown and repeated IDs change no counts. Test these with capacity one and assert the next real request still progresses.
+- Dispatch replies independently of permits. Settle the matching waiter with `Deferred.succeed`. Unknown and repeated IDs change no counts. At capacity one, cancel a queued request, [drain the executor](../../testing/references/effect-native-and-concurrency.md#behavior-probes) and assert nothing was sent. Send another request and check its reply.
 
 ## Strict frames
 

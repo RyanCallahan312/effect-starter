@@ -2,7 +2,7 @@
 
 `Effect.acquireRelease` pairs private staging with cleanup, including preparation defects. `Effect.scoped` releases at the end of this call. Only commit and the ownership flag change run under a new interruption mask. Each call owns a separate flag.
 
-This contract assumes commit failures leave staging private. Reconcile ambiguous remote results by ID. For file replacement see [journals](./journals.md#commit-point).
+This contract assumes commit failures leave staging private. If acknowledgement can fail after commit, reconcile by ID before cleanup; see [SQLite file ownership](./sqlite.md#file-ownership). For file replacement see [journals](./journals.md#commit-point).
 
 The test overlaps a waiting preparation with a different commit. Cancellation must drop only the private record.
 

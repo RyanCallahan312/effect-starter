@@ -66,7 +66,7 @@ const pins = Command.make("toolchain-sync", verifyOnly, ({ check: verify }) =>
   Command.withDescription("Sync toolchain versions from the root manifest.")
 );
 
-const diagnose = Command.make("doctor", {}, () => doctor()).pipe(
+const doctorCommand = Command.make("doctor", {}, () => doctor()).pipe(
   Command.withDescription("Compare the running Bun with the workspace pins.")
 );
 
@@ -139,12 +139,13 @@ const fix = Command.make(
   "fix",
   {
     targets: Argument.variadic(Argument.String("path")),
+    diagnose: Flag.Boolean("diagnose").pipe(Flag.withDefault(false)),
     verify: Flag.Boolean("verify").pipe(Flag.withDefault(false)),
   },
-  ({ targets, verify }) => fixTargets(targets, verify)
+  ({ targets, verify, diagnose }) => fixTargets(targets, verify, diagnose)
 ).pipe(
   Command.withDescription(
-    "Format with oxfmt, apply safe oxlint fixes, and re-format targets. Add --verify to typecheck and test their workspaces."
+    "Format with oxfmt, apply safe oxlint fixes, and re-format targets. Add --verify to typecheck and test their workspaces. Use --diagnose alone to lint and typecheck without editing source."
   )
 );
 
@@ -155,7 +156,7 @@ const cli = Command.make("tooling").pipe(
     docs,
     sync,
     pins,
-    diagnose,
+    doctorCommand,
     clean,
     templates,
     readme,

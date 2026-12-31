@@ -44,6 +44,7 @@ export const discoverWorkspaces = (
   return [...new Set(manifests)].map((file) => {
     const dir = file.slice(0, -"/package.json".length);
     const { name, scripts } = Result.getOrThrow(readPackage(files.read(file)));
+    const canTypecheck = Boolean(scripts?.["typecheck"]?.trim());
     const sourceRoots = [`${dir}/src`, `${dir}/support`].filter(files.exists);
 
     return {
@@ -51,9 +52,8 @@ export const discoverWorkspaces = (
       dir,
       kind: kindOf(dir),
       hasBuild: scripts?.["build"] !== undefined,
-      canVerify:
-        Boolean(scripts?.["typecheck"]?.trim()) &&
-        Boolean(scripts?.["test"]?.trim()),
+      canTypecheck,
+      canVerify: canTypecheck && Boolean(scripts?.["test"]?.trim()),
       sourceRoots,
       hasTests: files.exists(`${dir}/vitest.config.ts`),
       hasProject: files.exists(`${dir}/tsconfig.json`),

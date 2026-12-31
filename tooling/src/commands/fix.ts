@@ -2,7 +2,6 @@ import {
   Console,
   Effect,
   FileSystem,
-  Option,
   Path,
   Redacted,
   Runtime,
@@ -68,16 +67,6 @@ const hints = Effect.fn("Tooling.fix.hints")(function* hints(
   }
 });
 
-const typecheckManifest = Schema.decodeUnknownOption(
-  Schema.fromJsonString(
-    Schema.Struct({
-      scripts: Schema.Struct({
-        typecheck: Schema.String.check(Schema.isPattern(/\S/u)),
-      }),
-    })
-  )
-);
-
 const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
   function* verificationOwners(targets: readonly string[], diagnose: boolean) {
     const command = diagnose ? "fix --diagnose" : "fix --verify";
@@ -131,16 +120,10 @@ const verificationOwners = Effect.fn("Tooling.fix.verificationOwners")(
         });
       }
 
-      if (!owner.canVerify && !dirs.has(owner.dir)) {
-        const manifest = yield* fs.readFileString(
-          path.join(owner.dir, "package.json")
-        );
-
-        if (!diagnose || Option.isNone(typecheckManifest(manifest))) {
-          return yield* FixFailed.make({
-            message: `${command} requires package scripts (${scripts}) in ${owner.dir}.`,
-          });
-        }
+      if (!(diagnose ? owner.canTypecheck : owner.canVerify)) {
+        return yield* FixFailed.make({
+          message: `${command} requires package scripts (${scripts}) in ${owner.dir}.`,
+        });
       }
 
       dirs.add(owner.dir);
@@ -255,10 +238,8 @@ export const fixTargets = Effect.fn("Tooling.fix")(
   function* fixTargets(
     targets: readonly string[],
     verify: boolean,
-    diagnoseOnly?: boolean
+    diagnose: boolean
   ) {
-    const diagnose = diagnoseOnly === true;
-
     if (verify && diagnose) {
       return yield* FixFailed.make({
         message: "fix --verify and --diagnose cannot be combined.",
@@ -272,11 +253,12 @@ export const fixTargets = Effect.fn("Tooling.fix")(
       yield* format(targets);
     }
 
-    const failures = yield* lintTargets(targets, verify, diagnose);
+    const results = yield* Effect.all(
+      [lintTargets(targets, verify, diagnose), verifyPackages(dirs, diagnose)],
+      { concurrency: diagnose ? 2 : 1 }
+    );
 
-    if (checking) {
-      failures.push(...(yield* verifyPackages(dirs, diagnose)));
-    }
+    const failures = results.flat();
 
     if (failures.length > 0) {
       return yield* FixFailed.make({ message: `${failures.join("; ")}.` });

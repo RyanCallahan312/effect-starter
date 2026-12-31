@@ -1,6 +1,6 @@
 # Installed Effect 4 API Reference
 
-Use `bun run lookup-api Effect.forEach FileSystem.File.Info.mode --limit 1` for installed declarations. `BunHttpServer.layer` searches `@effect/platform-bun`. `ui/Command.make` picks the UI module. `--module effect/ui/html/testing HtmlPlay.make HtmlLocator.role` searches a directory, including direct child exports. Check the exact symbol: prefix and substring matches are allowed. Limits apply per name. Missing names fail the command and leave successful declarations on stdout. See [source rule](../SKILL.md#source-rule).
+Use `bun run lookup-api Effect.forEach FileSystem.File.Info.mode --limit 1` for installed declarations. `--list FileSystem.File` lists members. `--module @effect/platform-bun/BunServices layer` selects an installed adapter. `ui/Command.make` picks the UI module. `--module effect/ui/html/testing HtmlPlay.make HtmlLocator.role` searches a directory, including direct child exports. Check the exact symbol: prefix and substring matches are allowed. Limits apply per name. Missing names fail the command and leave successful declarations on stdout. Treat scoped `Related to` names as suggestions; query them for declarations. See [source rule](../SKILL.md#source-rule).
 
 ## Effect 4.2.2 Export-Path Map
 

@@ -33,6 +33,7 @@
     "check:templates": "tooling check-templates",
     "typecheck:readme": "tooling typecheck-readme",
     "lookup-api": "tooling lookup-api",
+    "lookup-ref": "tooling lookup-ref",
     "clean:dist": "tooling clean-dist",
     "test:generators": "turbo run test:generators"
   },

@@ -18,6 +18,8 @@ Reproduce bugs on unchanged code. Derive expectations independently. Keep `expec
 | Delivery | Block output. Disconnect two readers in either order. | Use a round trip to detect early acknowledgement. Send again to the survivor. |
 | Recovery | Fail after partial progress. Retry in process and reopen. | Public error, cleanup and unchanged state. Count actual writes: a cached reply can hide a duplicate. |
 
+Use [behavior probes](./references/effect-native-and-concurrency.md#behavior-probes) from `@starter/testing/behavior`: `contend` for retries, `commitFault` for a lost acknowledgement, `cancellationProbe` for queued work and `observeRecovery` for retry and replay. See [working tests](../../../packages/testing/test/behavior.test.ts).
+
 See the [shared harness](./references/effect-native-and-concurrency.md#shared-test-harness), [barriers and timers](./references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers), [properties](./references/effect-native-and-concurrency.md#schemas-and-properties) and [fault cases](./references/high-rigor-harnesses.md).
 
 ## Effect tools

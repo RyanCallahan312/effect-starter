@@ -23,8 +23,11 @@ Run `init` once, before adding packages. It sets the root name, testing and tool
 - The private [tooling workspace](tooling/) (`@starter/tooling`) runs directly from TypeScript. Use `bun run tooling --help` for suppression checks, skill documentation, and releases. Bun links both `tooling` and `strict-vitest` at the root; package tests use `strict-vitest` to forward Vitest filters and enforce clean output.
 - `bun run check` runs formatting, type-aware Oxlint, TypeScript with Effect diagnostics, skill checks, `bun run boundaries`, Vitest, and tooling contracts. It runs offline after installation.
 - `bun run build` emits JavaScript and declarations in each buildable package’s `dist`. Use `bun run dev` for watch mode and `bun run fix` for formatting and lint fixes.
+- `bun run lookup-api --list FileSystem.File` lists members. Read declarations with `bun run lookup-api FileSystem.File.sync --limit 1` or target an installed adapter with `bun run lookup-api --module @effect/platform-bun/BunServices layer`. A miss exits nonzero, keeps successful results and may suggest related names in scope on stderr.
+- `bun run lookup-ref --list [document]` lists documents or their section IDs. Read sections with `bun run lookup-ref sqlite#file-ownership journals#commit-point`.
+- `bun run fix --diagnose packages/testing` lints and typechecks without changing source or running tests. The compiler may update its cache.
 - `bun run fix --verify packages/accounts/src/index.ts` formats and lints the files you pass, then runs the owning package’s `typecheck` and `test` together. Even if lint fails, you see diagnostics from both scripts. Use existing literal workspace paths; build new dependencies first. The final gate remains `bun run check`.
-- [Testing support](packages/testing/support/) (`@starter/testing`) provides log capture, virtual-time checkpoints, isolated environments, in-memory files, property checks, and module-graph assertions. See [the harness tests](packages/testing/test/harness.test.ts) for examples.
+- [Testing support](packages/testing/support/) (`@starter/testing`) provides log capture, virtual-time checkpoints, isolated environments, in-memory files, property checks, and module-graph assertions. See [contention, cancellation and recovery examples](packages/testing/test/behavior.test.ts) and [the harness tests](packages/testing/test/harness.test.ts) for examples.
 
 ## Toolchain and workspace maintenance
 
