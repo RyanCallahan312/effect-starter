@@ -19,6 +19,8 @@ import type {
   TSSignature,
 } from "oxc-parser";
 
+import { discoverAdapters } from "#commands/lookup-adapters";
+
 export class LookupApiError extends Schema.TaggedError<
   LookupApiError,
   { readonly brand: unique symbol }
@@ -848,23 +850,12 @@ const declarationIndex = (
   return entries;
 };
 
-const packagesFor = (filter: string) => {
-  const adapter = /^@effect\/[a-z0-9-]+(?=\/|$)/u.exec(filter)?.[0];
-
-  if (adapter !== undefined) {
-    return [adapter];
-  }
-
-  return filter.startsWith("bun")
-    ? ["effect", "@effect/platform-bun"]
-    : ["effect"];
-};
-
 const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
   queries: readonly string[],
   explicitModule: Option.Option<string>,
   limit: number,
-  listMode?: boolean
+  listMode?: boolean,
+  workspaceRoot?: string
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -914,32 +905,59 @@ const searchBatch = Effect.fn("LookupApi.searchBatch")(function* searchBatch(
     });
   }
 
-  const packages = [
-    ...new Set(wanted.flatMap(({ moduleFilter }) => packagesFor(moduleFilter))),
-  ];
+  const core = wanted.some(({ moduleFilter }) => !moduleFilter.startsWith("@"))
+    ? yield* discoverApiFiles("effect")
+    : [];
 
-  const sources = yield* Effect.forEach(
-    packages,
-    (pkg) => {
-      const files = discoverApiFiles(pkg);
+  const needsAdapter = new Set(
+    wanted.filter(({ moduleFilter }, index) => {
+      const raw = Option.getOrElse(explicitModule, () => queries[index] ?? "");
 
-      return pkg === "effect"
-        ? files
-        : files.pipe(
-            Effect.catchTag("LookupApiError", () => Effect.succeed([]))
-          );
-    },
-    { concurrency: 2 }
+      return (
+        moduleFilter !== "" &&
+        !/^\/?effect\//iu.test(raw.trim()) &&
+        (moduleFilter.startsWith("@") || !moduleFilter.includes("/")) &&
+        !core.some(({ modulePath }) =>
+          inModule(moduleKey(modulePath), moduleFilter, directory)
+        )
+      );
+    })
   );
 
-  const candidates = sources.flat().flatMap((candidate) => {
+  const adapters =
+    needsAdapter.size > 0
+      ? yield* discoverAdapters(
+          workspaceRoot ?? path.resolve(import.meta.dirname, "../../.."),
+          [...needsAdapter].map(({ moduleFilter }) => moduleFilter)
+        )
+      : [];
+
+  const sources = [
+    ...core,
+    ...adapters.map((entry) => ({
+      ...entry,
+      modulePath: normalizeModule(entry.file, entry.pkg),
+    })),
+  ];
+
+  const candidates = sources.flatMap((candidate) => {
     const key = moduleKey(candidate.modulePath);
 
-    const symbols = wanted.filter(
-      ({ moduleFilter }) =>
-        inModule(key, moduleFilter, directory) &&
-        packagesFor(moduleFilter).includes(candidate.pkg)
-    );
+    const symbols = wanted.filter((request) => {
+      const filter = request.moduleFilter;
+
+      if (candidate.pkg === "effect") {
+        return inModule(key, filter, directory);
+      }
+
+      if (!needsAdapter.has(request)) {
+        return false;
+      }
+
+      return filter.startsWith("@")
+        ? key === filter || (directory && key.startsWith(`${filter}/`))
+        : key === `${candidate.pkg}/${filter}`;
+    });
 
     return symbols.length > 0 ? [{ ...candidate, symbols }] : [];
   });
@@ -1106,3 +1124,5 @@ export const lookupApi = Effect.fn("Tooling.lookupApi")(
     Console.error(failure.message)
   )
 );
+
+export { searchBatch };
