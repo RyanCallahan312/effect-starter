@@ -121,11 +121,14 @@ const lookup = Command.make(
 
 const fix = Command.make(
   "fix",
-  { targets: Argument.variadic(Argument.String("path")) },
-  ({ targets }) => fixTargets(targets)
+  {
+    targets: Argument.variadic(Argument.String("path")),
+    verify: Flag.Boolean("verify").pipe(Flag.withDefault(false)),
+  },
+  ({ targets, verify }) => fixTargets(targets, verify)
 ).pipe(
   Command.withDescription(
-    "Format with oxfmt, apply safe oxlint fixes, and re-format targets."
+    "Format with oxfmt, apply safe oxlint fixes, and re-format targets. Add --verify to typecheck and test their workspaces."
   )
 );
 

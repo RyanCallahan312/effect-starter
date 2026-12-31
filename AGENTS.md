@@ -59,6 +59,7 @@ Assign one integrator and disjoint package paths before generation. Workers comm
 Work from the narrowest check outward:
 
 - Format + lint autofix on touched paths: `bun run fix <path>` (runs `oxfmt --write`, `oxlint --fix`, `oxfmt --write`) or `bun run oxfmt <path> && bun run oxlint --fix <path> && bun run oxfmt <path>`.
+- `bun run fix --verify <paths>` also runs `typecheck` and `test` in each owning workspace, including after lint errors. Pass existing workspace files or directories. Keep `bun run check` as the final gate.
 - Single Vitest file/case: `bun run --cwd packages/testing test -- test/<path> [-t "<title>"]` (substitute package dir).
 - Tooling contracts (`@starter/tooling`): build first, then `bun run --cwd tooling test -- tooling/test/<file>`.
 - Workspace checks: `bun run lint`, `bun run typecheck`, `bun run boundaries`, `bun run check:effect-skill`, `bun run check:templates`, `bun run typecheck:readme`, `bun run test`.

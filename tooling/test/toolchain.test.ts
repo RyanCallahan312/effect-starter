@@ -121,6 +121,56 @@ const writeFixture = Effect.fnUntraced(function* writeFixture(
   yield* writeFile(directory, "README.md", options.readme);
 });
 
+const task = (name: string) => `bun "${name}.ts"`;
+
+const verificationFixture = Effect.fnUntraced(function* verificationFixture(
+  failures: readonly string[] = []
+) {
+  const directory = yield* scopedTempDir("starter-fix-");
+
+  const probe = (name: string) => `
+    import { appendFileSync } from "node:fs";
+    appendFileSync("calls.txt", "${name}\\n");
+    console.log("detail:${name}");
+    process.exit(${failures.includes(name) ? 1 : 0});
+  `;
+
+  yield* writeFile(
+    directory,
+    "package.json",
+    yield* encodeJson({
+      private: true,
+      workspaces: ["packages/*"],
+      scripts: { oxfmt: task("format"), oxlint: task("lint") },
+    })
+  );
+
+  for (const name of ["format", "lint"]) {
+    yield* writeFile(directory, `${name}.ts`, probe(name));
+  }
+
+  for (const dir of ["one", "two", "missing"]) {
+    const base = `packages/${dir}`;
+    yield* writeFile(
+      directory,
+      `${base}/package.json`,
+      yield* encodeJson({
+        name: `@fixture/${dir}`,
+        scripts:
+          dir === "missing"
+            ? { typecheck: task("types") }
+            : { typecheck: task("types"), test: task("specs") },
+      })
+    );
+    yield* writeFile(directory, `${base}/src/a.ts`, "export const a = 1;\n");
+    yield* writeFile(directory, `${base}/src/b.ts`, "export const b = 2;\n");
+    yield* writeFile(directory, `${base}/types.ts`, probe("types"));
+    yield* writeFile(directory, `${base}/specs.ts`, probe("specs"));
+  }
+
+  return directory;
+});
+
 const staleSkill = [
   "# Installed Effect 4 API Reference",
   "",
@@ -528,6 +578,138 @@ layer(BunServices.layer, { excludeTestServices: true })(
               "C:\\Users\\user\\AppData\\Local\\mise\\installs\\bun\\1.5.0\\bin\\bun.exe"
             )
           ).toBe(false);
+        })
+    );
+
+    it.effect(
+      "fix --verify formats first, then checks each named workspace only once",
+      () =>
+        Effect.gen(function* checkSelectedWorkspaces() {
+          const cwd = yield* verificationFixture();
+
+          const result = yield* runCli(cwd, [
+            "fix",
+            "--verify",
+            "packages/one/src/a.ts",
+            "./packages/one/src/b.ts",
+            "packages/two/",
+          ]);
+
+          expect(result.status, result.stderr).toBe(0);
+          expect(yield* readText(cwd, "calls.txt")).toBe(
+            "format\nlint\nformat\n"
+          );
+
+          for (const pkg of ["one", "two"]) {
+            const calls = yield* readText(cwd, `packages/${pkg}/calls.txt`);
+            expect(calls.trim().split("\n").toSorted()).toEqual([
+              "specs",
+              "types",
+            ]);
+            expect(result.stdout).toContain(`packages/${pkg} typecheck`);
+            expect(result.stdout).toContain(`packages/${pkg} test`);
+          }
+
+          expect(result.stdout).not.toContain("detail:");
+          expect(result.stderr).toBe("");
+        })
+    );
+
+    it.effect(
+      "fix --verify reports failing checks together even when lint fails",
+      () =>
+        Effect.gen(function* checkAllDiagnostics() {
+          const cwd = yield* verificationFixture(["lint", "types", "specs"]);
+
+          const result = yield* runCli(cwd, [
+            "fix",
+            "--verify",
+            "packages/one",
+          ]);
+
+          expect(result.status).toBe(1);
+          expect(yield* readText(cwd, "calls.txt")).toBe(
+            "format\nlint\nformat\n"
+          );
+
+          for (const step of ["lint", "types", "specs"]) {
+            expect(result.stdout + result.stderr).toContain(`detail:${step}`);
+          }
+        })
+    );
+
+    it.effect(
+      "fix --verify propagates lint or typecheck failure alone and stops at broken formatting",
+      () =>
+        Effect.gen(function* checkEachFailure() {
+          for (const name of ["lint", "types", "format"]) {
+            const cwd = yield* verificationFixture([name]);
+
+            const result = yield* runCli(cwd, [
+              "fix",
+              "--verify",
+              "packages/one",
+            ]);
+
+            expect(result.status).toBe(1);
+            expect(result.stderr + result.stdout).toContain(`detail:${name}`);
+
+            if (name === "format") {
+              expect(yield* readText(cwd, "calls.txt")).toBe("format\n");
+              expect(result.stdout).not.toContain("packages/one test");
+            } else {
+              expect(result.stdout).toContain("packages/one test: passed");
+            }
+          }
+        })
+    );
+
+    it.effect(
+      "fix --verify fails on a test-only failure; ordinary fix never runs package scripts",
+      () =>
+        Effect.gen(function* checkTestOnlyFailure() {
+          const cwd = yield* verificationFixture(["specs"]);
+          const normal = yield* runCli(cwd, ["fix", "packages/one"]);
+          expect(normal.status, normal.stderr).toBe(0);
+          expect(normal.stdout).toContain("detail:format");
+
+          const verified = yield* runCli(cwd, [
+            "fix",
+            "--verify",
+            "packages/one",
+          ]);
+
+          expect(verified.status).toBe(1);
+          expect(verified.stderr).toContain("detail:specs");
+          expect(verified.stdout).toContain("packages/one typecheck");
+          const calls = yield* readText(cwd, "packages/one/calls.txt");
+          expect(calls.trim().split("\n").toSorted()).toEqual([
+            "specs",
+            "types",
+          ]);
+        })
+    );
+
+    it.effect(
+      "fix --verify validates all owners and scripts before touching any file",
+      () =>
+        Effect.gen(function* checkInvalidTargets() {
+          const cwd = yield* verificationFixture();
+          const fs = yield* FileSystem.FileSystem;
+          const paths = yield* Path.Path;
+
+          for (const targets of [
+            [],
+            ["package.json"],
+            ["packages/one", "packages/missing"],
+            ["packages/one/absent.ts"],
+          ]) {
+            const result = yield* runCli(cwd, ["fix", "--verify", ...targets]);
+            expect(result.status).toBe(1);
+            expect(result.stderr).toContain("fix --verify");
+          }
+
+          expect(yield* fs.exists(paths.join(cwd, "calls.txt"))).toBe(false);
         })
     );
 

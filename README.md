@@ -23,6 +23,7 @@ Run `init` once, before adding packages. It sets the root name, testing and tool
 - The private [tooling workspace](tooling/) (`@starter/tooling`) runs directly from TypeScript. Use `bun run tooling --help` for suppression checks, skill documentation, and releases. Bun links both `tooling` and `strict-vitest` at the root; package tests use `strict-vitest` to forward Vitest filters and enforce clean output.
 - `bun run check` runs formatting, type-aware Oxlint, TypeScript with Effect diagnostics, skill checks, `bun run boundaries`, Vitest, and tooling contracts. It runs offline after installation.
 - `bun run build` emits JavaScript and declarations in each buildable package’s `dist`. Use `bun run dev` for watch mode and `bun run fix` for formatting and lint fixes.
+- `bun run fix --verify packages/accounts/src/index.ts` formats and lints the files you pass, then runs the owning package’s `typecheck` and `test` together. Even if lint fails, you see diagnostics from both scripts. Use existing literal workspace paths; build new dependencies first. The final gate remains `bun run check`.
 - [Testing support](packages/testing/support/) (`@starter/testing`) provides log capture, virtual-time checkpoints, isolated environments, in-memory files, property checks, and module-graph assertions. See [the harness tests](packages/testing/test/harness.test.ts) for examples.
 
 ## Toolchain and workspace maintenance

@@ -51,6 +51,9 @@ export const discoverWorkspaces = (
       dir,
       kind: kindOf(dir),
       hasBuild: scripts?.["build"] !== undefined,
+      canVerify:
+        Boolean(scripts?.["typecheck"]?.trim()) &&
+        Boolean(scripts?.["test"]?.trim()),
       sourceRoots,
       hasTests: files.exists(`${dir}/vitest.config.ts`),
       hasProject: files.exists(`${dir}/tsconfig.json`),
