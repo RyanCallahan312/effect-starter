@@ -10,10 +10,12 @@ Target `effect@4.2.2`. Preserve public behavior, including when configuration is
 
 ## Source rule
 
-1. Read the change site and closest test together. Use the matching reference section directly. If blocked on a signature, batch missing names in one `bun run lookup-api Effect.forEach Stream.map --limit 1`. Check fuzzy matches; skip speculative searches.
-2. Reproduce bugs first. Edit related code and tests together. Keep reads and logs in memory; show only relevant excerpts and distinct failures.
-3. `bun run fix --verify <changed-files>` formats, lints, typechecks and tests even on lint failure (literal workspace paths with both scripts). Fix missing imports first; batch related fixes. Suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`).
-4. Finish with `bun run check` and applicable E2E. Turbo's `typecheck` includes workspace builds. Build separately when requested, needed earlier for declarations or outside this graph.
+Each model turn reprocesses the growing context. Aim for 8–12 turns for a single package; take more for a complete fix and its proof.
+
+1. One discovery batch: inspect the change site, closest tests and 1–2 relevant reference sections together. Reuse local patterns. Keep long files and logs in memory; return only excerpts needed for a decision.
+2. Batch genuinely missing signatures once: `bun run lookup-api Effect.forEach Stream.map --limit 1`. Check names on fuzzy hits. Reopen discovery only for a concrete blocker.
+3. For bugs, run a failing regression first. Then write the implementation and full behavioral tests in one pass, including failure and cleanup paths. Run `bun run fix --verify <changed-files>` in that same turn (literal paths in workspaces with typecheck and test).
+4. Read all diagnostics together. Fix root causes, starting with imports, in one edit and rerun affected checks. Suggestions fail (`ignoreEffectSuggestionsInTscExitCode: false`). Finish with `bun run check` and applicable E2E. Turbo includes workspace builds; build separately if requested or needed earlier for declarations.
 
 ## References
 
