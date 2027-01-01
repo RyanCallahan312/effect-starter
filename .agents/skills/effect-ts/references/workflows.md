@@ -91,7 +91,7 @@ it.effect("returns a typed failure when every attempt fails", () =>
 `Workflow.withCompensation(step, (value, cause) => undo)` registers an `Effect.Effect<void, never, R>` undo at workflow level, outside nested activities. For ordinary failures, undo runs in reverse registration order. Wrap external undo in an `Activity` with its own stable key. Preserve the receiver via `() => port.release(id)`.
 
 - For strict ordering, gate each undo on confirmed success of its predecessor. A dying finalizer alone cannot stop later finalizers. Bound attempts with `times` or `Schedule.upTo({ times: n })`. Capping the delay with `Schedule.min` alone can retry forever.
-- Test a blocked release and exhausted retries. Retain remaining work and resume at the first unconfirmed undo.
+- Test a blocked release and exhausted retries. Keep the provider down beyond the last delay and verify the foreground call settles. Retain remaining work and resume at the first unconfirmed undo.
 - A lost reply can still mean a completed charge. Record each attempt's outcome under a durable key. A later interrupt can hide the earlier ambiguous result from compensation. Reconstruct uncertainty from journaled results on replay; release holds only after confirming no charge. Test interruption during retry backoff against SQL with a provider that records the charge before losing its reply.
 
 ## Signal deadlines

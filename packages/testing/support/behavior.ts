@@ -1,4 +1,6 @@
-import { Effect, Exit, Fiber, Schema } from "effect";
+import { Effect, Exit, Fiber, Schema, Stream } from "effect";
+import { ChildProcessSpawner } from "effect/process";
+import type { ChildProcess } from "effect/process";
 
 import { checkpoints } from "#sync";
 
@@ -263,3 +265,98 @@ export const observeRecovery = Effect.fn("Testing.observeRecovery")(
     return { ...live, ...restart };
   }
 );
+
+/**
+ * Collect a test child that sends a single contention marker on stderr and
+ * waits for a line on stdin before retrying. Keep stdout free for its reply.
+ */
+export const contendProcess = <A, E, R>(
+  writer: Effect.Effect<A, E, R>,
+  command: ChildProcess.Command,
+  marker: string
+) =>
+  contend(writer, (blocked) =>
+    Effect.gen(function* compete() {
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const child = yield* spawner.spawn(command);
+
+      const resume = Stream.make(new TextEncoder().encode("resume\n")).pipe(
+        Stream.run(child.stdin)
+      );
+
+      const stderr = child.stderr.pipe(
+        Stream.decodeText(),
+        Stream.splitLines,
+        Stream.tap((line) =>
+          line === marker ? Effect.andThen(blocked, resume) : Effect.void
+        ),
+        Stream.runCollect
+      );
+
+      return yield* Effect.all(
+        {
+          code: child.exitCode,
+          stderr,
+          stdout: child.stdout.pipe(Stream.decodeText(), Stream.mkString),
+        },
+        { concurrency: "unbounded" }
+      );
+    })
+  );
+
+/** Hold a response or output at the injected pause until the competing action settles. */
+export const whilePaused = Effect.fn("Testing.whilePaused")(
+  function* whilePaused<A, E, R, B, F, S>(
+    run: (pause: Effect.Effect<void>) => Effect.Effect<A, E, R>,
+    during: Effect.Effect<B, F, S>
+  ) {
+    const sync = yield* checkpoints;
+    const gate = yield* barrier(sync, "pause");
+    const worker = yield* Effect.forkScoped(Effect.scoped(run(gate.wait)));
+
+    const paused = yield* sync.watchdog(
+      "reach pause",
+      Effect.raceFirst(gate.entered, Effect.as(Fiber.await(worker), false))
+    );
+
+    if (!paused) {
+      return { paused: false as const, exit: yield* Fiber.await(worker) };
+    }
+
+    const observation = yield* sync
+      .watchdog("during pause", during)
+      .pipe(Effect.onExit((exit) => gate.finish(exit)));
+
+    const exit = yield* sync.watchdog("after pause", Fiber.await(worker));
+
+    return { paused: true as const, observation, exit };
+  },
+  Effect.scoped
+);
+
+/** Equal-sized UTF-8 inputs identical through at least one complete read. */
+export const tailPair = (
+  chunkBytes: number,
+  row: string,
+  left: string,
+  right: string
+) => {
+  const size = ObservationTarget.make(chunkBytes);
+  const encoder = new TextEncoder();
+  const width = encoder.encode(row).length;
+
+  if (
+    width === 0 ||
+    !row.isWellFormed() ||
+    !left.isWellFormed() ||
+    !right.isWellFormed() ||
+    left === right ||
+    encoder.encode(left).length !== encoder.encode(right).length
+  ) {
+    throw new RangeError("Supply a nonempty row and distinct equal-byte tails");
+  }
+
+  const prefix = row.repeat(Math.ceil(size / width));
+
+  return { left: prefix + left, right: prefix + right };
+};

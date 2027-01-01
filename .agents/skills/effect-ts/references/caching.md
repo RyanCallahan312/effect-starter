@@ -4,6 +4,8 @@ Contents: [Policy](#policy) · [Shared work](#shared-work)
 
 ## Policy
 
+Serialize the entire read/modify/publish operation per key or atomically guard every publication by revision. Invalidation alone cannot stop an older successful response. Hold it until a newer update finishes and check the next read; for serialized writes, check the second request waits.
+
 Use `Effect.cached` or `Effect.cachedWithTTL` for one value. For keyed lookups choose `Cache.make({ lookup, capacity, timeToLive })` (fixed TTL) or `Cache.makeWith(lookup, { capacity, timeToLive(exit, key) })`. Keep capacity finite. Both cache failures by default. Set zero TTL for transient failures and degraded results; short negative TTL only for stable misses. See `Cache.invalidate`, `Cache.refresh`, `Cache.has`.
 
 - Create the cache and acquire clients once in the owning Layer. Capture the provider in `make` and call its method directly. Even with construction-time requirements, the caller's context can override services on a miss. The cache owns values; the Layer closes clients.

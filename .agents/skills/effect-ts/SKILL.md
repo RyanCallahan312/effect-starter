@@ -10,11 +10,11 @@ Use `effect@4.2.2`. Preserve the public contract, including configuration timing
 
 ## Behavioral contract
 
-[Test](../testing/SKILL.md) plausible regressions at the public entry. Assert exact results, effects and unchanged state.
+[Test](../testing/SKILL.md) plausible regressions at the public entry. Combine actions: refresh then edit or clear, deliver an older success after a newer one. Check unchanged fields on reload.
 
 - Use distinguishable data. Two unequal contributions to one total expose an overwrite. Two eligible items expose reversed ordering.
-- For contention, hold one writer and observe the competing attempt. Concurrent launches can run serially.
-- Check a fault against live state, retry and reopened state. Count writes and deliveries on replay. Interrupt between starting and acknowledging an operation.
+- Witness competing writes at the public entry. Bound undo retries and persist unfinished work in order.
+- Check a fault against live state, retry and reopened state. Count writes and deliveries on replay. Interrupt between INSERT and COMMIT. Statement success can still roll back.
 
 ## Repository rules
 

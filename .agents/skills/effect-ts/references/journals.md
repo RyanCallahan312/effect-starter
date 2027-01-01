@@ -4,7 +4,7 @@ Contents: [Commit](#commit-point) · [Faults](#recovery-tests)
 
 ## Commit point
 
-For small logs, serialize validation, staging, replacement and publication. Keep admission interruptible. Flush and close the new file before an atomic, same-volume rename. The rename commits; pair it with infallible state installation and subscriber wakeup. Recover lost replies by ID.
+For small logs, serialize validation, staging, replacement and publication. Keep admission interruptible. Flush and close the new file before an atomic, same-volume rename. Check the destination still exists at rename entry. Fail sync after a full write and verify unchanged bytes, live state and deliveries before retry and after reopening. The rename commits; pair it with infallible state installation and subscriber wakeup. Recover lost replies by ID.
 
 A scoped temp directory can **die on release** after the rename. Own its removal explicitly: report typed cleanup failures separately, preserve the original outcome, and reclaim abandoned private staging on startup under exclusive ownership. This example creates private files; preserving ACLs and surviving power loss need platform-specific guarantees.
 

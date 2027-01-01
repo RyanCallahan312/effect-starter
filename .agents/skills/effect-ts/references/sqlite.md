@@ -75,17 +75,15 @@ Use `SqlSchema.findOne`, `findOneOption`, `findAll` or `void` with `Schema.fromJ
 - A callback-scoped write handle captures `yield* Effect.serviceOption(sql.transactionService)`. On every write require the same present owner by identity and `yield* SqlClient.activeTransactionConnection(current.value)`. Reject escape into autocommit, a closed transaction or another owner.
 - Include the expected revision in the UPDATE. Constrain idempotency keys in the database. Retry stale snapshots by restarting the whole safe transaction. Read related totals and rows in a single transaction.
 - Use two connections to one file. Hold `BEGIN IMMEDIATE` on A, send a real command to B and witness contention (busy response or retry) before releasing A. A synchronous busy wait can block the event loop; use a separate process or bounded busy timeout. Race duplicates and conflicting edits. For a read snapshot, commit between its reads.
-- Test the public error path too. Install a failing trigger, send a valid write, assert the documented status and unchanged state. Remove the fault, retry the same command and reopen. Verify one effect and one receipt.
+- At the transport, hold a real competing write until the retry is observed. To test consistent reads, commit between related queries. Test the public error path too. Install a failing trigger, send a valid write, assert the documented status and unchanged state. Remove the fault, retry the same command and reopen. Verify one effect and one receipt.
 
 ### File ownership
 
-Reject nesting before staging. Register cleanup via `Effect.acquireRelease` in `Effect.scoped`. With a fresh `pending = yield* Ref.make(false)` per write:
+Reject nesting before staging. Register cleanup with `Effect.acquireRelease` in a per-write scope. Keep connection waits interruptible. A successful INSERT can still roll back if interrupted during its finalizer. Setting an ownership flag in the body, even inside `onExit`, is premature.
 
-`sql.withTransaction(lastInsert.pipe(Effect.onExit(exit => Ref.set(pending, Exit.isSuccess(exit)))))`
+Track whether the transaction body started. Before it starts, cancellation can discard the private file without waiting on the busy connection. After entry, reconcile ambiguous outcomes **after the transaction releases its connection** using a fresh read of the committed row. Keep bytes only for the exact staged path and ID. On a failed ownership check retain uncertain bytes for recovery. A missing `sql.afterCommit` callback can mean a lost reply.
 
-The finalizer marks a successful transaction body before COMMIT, keeping connection waits interruptible. Delete on known rollback or pre-handoff failure. A missing `sql.afterCommit` callback can mean a lost reply. Retain uncertain bytes and reconcile by ID.
-
-Hold the connection, interrupt a queued writer and observe cleanup **before release**. Check duplicate-ID rollback preserves original bytes. Simulate COMMIT then failure without a callback and read every committed file.
+Hold the connection, interrupt a queued writer and verify cleanup before release. Interrupt between INSERT and COMMIT. Simulate COMMIT then an error without a callback. Reopen SQLite and check rows and file contents in both directions, including duplicate IDs.
 
 ## Backup and restore rehearsal
 

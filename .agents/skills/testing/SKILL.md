@@ -5,7 +5,7 @@ description: Design, write, debug or review Effect tests in this workspace. Use 
 
 # Testing Effect
 
-Reproduce bugs on unchanged code. Derive expectations independently. Keep `expect` in tests; helpers return observations.
+Reproduce bugs on unchanged code. Derive expectations independently. Check a plausible broken variant against the same assertion. Keep `expect` in tests; helpers return observations.
 
 ## Behavioral evidence
 
@@ -14,13 +14,13 @@ Reproduce bugs on unchanged code. Derive expectations independently. Keep `expec
 | Values | Two unequal contributions to one bucket, removal and moves both ways | Every subtotal and the final result through the public entry with nonempty inputs |
 | Bounds | Last valid and first invalid values. For capacity, vary the setting and fill all slots plus one. | Exact rejection and zero writes. Measure actual admissions at the public limit. |
 | Order and undo | Keep two eligible items. Change every saved field before undo. Retype original text. | Winner and remainder, all restored fields, absence of a stale result |
-| Concurrency | Hold one operation, witness a competing attempt. Interrupt during handoff or close during startup. | Both outcomes, release and continued progress |
-| Delivery | Block output. Disconnect two readers in either order. | Use a round trip to detect early acknowledgement. Send again to the survivor. |
-| Recovery | Fail after partial progress. Retry in process and reopen. | Public error, cleanup and unchanged state. Count actual writes: a cached reply can hide a duplicate. |
+| Concurrency | Hold one operation, witness a competing attempt. For HTTP, force contention and a storage fault through real requests. Commit between snapshot reads. | Both outcomes, release and continued progress |
+| Delivery | Block output. Close during the final write. Disconnect readers in either order. | Use a round trip to detect early acknowledgement. Send again to the survivor. |
+| Recovery | Fail after partial progress and at sync after a complete write. Retry in process and reopen. | Public error, cleanup and unchanged state. Count actual writes: a cached reply can hide a duplicate. |
 
 See the [shared harness](./references/effect-native-and-concurrency.md#shared-test-harness), [barriers and timers](./references/effect-native-and-concurrency.md#deterministic-concurrency-and-timers), [properties](./references/effect-native-and-concurrency.md#schemas-and-properties) and [fault cases](./references/high-rigor-harnesses.md).
 
-Use [behavior probes](./references/effect-native-and-concurrency.md#behavior-probes) from `@starter/testing/behavior`: `contend` for retries, `commitFault` for a lost acknowledgement, `cancellationProbe` for queued work and `observeRecovery` for retry and replay. See [working tests](../../../packages/testing/test/behavior.test.ts).
+Use [behavior probes](./references/effect-native-and-concurrency.md#behavior-probes) from `@starter/testing/behavior`: `whilePaused` holds a reply while a second action runs. `contendProcess` witnesses a child hitting a lock. `tailPair` changes only later bytes. See [executable controls](../../../packages/testing/test/interleavings.test.ts) and [retry, commit, cancellation and replay](../../../packages/testing/test/behavior.test.ts).
 
 ## Effect tools
 
