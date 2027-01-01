@@ -12,9 +12,11 @@ import {
   Fiber,
   FileSystem,
   Logger,
+  Option,
   Predicate,
   Redacted,
   Ref,
+  Result,
   Schema,
   Scope,
   Stream,
@@ -110,20 +112,24 @@ describe("test support harness", () => {
         yield* fs.writeFileString("/tree/note", " ✓", { flag: "a" });
 
         for (const flag of ["wx", "ax"] as const) {
-          const duplicate = yield* Effect.flip(
+          const duplicate = yield* Effect.result(
             fs.writeFileString("/tree/note", "lost", { flag })
           );
 
-          expect(Predicate.isTagged(duplicate.reason, "AlreadyExists")).toBe(
-            true
-          );
+          expect(
+            Result.isFailure(duplicate) &&
+              Predicate.isTagged(duplicate.failure.reason, "AlreadyExists")
+          ).toBe(true);
         }
 
         expect(yield* fs.readFileString("/tree/note")).toBe("Résumé ✓");
         yield* fs.rename("/tree/note", "/tree/new");
         expect(yield* fs.realPath("/tree/./new")).toBe("/tree/new");
-        const missing = yield* Effect.flip(fs.readFile("/tree/note"));
-        expect(Predicate.isTagged(missing.reason, "NotFound")).toBe(true);
+        const missing = yield* Effect.result(fs.readFile("/tree/note"));
+        expect(
+          Result.isFailure(missing) &&
+            Predicate.isTagged(missing.failure.reason, "NotFound")
+        ).toBe(true);
         yield* fs.writeFileString("/tree/note", "new", { flag: "wx" });
         expect(yield* fs.readFileString("/tree/new")).toBe("Résumé ✓");
       }).pipe(Effect.provide(memoryFileSystemLayer))
@@ -145,14 +151,16 @@ describe("test support harness", () => {
         expect(
           (yield* fs.readDirectory("/tree", { recursive: true })).toSorted()
         ).toEqual(["docs", "docs/empty", "docs/page", "top"]);
-        const collision = yield* Effect.flip(fs.makeDirectory("/tree/top"));
-        expect(Predicate.isTagged(collision.reason, "AlreadyExists")).toBe(
-          true
-        );
-        const nonempty = yield* Effect.flip(fs.remove("/tree"));
-        expect(Predicate.isTagged(nonempty.reason, "DirectoryNotEmpty")).toBe(
-          true
-        );
+        const collision = yield* Effect.result(fs.makeDirectory("/tree/top"));
+        expect(
+          Result.isFailure(collision) &&
+            Predicate.isTagged(collision.failure.reason, "AlreadyExists")
+        ).toBe(true);
+        const nonempty = yield* Effect.result(fs.remove("/tree"));
+        expect(
+          Result.isFailure(nonempty) &&
+            Predicate.isTagged(nonempty.failure.reason, "DirectoryNotEmpty")
+        ).toBe(true);
         yield* fs.rename("/tree", "/moved");
         expect(yield* fs.exists("/tree/docs")).toBe(false);
         expect(yield* fs.readFileString("/moved/docs/page")).toBe("page");
@@ -366,6 +374,40 @@ describe("test support harness", () => {
       })
   );
 
+  it.effect("observes the first blocking callback in either order", () =>
+    Effect.gen(function* observeOrder() {
+      const sync = yield* checkpoints;
+
+      for (const expected of ["display", "ack"] as const) {
+        const display = yield* sync.gate("display");
+        const ack = yield* sync.gate("ack");
+
+        const [first, second] =
+          expected === "display" ? [display, ack] : [ack, display];
+
+        const worker = yield* Effect.forkChild(
+          Effect.andThen(first.enter, second.enter)
+        );
+
+        const observed = yield* Effect.raceFirst(
+          Effect.map(
+            display.observe(worker),
+            (seen) => ["display", seen] as const
+          ),
+          Effect.map(ack.observe(worker), (seen) => ["ack", seen] as const)
+        );
+
+        expect(observed).toEqual([expected, { entered: true }]);
+        expect(yield* first.isOpen).toBe(true);
+        expect(yield* second.isOpen).toBe(false);
+        yield* first.release;
+        expect(yield* second.observe(worker)).toEqual({ entered: true });
+        yield* second.release;
+        expect(yield* Fiber.join(worker)).toBe("released");
+      }
+    })
+  );
+
   it.effect("reports a skipped checkpoint with the worker's actual exit", () =>
     Effect.gen(function* skipped() {
       const sync = yield* checkpoints;
@@ -439,16 +481,17 @@ describe("test support harness", () => {
         yield* ready.reach(true);
         expect(yield* sync.watchdog("ready", ready.await)).toBe(true);
         const worker = yield* Effect.forkChild(gate.enter);
-        yield* gate.entered;
+        expect(yield* gate.observe(worker)).toEqual({ entered: true });
 
-        const failure = yield* Effect.flip(
+        const outcome = yield* Effect.result(
           sync.watchdog("waiting", Effect.never, { duration: 0 })
         );
 
+        const failure = Option.getOrUndefined(Result.getFailure(outcome));
         expect(Schema.is(HarnessWatchdogError)(failure)).toBe(true);
-        expect(failure.checkpointsSeen).toEqual(["ready", "work:entered"]);
-        expect(failure.openGates).toEqual(["work"]);
-        expect(failure.label).toBe("waiting");
+        expect(failure?.checkpointsSeen).toEqual(["ready", "work:entered"]);
+        expect(failure?.openGates).toEqual(["work"]);
+        expect(failure?.label).toBe("waiting");
         yield* gate.cancel;
         expect(yield* Fiber.join(worker)).toBe("cancelled");
       })
@@ -574,10 +617,11 @@ describe("test support harness", () => {
   it.effect("bounds missing sleep registrations with a live watchdog", () =>
     Effect.gen(function* verifyMissingSleep() {
       const sleeps = yield* sleepWitness();
-      const failure = yield* Effect.flip(sleeps.awaitArmed("1 second", 0));
+      const outcome = yield* Effect.result(sleeps.awaitArmed("1 second", 0));
+      const failure = Option.getOrUndefined(Result.getFailure(outcome));
       expect(Schema.is(HarnessWatchdogError)(failure)).toBe(true);
-      expect(failure.label).toBe("sleep:1000ms");
-      expect(failure.state).toMatch(/^virtualNow=/u);
+      expect(failure?.label).toBe("sleep:1000ms");
+      expect(failure?.state).toMatch(/^virtualNow=/u);
     })
   );
 

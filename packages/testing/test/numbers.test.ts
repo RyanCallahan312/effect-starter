@@ -1,5 +1,5 @@
 import { it } from "@effect/vitest";
-import { BigDecimal, Effect, Option, Schema } from "effect";
+import { BigDecimal, Effect, Option, Result, Schema } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { expect } from "vitest";
 
@@ -65,12 +65,17 @@ it.live(
         "13",
         '"2"',
       ]) {
-        expect(yield* Effect.flip(decodeBody(input))).toBeInstanceOf(
-          Schema.SchemaError
-        );
+        const decoded = yield* Effect.result(decodeBody(input));
+        expect(
+          Option.getOrUndefined(Result.getFailure(decoded))
+        ).toBeInstanceOf(Schema.SchemaError);
       }
 
-      expect(yield* decodeBody("1.00")).toEqual({ units: 1 });
-      expect(yield* decodeBody("120e-1")).toEqual({ units: 12 });
+      expect(yield* Effect.result(decodeBody("1.00"))).toEqual(
+        Result.succeed({ units: 1 })
+      );
+      expect(yield* Effect.result(decodeBody("120e-1"))).toEqual(
+        Result.succeed({ units: 12 })
+      );
     })
 );

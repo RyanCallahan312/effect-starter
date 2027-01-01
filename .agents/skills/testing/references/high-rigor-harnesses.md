@@ -34,11 +34,11 @@ When a library publishes both an Effect-native API and a Promise/async facade ov
 
 ## Non-retryable `UnknownOutcomeReason` and `(dispatchPhase x fault)` truth-table
 
-Retries are only safe when the caller knows the remote side did not commit a non-idempotent write. Model post-dispatch ambiguity explicitly as a non-retryable `UnknownOutcomeReason` (for example, socket reset or timeout after request bytes left the client, or a lost commit acknowledgement) and verify the policy with an exhaustive `(dispatchPhase x fault)` truth-table:
+After a request leaves the client, a timeout or reset can hide a successful commit. For a non-idempotent write without deduplication or reconciliation, surface an explicit non-retryable outcome such as `UnknownOutcomeReason`. For idempotent operations or stable request keys, check the documented replay guarantees. Test the policy by dispatch phase and fault:
 
 - Enumerate every `dispatchPhase` (for example: `beforeConnect`, `beforeSend`, `afterSendBeforeReply`, `afterCommitBeforeAck`) and every `fault` (for example: `connectRefused`, `transient503`, `timeout`, `socketClosed`, `decodeError`).
 - Drive every `(dispatchPhase, fault)` cell through the real retry/classification logic and assert the exact expected `(outcomeKind, retryable, attempts)` tuple.
-- Prove that pre-dispatch transient faults retry up to the bounded schedule, while every post-dispatch ambiguous fault classifies as non-retryable `UnknownOutcomeReason` with `attempts === 1` so duplicate external mutations cannot occur.
+- Check bounded retries for eligible transient failures. For an ambiguous non-idempotent write without a safe retry path, assert one attempt and an unknown outcome. Where reconciliation is required, look up the authoritative receipt before retrying. For safe replay, verify key reuse and count actual remote effects.
 
 ## Scrubbed golden wire cassettes
 
