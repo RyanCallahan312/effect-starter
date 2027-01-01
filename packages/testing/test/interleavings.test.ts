@@ -2,7 +2,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { BunServices } from "@effect/platform-bun";
 import { it } from "@effect/vitest";
-import { Effect, Exit, Fiber, FileSystem, Schedule } from "effect";
+import { Effect, Exit, Fiber, FileSystem, Result, Schedule } from "effect";
 import { ChildProcess } from "effect/process";
 import { TestClock } from "effect/testing";
 import { expect } from "vitest";
@@ -280,7 +280,7 @@ it.effect("cancels the parked worker when the competing action fails", () =>
   Effect.gen(function* cancelled() {
     const events: string[] = [];
 
-    const outcome = yield* Effect.flip(
+    const outcome = yield* Effect.result(
       whilePaused(
         (pause) =>
           pause.pipe(
@@ -299,7 +299,7 @@ it.effect("cancels the parked worker when the competing action fails", () =>
       )
     );
 
-    expect(outcome).toBe("failed");
+    expect(outcome).toEqual(Result.fail("failed"));
     expect(events).toEqual(["closed"]);
   })
 );
@@ -322,8 +322,7 @@ it.live(
           yield* flush.wrap(handle.sync);
         }).pipe(Effect.scoped);
 
-        const error = yield* Effect.flip(append);
-        expect(error).toBe("sync");
+        expect(yield* Effect.result(append)).toEqual(Result.fail("sync"));
         expect(yield* fs.readFileString(file)).toBe("prior\nnext\n");
 
         if (guarded) {
@@ -333,7 +332,7 @@ it.live(
         expect(yield* fs.readFileString(file)).toBe(
           guarded ? "prior\n" : "prior\nnext\n"
         );
-        yield* append;
+        expect(yield* Effect.result(append)).toEqual(Result.succeed(undefined));
         expect(yield* fs.readFileString(file)).toBe(
           guarded ? "prior\nnext\n" : "prior\nnext\nnext\n"
         );

@@ -4,7 +4,9 @@ Contents: [Policy](#policy) · [Shared work](#shared-work)
 
 ## Policy
 
-Serialize the entire read/modify/publish operation per key or atomically guard every publication by revision. Invalidation alone cannot stop an older successful response. Hold it until a newer update finishes and check the next read; for serialized writes, check the second request waits.
+If a conflict requires a fresh read, another caller replacing a cache entry says nothing about its freshness. [Delay the conflict](../../../../packages/testing/test/conflicts.test.ts) across a competing refresh and commit. Assert a new GET even if a concurrent PUT populated the cache. Check the retry uses the GET version.
+
+Serialize the entire read/modify/publish operation per key or atomically guard every publication by revision. Invalidation alone cannot stop an older successful response. Also reject the refreshed retry, then deliver the older success for that rejected version. The next read must miss. For monotonic revisions, share the highest rejected version across overlapping writers (`RcMap` + scoped `Ref`); update it and check it under the same publication lock. For serialized writes check the second request waits.
 
 Use `Effect.cached` or `Effect.cachedWithTTL` for one value. For keyed lookups choose `Cache.make({ lookup, capacity, timeToLive })` (fixed TTL) or `Cache.makeWith(lookup, { capacity, timeToLive(exit, key) })`. Keep capacity finite. Both cache failures by default. Set zero TTL for transient failures and degraded results; short negative TTL only for stable misses. See `Cache.invalidate`, `Cache.refresh`, `Cache.has`.
 

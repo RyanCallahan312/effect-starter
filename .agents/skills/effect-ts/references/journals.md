@@ -129,6 +129,9 @@ it.live("keeps the prior state on failure and the receipt after commit", () =>
 
 ## Recovery tests
 
+[Compound failure control](../../../../packages/testing/test/journal.test.ts): inject a second fault in rollback. Inspect bytes and reopen **before retry** with `observeRestart` from `@starter/testing/behavior`. Keep a separate same-process retry test. A fallback truncate in a test covers a bounded failure; persistent I/O errors require a restart protocol that can identify the durable prefix or stop safely.
+
 - For large in-place appends, a complete line can remain after a failed sync **and** failed truncation. Use a durable committed offset or generation, validate the committed prefix and discard only a known uncommitted suffix. Stop admission on uncertain state.
-- After a prior commit, inject partial writes, sync, rename and cleanup faults separately. Check the old bytes at the rename boundary. Verify response, staging contents, live state and same-ID retry before reopening. Count actual writes on replay. Interrupt a queued writer before releasing its predecessor.
+- After a prior commit, inject partial writes, sync, rename and cleanup faults separately. Check the old bytes at the rename boundary. Verify response, staging contents, live state and same-ID retry before reopening. Count actual writes on replay. Interrupt both a queued writer and, separately, the active writer. Inject [`interruptAt`](../../testing/references/effect-native-and-concurrency.md#behavior-probes) after the real rename, before publication. Check the pending reader wakes, replay writes nothing and a second commit preserves both receipts on reopen.
+- Put an invalid UTF-8 byte **inside** an otherwise valid terminated record. Start the real app. Require failure before readiness and byte-for-byte preservation including the torn tail.
 - Gate persistence. Prove a connected reader receives no event before release with an independent protocol round trip. Then verify the exact event and no duplicates on retry. See [socket delivery](./http.md#websockets).

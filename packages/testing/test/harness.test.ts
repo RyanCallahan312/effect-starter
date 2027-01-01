@@ -354,6 +354,43 @@ describe("test support harness", () => {
   );
 
   it.effect(
+    "observes a blocked worker without releasing or interrupting it",
+    () =>
+      Effect.gen(function* blocked() {
+        const gate = yield* (yield* checkpoints).gate("output");
+        const worker = yield* Effect.forkChild(gate.enter);
+        expect(yield* gate.observe(worker)).toEqual({ entered: true });
+        expect(yield* gate.isOpen).toBe(true);
+        expect(yield* gate.release).toBe(true);
+        expect(yield* Fiber.join(worker)).toBe("released");
+      })
+  );
+
+  it.effect("reports a skipped checkpoint with the worker's actual exit", () =>
+    Effect.gen(function* skipped() {
+      const sync = yield* checkpoints;
+
+      for (const task of [
+        Effect.succeed(17),
+        Effect.fail("offline"),
+        Effect.interrupt,
+        Effect.fail("broken").pipe(Effect.orDie),
+      ]) {
+        const gate = yield* sync.gate("dispatch");
+        const worker = yield* Effect.forkChild(task);
+        const observation = yield* gate.observe(worker);
+        expect(observation).toEqual({
+          entered: false,
+          exit: yield* Fiber.await(worker),
+        });
+        expect(yield* gate.isOpen).toBe(false);
+      }
+
+      expect(sync.snapshot().checkpointsSeen).toEqual([]);
+    })
+  );
+
+  it.effect(
     "tracks interrupted waiters separately for gates with the same name",
     () =>
       Effect.gen(function* independentGates() {

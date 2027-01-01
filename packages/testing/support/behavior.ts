@@ -19,7 +19,7 @@ const barrier = Effect.fnUntraced(function* barrier(
   const finish = <A, E>(exit: Exit.Exit<A, E>) =>
     Effect.asVoid(Exit.isSuccess(exit) ? gate.release : gate.cancel);
 
-  return { entered: gate.entered, wait, finish };
+  return { entered: gate.entered, observe: gate.observe, wait, finish };
 });
 
 const ObservationTarget = Schema.Int.check(Schema.isGreaterThan(0));
@@ -65,12 +65,9 @@ export const contend = Effect.fn("Testing.contend")(function* contend<
       scope
     );
 
-    const witnessed = yield* sync.watchdog(
-      "writer held",
-      Effect.raceFirst(gate.entered, Effect.as(Fiber.await(fiber), false))
-    );
+    const observation = yield* gate.observe(fiber, "writer held");
 
-    return { fiber, witnessed };
+    return { fiber, witnessed: observation.entered };
   });
 
   const { fiber, witnessed } = yield* start.pipe(
@@ -82,6 +79,66 @@ export const contend = Effect.fn("Testing.contend")(function* contend<
 
   return { witnessed, observations, exit };
 }, Effect.scoped);
+
+/**
+ * Run one actual write while the holder is live. Only a matching typed
+ * failure from that write can witness contention. Retry explicitly afterwards.
+ */
+export const contendWrite = <A, E, R, B, F, S>(
+  holder: Effect.Effect<B, F, S>,
+  write: Effect.Effect<A, E, R>,
+  isBusy: (error: E) => boolean
+) =>
+  contend(holder, (blocked) =>
+    write.pipe(
+      Effect.tapError((cause) => (isBusy(cause) ? blocked : Effect.void))
+    )
+  );
+
+/** Capture the first restart before any retry can repair the evidence. */
+export const observeRestart = Effect.fn("Testing.observeRestart")(
+  function* observeRestart<Store, E, R, A, F, S, State, G, T>(
+    open: Effect.Effect<Store, E, R>,
+    command: (store: Store) => Effect.Effect<A, F, S>,
+    read: (store: Store) => Effect.Effect<State, G, T>
+  ) {
+    const snapshot = (store: Store) =>
+      read(store).pipe(Effect.map((value) => structuredClone(value)));
+
+    const live = yield* Effect.gen(function* live() {
+      const store = yield* open;
+      const initial = yield* snapshot(store);
+      const result = yield* Effect.result(command(store));
+      const after = yield* snapshot(store);
+
+      return { initial, result, after };
+    }).pipe(Effect.scoped);
+
+    const reopened = yield* Effect.scoped(open.pipe(Effect.flatMap(snapshot)));
+
+    return { ...live, reopened };
+  }
+);
+
+/** Wrap one operation at a time, counting executions, including failures. */
+export const failOnCall = <F, S>(
+  occurrence: number,
+  fault: Effect.Effect<never, F, S>
+) =>
+  Effect.sync(() => {
+    const target = ObservationTarget.make(occurrence);
+    let calls = 0;
+
+    return {
+      calls: Effect.sync(() => calls),
+      wrap: <A, E, R>(operation: Effect.Effect<A, E, R>) =>
+        Effect.suspend((): Effect.Effect<A, E | F, R | S> => {
+          calls += 1;
+
+          return calls === target ? fault : operation;
+        }),
+    };
+  });
 
 export const CommitPhase = Schema.Literals(["beforeCommit", "afterCommit"]);
 
@@ -304,6 +361,40 @@ export const contendProcess = <A, E, R>(
     })
   );
 
+/** Signal the active worker at a boundary without changing its interruptibility. */
+export const interruptAt = Effect.fn("Testing.interruptAt")(
+  function* interruptAt<A, E, R>(
+    run: (pause: Effect.Effect<void>) => Effect.Effect<A, E, R>
+  ) {
+    const sync = yield* checkpoints;
+    const gate = yield* sync.gate("interrupt");
+
+    const worker = yield* Effect.forkScoped(
+      Effect.scoped(run(Effect.asVoid(gate.enter)))
+    );
+
+    const arrival = yield* gate.observe(worker).pipe(
+      Effect.tap(({ entered }) =>
+        Effect.sync(() => {
+          if (entered) {
+            worker.interruptUnsafe();
+          }
+        })
+      ),
+      Effect.ensuring(gate.release)
+    );
+
+    if (!arrival.entered) {
+      return arrival;
+    }
+
+    const exit = yield* sync.watchdog("after interrupt", Fiber.await(worker));
+
+    return { entered: true as const, exit };
+  },
+  Effect.scoped
+);
+
 /** Hold a response or output at the injected pause until the competing action settles. */
 export const whilePaused = Effect.fn("Testing.whilePaused")(
   function* whilePaused<A, E, R, B, F, S>(
@@ -314,13 +405,10 @@ export const whilePaused = Effect.fn("Testing.whilePaused")(
     const gate = yield* barrier(sync, "pause");
     const worker = yield* Effect.forkScoped(Effect.scoped(run(gate.wait)));
 
-    const paused = yield* sync.watchdog(
-      "reach pause",
-      Effect.raceFirst(gate.entered, Effect.as(Fiber.await(worker), false))
-    );
+    const arrival = yield* gate.observe(worker, "reach pause");
 
-    if (!paused) {
-      return { paused: false as const, exit: yield* Fiber.await(worker) };
+    if (!arrival.entered) {
+      return { paused: false as const, exit: arrival.exit };
     }
 
     const observation = yield* sync

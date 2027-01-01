@@ -114,7 +114,28 @@ export const checkpoints = Effect.sync(() => {
         })
     );
 
-    return { cancel, enter, entered: entered.await, isOpen, name, release };
+    /** One worker per gate. Observe entry or its earlier Exit without joining or interrupting it. */
+    const observe = <A, E>(worker: Fiber.Fiber<A, E>, label = name) =>
+      bounded(snapshot)(
+        label,
+        Effect.raceFirst(
+          Effect.as(entered.await, { entered: true as const }),
+          Effect.map(Fiber.await(worker), (exit) => ({
+            entered: false as const,
+            exit,
+          }))
+        )
+      );
+
+    return {
+      cancel,
+      enter,
+      entered: entered.await,
+      isOpen,
+      name,
+      observe,
+      release,
+    };
   });
 
   return {
@@ -125,6 +146,27 @@ export const checkpoints = Effect.sync(() => {
     watchdog: bounded(snapshot),
   };
 });
+
+/** Observe a specific scheduled delay in a live driver. Delegate to the original clock. */
+export const onSleep = (
+  expected: Duration.Input,
+  notify: Effect.Effect<void>
+) => {
+  const target = Duration.fromInputUnsafe(expected);
+
+  return Effect.updateService(Clock.Clock, (clock) => ({
+    currentTimeMillis: clock.currentTimeMillis,
+    currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+    currentTimeNanos: clock.currentTimeNanos,
+    currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+    monotonicTimeNanos: clock.monotonicTimeNanos,
+    monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+    sleep: (duration) =>
+      Duration.equals(duration, target)
+        ? Effect.andThen(notify, clock.sleep(duration))
+        : clock.sleep(duration),
+  }));
+};
 
 /** Announce each sleep only after the TestClock has registered it. */
 export const sleepWitness = (diagnostics?: {

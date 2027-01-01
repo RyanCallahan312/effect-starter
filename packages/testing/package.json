@@ -32,6 +32,7 @@
     "./logs": "./dist/logs.js",
     "./memory-fs": "./dist/memory-fs.js",
     "./packed": "./dist/packed.js",
+    "./peer": "./dist/peer.js",
     "./package.json": "./package.json",
     "./schema-coverage": "./dist/schema-coverage.js",
     "./setup": "./dist/setup.js",

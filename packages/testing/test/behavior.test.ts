@@ -194,18 +194,18 @@ it.effect(
       );
 
       const typed: Effect.Effect<number, AckLost> = before.wrap(commit);
-      expect(yield* Effect.flip(typed)).toEqual(AckLost.make());
+      expect(yield* Effect.result(typed)).toEqual(Result.fail(AckLost.make()));
       expect(values).toEqual([]);
       expect(yield* before.snapshot).toEqual({
         attempts: 1,
         committed: 0,
         injected: true,
       });
-      expect(yield* typed).toBe(1);
+      expect(yield* Effect.result(typed)).toEqual(Result.succeed(1));
       const after = yield* commitFault("afterCommit", Effect.interrupt);
-      expect(yield* Effect.flip(after.wrap(Effect.fail(Busy.make())))).toEqual(
-        Busy.make()
-      );
+      expect(
+        yield* Effect.result(after.wrap(Effect.fail(Busy.make())))
+      ).toEqual(Result.fail(Busy.make()));
       expect(yield* after.snapshot).toEqual({
         attempts: 1,
         committed: 0,

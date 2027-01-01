@@ -6,6 +6,8 @@ Contents: [Contract and adapters](#contract-and-adapters) · [Disconnect cleanup
 
 Keep schemas, `RpcGroup` and derived types in a browser-safe package. Keep the service's caller convention separate from the wire record. For one optional on/off flag on a no-argument list, `list(includeHidden = false)` can send `{ includeHidden }`. Check omitted, false and true across storage and transport. Handlers belong on the server. Build both HTTP effects once in the router scope. Apply [host, origin and auth checks](./http.md#websockets) before exposing either route beyond tests.
 
+[Executable serialized RPC control](../../../../packages/testing/test/storage.test.ts): suppress a real SQLite write, assert a declared error through the client, inspect state from a new connection and retry. For a mounted UI also check the alert and re-enabled controls.
+
 Declare a safe wire error for recoverable storage failures. Both `Effect.orDie` and `Effect.catchTag(..., Effect.die)` bypass typed recovery and can leave controls disabled. Preserve domain errors, defects and interruption separately. This example injects a read failure through the handler; only `Unavailable` reaches the caller.
 
 ```ts test
